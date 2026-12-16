@@ -52,6 +52,8 @@ const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const OAUTH_STATE_TTL_SECONDS = 10 * 60; // 10 minutes
 const PBKDF2_ITERATIONS = 10_000;
 const MAX_AUTH_BODY_BYTES = 16 * 1024;
+const DUMMY_PASSWORD_HASH =
+  'pbkdf2_sha256$10000$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
 const CREATE_USERS_TABLE_SQL = `
   CREATE TABLE IF NOT EXISTS users (
@@ -426,7 +428,7 @@ async function handleSignup(
   const user: AuthUser = {
     id: getCrypto().randomUUID(),
     username: normalized.identifier,
-    email: normalized.isEmail ? normalized.identifier : null,
+    email: null, // Unverified password signups never claim a verified email
     displayName,
   };
   const passwordHash = await hashPassword(password);
@@ -473,15 +475,10 @@ async function handleLogin(
     .bind(normalized.identifier, normalized.identifier)
     .first<UserRow>();
 
-  if (!row) {
+  if (!row || !row.password_hash) {
+    // Burn comparable PBKDF2 time to avoid leaking account existence or auth method
+    await verifyPassword(password, DUMMY_PASSWORD_HASH);
     return jsonResponse({ error: 'Invalid username/email or password.' }, 401);
-  }
-
-  if (!row.password_hash) {
-    return jsonResponse(
-      { error: 'This account uses Google Sign-In. Click "Continue with Google".' },
-      401
-    );
   }
 
   const valid = await verifyPassword(password, row.password_hash);
@@ -556,9 +553,21 @@ async function handleGoogleCallback(
   }
 
   const url = new URL(request.url);
+  const isHttps = isHttpsRequest(request);
+  const clearStateCookie = formatCookieHeader(OAUTH_STATE_COOKIE_NAME, '', 0, isHttps);
+
   const errorParam = url.searchParams.get('error');
   if (errorParam) {
-    return Response.redirect(`${url.origin}/?auth_error=${encodeURIComponent(errorParam)}`, 302);
+    const safeErr =
+      errorParam.slice(0, 48).replace(/[^a-zA-Z0-9_.-]/g, '') || 'oauth_error';
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: `${url.origin}/?auth_error=${encodeURIComponent(safeErr)}`,
+        'Set-Cookie': clearStateCookie,
+        'Cache-Control': 'no-store',
+      },
+    });
   }
 
   const code = url.searchParams.get('code');
@@ -567,7 +576,11 @@ async function handleGoogleCallback(
   const rawStateCookie = cookies.get(OAUTH_STATE_COOKIE_NAME);
 
   if (!code || !returnedState || !rawStateCookie) {
-    return jsonResponse({ error: 'Invalid or expired Google login state.' }, 400);
+    return jsonResponse(
+      { error: 'Invalid or expired Google login state.' },
+      400,
+      { 'Set-Cookie': clearStateCookie }
+    );
   }
 
   const verifiedState = await verifySignedPayload<OAuthStatePayload>(
@@ -579,7 +592,11 @@ async function handleGoogleCallback(
     verifiedState.state !== returnedState ||
     verifiedState.exp <= Math.floor(Date.now() / 1000)
   ) {
-    return jsonResponse({ error: 'Invalid or expired Google login state.' }, 400);
+    return jsonResponse(
+      { error: 'Invalid or expired Google login state.' },
+      400,
+      { 'Set-Cookie': clearStateCookie }
+    );
   }
 
   const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
@@ -617,28 +634,34 @@ async function handleGoogleCallback(
     name?: string;
   };
 
-  if (!profile.sub || !profile.email || profile.email_verified === false) {
-    return jsonResponse({ error: 'Google account email must be verified.' }, 400);
+  if (!profile.sub || !profile.email || profile.email_verified !== true) {
+    return jsonResponse(
+      { error: 'Google account email must be verified.' },
+      400,
+      { 'Set-Cookie': clearStateCookie }
+    );
   }
 
   const normalizedEmail = profile.email.trim().toLowerCase();
   const displayName = (profile.name || normalizedEmail.split('@')[0]).trim().slice(0, 60);
 
+  // Match strictly by verified google_sub so unverified password signups can never pre-hijack a Google login
   let row = await db
     .prepare(
       `SELECT id, username, email, google_sub, display_name, password_hash, created_at
        FROM users
-       WHERE google_sub = ? OR email = ?`
+       WHERE google_sub = ?`
     )
-    .bind(profile.sub, normalizedEmail)
+    .bind(profile.sub)
     .first<UserRow>();
 
   if (row) {
-    if (!row.google_sub) {
+    if (row.email !== normalizedEmail) {
       await db
-        .prepare('UPDATE users SET google_sub = ?, display_name = ? WHERE id = ?')
-        .bind(profile.sub, row.display_name || displayName, row.id)
+        .prepare('UPDATE users SET email = ? WHERE id = ?')
+        .bind(normalizedEmail, row.id)
         .run();
+      row = { ...row, email: normalizedEmail };
     }
   } else {
     const basePrefix = normalizedEmail
@@ -648,8 +671,8 @@ async function handleGoogleCallback(
     let candidateUsername = basePrefix.length >= 3 ? basePrefix : `user_${randomBase64Url(3)}`;
 
     const taken = await db
-      .prepare('SELECT id FROM users WHERE username = ?')
-      .bind(candidateUsername)
+      .prepare('SELECT id FROM users WHERE username = ? OR email = ?')
+      .bind(candidateUsername, candidateUsername)
       .first<{ id: string }>();
 
     if (taken) {
@@ -677,7 +700,6 @@ async function handleGoogleCallback(
     };
   }
 
-  const isHttps = isHttpsRequest(request);
   const headers = new Headers();
   headers.set('Location', `${url.origin}/`);
   headers.set('Cache-Control', 'no-store');
@@ -685,10 +707,7 @@ async function handleGoogleCallback(
     'Set-Cookie',
     await createSessionCookieHeader(toAuthUser(row), secret, isHttps)
   );
-  headers.append(
-    'Set-Cookie',
-    formatCookieHeader(OAUTH_STATE_COOKIE_NAME, '', 0, isHttps)
-  );
+  headers.append('Set-Cookie', clearStateCookie);
 
   return new Response(null, { status: 302, headers });
 }

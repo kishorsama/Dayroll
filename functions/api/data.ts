@@ -73,11 +73,9 @@ async function handleGet(
       },
       200
     );
-  } catch (err) {
+  } catch {
     return jsonResponse(
-      {
-        error: err instanceof Error ? err.message : 'Failed to read cloud attendance data.',
-      },
+      { error: 'Failed to read cloud attendance data.' },
       500
     );
   }
@@ -135,11 +133,9 @@ async function handlePut(
       .run();
 
     return jsonResponse({ ok: true, storage: 'cloud', saved_at: savedAt, user }, 200);
-  } catch (err) {
+  } catch {
     return jsonResponse(
-      {
-        error: err instanceof Error ? err.message : 'Failed to save cloud attendance data.',
-      },
+      { error: 'Failed to save cloud attendance data.' },
       500
     );
   }
@@ -180,11 +176,9 @@ export async function onRequest(context: PagesFunctionContext): Promise<Response
 
   try {
     await ensureTable(env.DB);
-  } catch (err) {
+  } catch {
     return jsonResponse(
-      {
-        error: err instanceof Error ? err.message : 'Failed to initialize D1 storage table.',
-      },
+      { error: 'Failed to initialize D1 storage table.' },
       500
     );
   }

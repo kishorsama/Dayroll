@@ -153,7 +153,28 @@ export async function importBackupData(raw: unknown): Promise<{
       if (data.sessions!.length > 0) await db.sessions.bulkAdd(data.sessions!);
       if (semesters.length > 0) await db.semesters.bulkAdd(semesters);
       if (data.settings) {
-        await db.settings.put({ ...DEFAULT_SETTINGS, ...data.settings, id: 'default' });
+        const rawStart = Number(data.settings.timeline_start_hour);
+        const startHour = Number.isFinite(rawStart)
+          ? Math.max(0, Math.min(22, Math.floor(rawStart)))
+          : DEFAULT_SETTINGS.timeline_start_hour;
+        const rawEnd = Number(data.settings.timeline_end_hour);
+        const endHour = Number.isFinite(rawEnd)
+          ? Math.max(startHour + 1, Math.min(24, Math.floor(rawEnd)))
+          : Math.max(startHour + 1, DEFAULT_SETTINGS.timeline_end_hour);
+        const rawTarget = Number(data.settings.target_percentage);
+        const targetPct = Number.isFinite(rawTarget)
+          ? Math.max(1, Math.min(100, rawTarget))
+          : DEFAULT_SETTINGS.target_percentage;
+
+        await db.settings.put({
+          ...DEFAULT_SETTINGS,
+          ...data.settings,
+          id: 'default',
+          timeline_start_hour: startHour,
+          timeline_end_hour: endHour,
+          target_percentage: targetPct,
+          week_starts_on: data.settings.week_starts_on === 1 ? 1 : 0,
+        });
       }
     }
   );

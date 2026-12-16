@@ -57,7 +57,10 @@ export function BackupModal({
     const statusMap = new Map(statuses.map((st) => [st.id, st]));
     const slotMap = new Map(slotTypes.map((sl) => [sl.id, sl.name]));
 
-    const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+    const esc = (v: string) => {
+      const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const rows = [
       ['Date', 'Start', 'End', 'Slot', 'Subject', 'Status', 'Category', 'Points', 'Note'].join(
         ','

@@ -1,5 +1,5 @@
 import { webcrypto } from 'node:crypto';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   handleAuthRequest,
   type D1DatabaseLike,
@@ -13,6 +13,10 @@ beforeAll(() => {
       configurable: true,
     });
   }
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 interface MockUserRow {
@@ -53,6 +57,15 @@ function createMockAuthD1(): D1DatabaseLike {
           }
           return null;
         }
+        if (query.includes('WHERE google_sub = ?')) {
+          const sub = String(bound[0] ?? '');
+          for (const row of users.values()) {
+            if (row.google_sub === sub) {
+              return row as unknown as T;
+            }
+          }
+          return null;
+        }
       }
       if (query.includes('FROM user_attendance')) {
         if (!attendanceTable) throw new Error('no such table: user_attendance');
@@ -75,21 +88,41 @@ function createMockAuthD1(): D1DatabaseLike {
       }
       if (query.includes('INSERT INTO users')) {
         if (!usersTable) throw new Error('no such table: users');
-        const [id, username, email, displayName, passwordHash, createdAt] = bound as [
+        if (query.includes('NULL, ?, ?, ?')) {
+          const [id, username, email, displayName, passwordHash, createdAt] = bound as [
+            string,
+            string,
+            string | null,
+            string,
+            string | null,
+            string,
+          ];
+          users.set(id, {
+            id,
+            username,
+            email,
+            google_sub: null,
+            display_name: displayName,
+            password_hash: passwordHash,
+            created_at: createdAt,
+          });
+          return { success: true };
+        }
+        const [id, username, email, googleSub, displayName, createdAt] = bound as [
           string,
           string,
           string | null,
-          string,
           string | null,
+          string,
           string,
         ];
         users.set(id, {
           id,
           username,
           email,
-          google_sub: null,
+          google_sub: googleSub,
           display_name: displayName,
-          password_hash: passwordHash,
+          password_hash: null,
           created_at: createdAt,
         });
         return { success: true };
@@ -213,5 +246,101 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     );
     expect(logoutRes.status).toBe(200);
     expect(logoutRes.headers.get('set-cookie')).toContain('Max-Age=0');
+  });
+
+  it('prevents unverified password signup from pre-hijacking a Google OAuth account and avoids account enumeration', async () => {
+    const db = createMockAuthD1();
+    const env = {
+      DB: db,
+      AUTH_SECRET: 'super-secret-signing-key',
+      GOOGLE_CLIENT_ID: 'client-id',
+      GOOGLE_CLIENT_SECRET: 'client-secret',
+    };
+
+    // 1. Attacker pre-registers with victim's email via password signup
+    const attackerSignup = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'victim@gmail.com',
+          password: 'attacker-password',
+        }),
+      }),
+      env
+    );
+    expect(attackerSignup.status).toBe(201);
+    const attackerJson = (await attackerSignup.json()) as {
+      user: { id: string; email: string | null };
+    };
+    expect(attackerJson.user.email).toBeNull();
+
+    // 2. Victim signs in via Google OAuth
+    const startRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/google'),
+      env
+    );
+    expect(startRes.status).toBe(302);
+    const state = new URL(startRes.headers.get('location')!).searchParams.get('state')!;
+    const stateCookie = extractCookiePair(startRes.headers.get('set-cookie'));
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const urlStr = String(input);
+        if (urlStr.includes('oauth2.googleapis.com/token')) {
+          return new Response(JSON.stringify({ access_token: 'tok' }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            sub: 'google-sub-victim',
+            email: 'victim@gmail.com',
+            email_verified: true,
+            name: 'Real Victim',
+          }),
+          { status: 200 }
+        );
+      })
+    );
+
+    const cbRes = await handleAuthRequest(
+      new Request(
+        `https://example.workers.dev/api/auth/callback?code=abc&state=${encodeURIComponent(state)}`,
+        { headers: { Cookie: stateCookie } }
+      ),
+      env
+    );
+    expect(cbRes.status).toBe(302);
+    const victimCookie = extractCookiePair(cbRes.headers.get('set-cookie'));
+
+    const victimMe = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/me', {
+        headers: { Cookie: victimCookie },
+      }),
+      env
+    );
+    const victimMeJson = (await victimMe.json()) as {
+      user: { id: string; email: string | null };
+    };
+    // Victim got their own isolated account distinct from attacker's pre-created row
+    expect(victimMeJson.user.id).not.toBe(attackerJson.user.id);
+    expect(victimMeJson.user.email).toBe('victim@gmail.com');
+
+    // Password login error for Google-only account matches generic invalid credentials
+    const enumCheck = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'victim',
+          password: 'wrong-password',
+        }),
+      }),
+      env
+    );
+    expect(enumCheck.status).toBe(401);
+    expect(await enumCheck.json()).toEqual({
+      error: 'Invalid username/email or password.',
+    });
   });
 });
