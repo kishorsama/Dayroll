@@ -80,6 +80,10 @@
   animation: gcal-title-fade 180ms cubic-bezier(0.2, 0, 0, 1);
 }
 
+.touch-callout-none {
+  -webkit-touch-callout: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-gcal-slide-next,
   .animate-gcal-slide-prev,

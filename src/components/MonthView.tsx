@@ -22,6 +22,11 @@ import {
   getMonthGridWeeks,
   parseLocalDate,
 } from '../utils/time';
+import {
+  attachTouchScrollLock,
+  consumeSuppressedClick,
+  startPointerDrag,
+} from '../utils/pointerDrag';
 import type {
   TimelineCreateRequest,
   TimelineEditRequest,
@@ -94,6 +99,7 @@ export function MonthView({
     sessionId: string;
     targetDate: string;
     isDuplicate: boolean;
+    isTouch: boolean;
     clientX: number;
     clientY: number;
     pillWidth: number;
@@ -104,12 +110,17 @@ export function MonthView({
     statusCategory: StatusCategory;
   } | null>(null);
 
+  const rootRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const touchDragActiveRef = useRef(false);
   const cellRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const cleanupDragRef = useRef<(() => void) | null>(null);
-  const suppressNextClickRef = useRef(false);
+  const suppressClickUntilRef = useRef(0);
 
   useEffect(() => {
+    const detachTouchLock = attachTouchScrollLock(rootRef.current, touchDragActiveRef);
     return () => {
+      detachTouchLock();
       cleanupDragRef.current?.();
     };
   }, []);
@@ -196,13 +207,9 @@ export function MonthView({
     session: Session,
     pillEl: HTMLElement | null
   ) => {
-    if (e.pointerType !== 'mouse' || e.button !== 0 || !pillEl) return;
-    e.stopPropagation();
-    e.preventDefault();
+    if (!pillEl) return;
 
     const pillRect = pillEl.getBoundingClientRect();
-    const startClientX = e.clientX;
-    const startClientY = e.clientY;
     const subject = subjectMap.get(session.subject_id);
     const subjectName = subject?.name ?? 'Subject';
     const subjectColor = subject?.color ?? DEFAULT_SUBJECT_COLOR;
@@ -211,28 +218,24 @@ export function MonthView({
     const statusColor = status?.color ?? '#1e8e3e';
     const statusCategory = status?.category ?? 'ATTENDED';
 
-    let hasDragged = false;
     let targetDate = session.date;
-    let isDuplicate = e.ctrlKey;
+    let lastClientX = e.clientX;
+    let lastClientY = e.clientY;
 
-    cleanupDragRef.current?.();
-
-    const cleanup = () => {
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerCancel);
-      window.removeEventListener('keydown', onKeyChange);
-      window.removeEventListener('keyup', onKeyChange);
-      document.body.style.cursor = '';
-      cleanupDragRef.current = null;
-    };
-
-    const syncPreview = (clientX: number, clientY: number, duplicate: boolean) => {
-      document.body.style.cursor = duplicate ? 'copy' : 'grabbing';
+    const syncPreview = (
+      clientX: number,
+      clientY: number,
+      duplicate: boolean,
+      isTouch: boolean
+    ) => {
+      if (!isTouch) {
+        document.body.style.cursor = duplicate ? 'copy' : 'grabbing';
+      }
       setDragState({
         sessionId: session.id,
         targetDate,
         isDuplicate: duplicate,
+        isTouch,
         clientX,
         clientY,
         pillWidth: Math.max(110, pillRect.width),
@@ -244,92 +247,72 @@ export function MonthView({
       });
     };
 
-    let lastClientX = startClientX;
-    let lastClientY = startClientY;
-
-    const onPointerMove = (moveEvent: PointerEvent) => {
-      lastClientX = moveEvent.clientX;
-      lastClientY = moveEvent.clientY;
-      if (
-        !hasDragged &&
-        Math.hypot(moveEvent.clientX - startClientX, moveEvent.clientY - startClientY) >= 5
-      ) {
-        hasDragged = true;
-        setOverflowDay(null);
-      }
-      if (!hasDragged) return;
-
-      isDuplicate = moveEvent.ctrlKey;
-      targetDate = resolveDateFromPoint(moveEvent.clientX, moveEvent.clientY, session.date);
-      syncPreview(moveEvent.clientX, moveEvent.clientY, isDuplicate);
-    };
-
-    const onKeyChange = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        cleanup();
+    const started = startPointerDrag({
+      event: e,
+      scrollContainer: scrollContainerRef.current,
+      scrollTopInsetPx: 30,
+      touchDragActiveRef,
+      suppressClickUntilRef,
+      cleanupRef: cleanupDragRef,
+      onStart: (pt) => {
+        lastClientX = pt.clientX;
+        lastClientY = pt.clientY;
+        syncPreview(pt.clientX, pt.clientY, !pt.isTouch && pt.ctrlKey, pt.isTouch);
+      },
+      onMove: (pt) => {
+        lastClientX = pt.clientX;
+        lastClientY = pt.clientY;
+        targetDate = resolveDateFromPoint(pt.clientX, pt.clientY, session.date);
+        syncPreview(pt.clientX, pt.clientY, !pt.isTouch && pt.ctrlKey, pt.isTouch);
+      },
+      onModifierChange: (ctrlKey) => {
+        syncPreview(lastClientX, lastClientY, ctrlKey, false);
+      },
+      onCancel: () => {
         setDragState(null);
-        return;
-      }
-      if (ev.key === 'Control' && hasDragged) {
-        isDuplicate = ev.ctrlKey;
-        syncPreview(lastClientX, lastClientY, isDuplicate);
-      }
-    };
-
-    const onPointerCancel = () => {
-      cleanup();
-      setDragState(null);
-    };
-
-    const onPointerUp = (upEvent: PointerEvent) => {
-      cleanup();
-      suppressNextClickRef.current = true;
-      window.setTimeout(() => {
-        suppressNextClickRef.current = false;
-      }, 0);
-      setDragState(null);
-
-      if (!hasDragged) {
         setOverflowDay(null);
-        onRequestEdit({
-          session,
-          anchorRect: {
-            left: pillRect.left,
-            top: pillRect.top,
-            width: pillRect.width,
-            height: pillRect.height,
-          },
-        });
-        return;
-      }
+      },
+      onEnd: (pt) => {
+        setDragState(null);
+        setOverflowDay(null);
 
-      const finalDuplicate = upEvent.ctrlKey;
-      const finalTargetDate = resolveDateFromPoint(
-        upEvent.clientX,
-        upEvent.clientY,
-        targetDate
-      );
-      if (finalDuplicate || finalTargetDate !== session.date) {
-        void onUpdateSessionDate({
-          session,
-          date: finalTargetDate,
-          start_time: session.start_time,
-          end_time: session.end_time,
-          mode: finalDuplicate ? 'duplicate' : 'move',
-        });
-      }
-    };
+        if (!pt.didDrag) {
+          onRequestEdit({
+            session,
+            anchorRect: {
+              left: pillRect.left,
+              top: pillRect.top,
+              width: pillRect.width,
+              height: pillRect.height,
+            },
+          });
+          return;
+        }
 
-    cleanupDragRef.current = cleanup;
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerCancel);
-    window.addEventListener('keydown', onKeyChange);
-    window.addEventListener('keyup', onKeyChange);
+        const finalDuplicate = !pt.isTouch && pt.ctrlKey;
+        const finalTargetDate = resolveDateFromPoint(pt.clientX, pt.clientY, targetDate);
+        if (finalDuplicate || finalTargetDate !== session.date) {
+          void onUpdateSessionDate({
+            session,
+            date: finalTargetDate,
+            start_time: session.start_time,
+            end_time: session.end_time,
+            mode: finalDuplicate ? 'duplicate' : 'move',
+          });
+        }
+      },
+    });
+
+    if (started) {
+      e.stopPropagation();
+    }
   };
 
   return (
-    <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-white rounded-[24px] border border-gcal-border/80 overflow-hidden shadow-[0_1px_2px_rgba(60,64,67,0.08)] relative">
+    <div
+      ref={rootRef}
+      className="flex-1 min-w-0 min-h-0 flex flex-col bg-white rounded-[24px] border border-gcal-border/80 overflow-hidden shadow-[0_1px_2px_rgba(60,64,67,0.08)] touch-callout-none select-none relative"
+    >
       {/* Compact Month Attendance Summary Strip */}
       <div className="px-4 py-2 border-b border-gcal-borderLight bg-gcal-shell/60 flex items-center justify-between gap-3 flex-wrap shrink-0">
         <div className="flex items-center gap-3 flex-wrap text-[12px]">
@@ -366,10 +349,16 @@ export function MonthView({
             : ''}
           Click date to log · Drag to move · Ctrl+Drag to duplicate
         </span>
+        <span className="md:hidden text-[11px] text-gcal-textSubtle">
+          Tap date to log · Hold &amp; drag pill to move
+        </span>
       </div>
 
       {/* Scrollable wrapper for narrow screens */}
-      <div className="flex-1 min-h-0 overflow-auto gcal-scroll flex flex-col">
+      <div
+        ref={scrollContainerRef}
+        className="flex-1 min-h-0 overflow-auto gcal-scroll flex flex-col"
+      >
         <div className="min-w-[680px] flex-1 flex flex-col overflow-x-hidden">
           {/* Weekday Headers */}
           <div className="grid grid-cols-7 border-b border-gcal-border bg-white sticky top-0 z-10 shrink-0">
@@ -434,8 +423,7 @@ export function MonthView({
                     }}
                     data-date={cell.dateStr}
                     onClick={(e) => {
-                      if (suppressNextClickRef.current) {
-                        suppressNextClickRef.current = false;
+                      if (consumeSuppressedClick(suppressClickUntilRef)) {
                         return;
                       }
                       setOverflowDay(null);
@@ -583,8 +571,7 @@ export function MonthView({
                             }
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (suppressNextClickRef.current) {
-                                suppressNextClickRef.current = false;
+                              if (consumeSuppressedClick(suppressClickUntilRef)) {
                                 return;
                               }
                               setOverflowDay(null);
@@ -696,7 +683,7 @@ export function MonthView({
       {overflowDay && (
         <>
           <div
-            className="fixed inset-0 z-30"
+            className={`fixed inset-0 z-30 ${dragState ? 'pointer-events-none' : ''}`}
             onClick={() => setOverflowDay(null)}
             aria-hidden="true"
           />
@@ -707,7 +694,9 @@ export function MonthView({
               left: `${overflowDay.anchorRect.left}px`,
               top: `${overflowDay.anchorRect.top}px`,
             }}
-            className="fixed z-40 w-[min(290px,calc(100vw-24px))] max-h-[340px] flex flex-col rounded-[20px] bg-white shadow-gcal-popover ring-1 ring-black/[0.06] overflow-hidden"
+            className={`fixed z-40 w-[min(290px,calc(100vw-24px))] max-h-[340px] flex flex-col rounded-[20px] bg-white shadow-gcal-popover ring-1 ring-black/[0.06] overflow-hidden transition-opacity ${
+              dragState ? 'opacity-0 pointer-events-none' : ''
+            }`}
           >
             <div className="px-4 pt-3 pb-2 border-b border-gcal-borderLight flex items-center justify-between gap-2 bg-gcal-shell/60">
               <div>
@@ -784,8 +773,7 @@ export function MonthView({
                       handleSessionPointerDown(e, session, e.currentTarget)
                     }
                     onClick={(e) => {
-                      if (suppressNextClickRef.current) {
-                        suppressNextClickRef.current = false;
+                      if (consumeSuppressedClick(suppressClickUntilRef)) {
                         return;
                       }
                       const rect = e.currentTarget.getBoundingClientRect();
@@ -866,7 +854,7 @@ export function MonthView({
         <div
           style={{
             left: `${Math.max(8, Math.min(window.innerWidth - dragState.pillWidth - 8, dragState.clientX - dragState.pillWidth / 2))}px`,
-            top: `${Math.max(8, Math.min(window.innerHeight - 40, dragState.clientY - 14))}px`,
+            top: `${Math.max(8, Math.min(window.innerHeight - 40, dragState.clientY - (dragState.isTouch ? 48 : 14)))}px`,
             width: `${dragState.pillWidth}px`,
             ...getPillContainerStyle(
               dragState.subjectColor,

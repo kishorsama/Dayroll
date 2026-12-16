@@ -25,6 +25,11 @@ import {
   parseTimeToMinutes,
   snapMinutes,
 } from '../utils/time';
+import {
+  attachTouchScrollLock,
+  consumeSuppressedClick,
+  startPointerDrag,
+} from '../utils/pointerDrag';
 
 export interface TimelineDraftSelection {
   date: string;
@@ -166,14 +171,24 @@ export function HorizontalTimeline({
     statusColor: string;
     statusCategory: StatusCategory;
   } | null>(null);
-  const suppressNextClickRef = useRef(false);
+  const [touchHud, setTouchHud] = useState<{
+    clientX: number;
+    clientY: number;
+    label: string;
+  } | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const touchDragActiveRef = useRef(false);
+  const suppressClickUntilRef = useRef(0);
   const cleanupDragRef = useRef<(() => void) | null>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 60000);
+    const detachTouchLock = attachTouchScrollLock(rootRef.current, touchDragActiveRef);
     return () => {
       window.clearInterval(timer);
+      detachTouchLock();
       cleanupDragRef.current?.();
     };
   }, []);
@@ -260,53 +275,6 @@ export function HorizontalTimeline({
     };
   };
 
-  const attachWindowDrag = (handlers: {
-    onMove: (ev: PointerEvent) => void;
-    onUp: (ev: PointerEvent) => void;
-    onCancel: () => void;
-    onModifierChange?: (ctrlKey: boolean) => void;
-  }) => {
-    cleanupDragRef.current?.();
-    const cleanup = () => {
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerCancel);
-      window.removeEventListener('keydown', onKeyChange);
-      window.removeEventListener('keyup', onKeyChange);
-      document.body.style.cursor = '';
-      cleanupDragRef.current = null;
-    };
-    const onPointerMove = (ev: PointerEvent) => handlers.onMove(ev);
-    const onPointerUp = (ev: PointerEvent) => {
-      cleanup();
-      suppressNextClickRef.current = true;
-      window.setTimeout(() => {
-        suppressNextClickRef.current = false;
-      }, 0);
-      handlers.onUp(ev);
-    };
-    const onPointerCancel = () => {
-      cleanup();
-      handlers.onCancel();
-    };
-    const onKeyChange = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        cleanup();
-        handlers.onCancel();
-        return;
-      }
-      if (ev.key === 'Control') {
-        handlers.onModifierChange?.(ev.ctrlKey);
-      }
-    };
-    cleanupDragRef.current = cleanup;
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerCancel);
-    window.addEventListener('keydown', onKeyChange);
-    window.addEventListener('keyup', onKeyChange);
-  };
-
   const resolveDateFromClientY = (clientY: number, fallbackDateStr: string): string => {
     if (weekDates.length === 0) return fallbackDateStr;
     const firstDateStr = formatLocalDate(weekDates[0]);
@@ -327,29 +295,33 @@ export function HorizontalTimeline({
     return fallbackDateStr;
   };
 
+  const formatHudDateLabel = (dateStr: string): string => {
+    const d = weekDates.find((wd) => formatLocalDate(wd) === dateStr);
+    return d ? `${formatWeekdayShort(d)} ${d.getDate()}` : dateStr;
+  };
+
   const handleSessionPointerDown = (
     e: React.PointerEvent<HTMLElement>,
     session: Session,
     pillEl: HTMLElement | null,
     dragMode: 'move' | 'resize-start' | 'resize-end'
   ) => {
-    if (e.pointerType !== 'mouse' || e.button !== 0) return;
-    e.stopPropagation();
-    e.preventDefault();
-
     const rowEl = rowRefs.current.get(session.date);
     if (!rowEl || !pillEl) return;
 
-    const rowRect = rowEl.getBoundingClientRect();
+    const initialRowRect = rowEl.getBoundingClientRect();
     const pillRect = pillEl.getBoundingClientRect();
     const origStartMin = parseTimeToMinutes(session.start_time);
     const rawOrigEnd = parseTimeToMinutes(session.end_time);
     const origEndMin = rawOrigEnd > origStartMin ? rawOrigEnd : origStartMin + 30;
+    // On touch devices, short pills favor moving rather than accidental edge resizing.
+    const effectiveDragMode =
+      e.pointerType !== 'mouse' && dragMode !== 'move' && origEndMin - origStartMin < 45
+        ? 'move'
+        : dragMode;
 
-    const rawMouseStartMin = clientXToRawMinutes(e.clientX, rowRect);
+    const rawMouseStartMin = clientXToRawMinutes(e.clientX, initialRowRect);
     const grabOffsetMin = rawMouseStartMin - origStartMin;
-    const startClientX = e.clientX;
-    const startClientY = e.clientY;
 
     const subject = subjectMap.get(session.subject_id);
     const subjectName = subject?.name ?? 'Subject';
@@ -359,37 +331,69 @@ export function HorizontalTimeline({
     const statusColor = status?.color ?? '#1e8e3e';
     const statusCategory = status?.category ?? 'ATTENDED';
 
-    let hasDragged = false;
-    let isDuplicate = dragMode === 'move' && e.ctrlKey;
+    let isDuplicate = effectiveDragMode === 'move' && e.pointerType === 'mouse' && e.ctrlKey;
     let targetDate = session.date;
     let currentRange = { startMinutes: origStartMin, endMinutes: origEndMin };
 
-    const updateDragCursor = (duplicate: boolean) => {
-      if (!hasDragged) return;
-      if (dragMode === 'move') {
+    const updateDragCursor = (duplicate: boolean, isTouch: boolean) => {
+      if (isTouch) return;
+      if (effectiveDragMode === 'move') {
         document.body.style.cursor = duplicate ? 'copy' : 'grabbing';
       } else {
         document.body.style.cursor = 'ew-resize';
       }
     };
 
-    attachWindowDrag({
-      onMove: (moveEvent) => {
-        if (
-          !hasDragged &&
-          Math.hypot(moveEvent.clientX - startClientX, moveEvent.clientY - startClientY) >= 5
-        ) {
-          hasDragged = true;
-          onDragStartDismiss?.();
-        }
-        if (!hasDragged) return;
+    const syncSessionPreview = (clientX: number, clientY: number, isTouch: boolean) => {
+      setSessionDragPreview({
+        sessionId: session.id,
+        dateStr: targetDate,
+        startMin: currentRange.startMinutes,
+        endMin: currentRange.endMinutes,
+        isDuplicate,
+        subjectName,
+        subjectColor,
+        statusLabel,
+        statusColor,
+        statusCategory,
+      });
+      if (isTouch) {
+        setTouchHud({
+          clientX,
+          clientY,
+          label: `${subjectName} · ${formatHudDateLabel(targetDate)} · ${minutesToTime(
+            currentRange.startMinutes
+          )}–${minutesToTime(currentRange.endMinutes)}`,
+        });
+      }
+    };
 
-        isDuplicate = dragMode === 'move' && moveEvent.ctrlKey;
-        updateDragCursor(isDuplicate);
+    const stickyLeftInset = typeof window !== 'undefined' && window.innerWidth >= 640 ? 88 : 72;
+    const stickyTopInset = slotTypes.length > 0 ? 60 : 36;
 
-        const rawMoveMin = clientXToRawMinutes(moveEvent.clientX, rowRect);
-        if (dragMode === 'move') {
-          targetDate = resolveDateFromClientY(moveEvent.clientY, session.date);
+    const started = startPointerDrag({
+      event: e,
+      scrollContainer: scrollContainerRef.current,
+      scrollLeftInsetPx: stickyLeftInset,
+      scrollTopInsetPx: stickyTopInset,
+      touchDragActiveRef,
+      suppressClickUntilRef,
+      cleanupRef: cleanupDragRef,
+      onStart: (pt) => {
+        onDragStartDismiss?.();
+        isDuplicate = effectiveDragMode === 'move' && !pt.isTouch && pt.ctrlKey;
+        updateDragCursor(isDuplicate, pt.isTouch);
+        syncSessionPreview(pt.clientX, pt.clientY, pt.isTouch);
+      },
+      onMove: (pt) => {
+        isDuplicate = effectiveDragMode === 'move' && !pt.isTouch && pt.ctrlKey;
+        updateDragCursor(isDuplicate, pt.isTouch);
+
+        const activeRowRect =
+          rowRefs.current.get(session.date)?.getBoundingClientRect() ?? initialRowRect;
+        const rawMoveMin = clientXToRawMinutes(pt.clientX, activeRowRect);
+        if (effectiveDragMode === 'move') {
+          targetDate = resolveDateFromClientY(pt.clientY, session.date);
           currentRange = computeMovedSessionTimes(
             origStartMin,
             origEndMin,
@@ -401,7 +405,7 @@ export function HorizontalTimeline({
         } else {
           targetDate = session.date;
           currentRange = computeResizedSessionTimes(
-            dragMode === 'resize-start' ? 'start' : 'end',
+            effectiveDragMode === 'resize-start' ? 'start' : 'end',
             origStartMin,
             origEndMin,
             rawMoveMin,
@@ -411,33 +415,24 @@ export function HorizontalTimeline({
           );
         }
 
-        setSessionDragPreview({
-          sessionId: session.id,
-          dateStr: targetDate,
-          startMin: currentRange.startMinutes,
-          endMin: currentRange.endMinutes,
-          isDuplicate,
-          subjectName,
-          subjectColor,
-          statusLabel,
-          statusColor,
-          statusCategory,
-        });
+        syncSessionPreview(pt.clientX, pt.clientY, pt.isTouch);
       },
       onModifierChange: (ctrlKey) => {
-        if (!hasDragged || dragMode !== 'move') return;
+        if (effectiveDragMode !== 'move') return;
         isDuplicate = ctrlKey;
-        updateDragCursor(ctrlKey);
+        updateDragCursor(ctrlKey, false);
         setSessionDragPreview((prev) =>
           prev ? { ...prev, isDuplicate: ctrlKey } : prev
         );
       },
       onCancel: () => {
         setSessionDragPreview(null);
+        setTouchHud(null);
       },
-      onUp: (upEvent) => {
+      onEnd: (pt) => {
         setSessionDragPreview(null);
-        if (!hasDragged) {
+        setTouchHud(null);
+        if (!pt.didDrag) {
           onRequestEdit({
             session,
             anchorRect: {
@@ -450,7 +445,7 @@ export function HorizontalTimeline({
           return;
         }
 
-        const finalDuplicate = dragMode === 'move' && upEvent.ctrlKey;
+        const finalDuplicate = effectiveDragMode === 'move' && !pt.isTouch && pt.ctrlKey;
         const newStart = minutesToTime(currentRange.startMinutes);
         const newEnd = minutesToTime(currentRange.endMinutes);
         if (
@@ -464,43 +459,75 @@ export function HorizontalTimeline({
             date: targetDate,
             start_time: newStart,
             end_time: newEnd,
-            mode: finalDuplicate ? 'duplicate' : dragMode === 'move' ? 'move' : 'resize',
+            mode: finalDuplicate
+              ? 'duplicate'
+              : effectiveDragMode === 'move'
+                ? 'move'
+                : 'resize',
           });
         }
       },
     });
+
+    if (started) {
+      e.stopPropagation();
+    }
   };
 
   const handleCanvasPointerDown = (
     e: React.PointerEvent<HTMLDivElement>,
     dateStr: string
   ) => {
-    // Only drag-select with primary mouse button; touch screens keep native horizontal scroll + tap onClick
-    if (e.pointerType !== 'mouse' || e.button !== 0) return;
-    e.preventDefault();
-
-    const rect = e.currentTarget.getBoundingClientRect();
-    const startClientX = e.clientX;
-    const rawStartMin = clientXToRawMinutes(e.clientX, rect);
+    const initialRect = e.currentTarget.getBoundingClientRect();
+    const rawStartMin = clientXToRawMinutes(e.clientX, initialRect);
     const anchorMin = Math.max(
       startTotalMin,
       Math.min(endTotalMin - 15, snapMinutes(rawStartMin, 15, 'floor'))
     );
 
-    let hasDragged = false;
     let currentRange = {
       startMinutes: anchorMin,
       endMinutes: Math.min(endTotalMin, anchorMin + 60),
     };
 
-    attachWindowDrag({
-      onMove: (moveEvent) => {
-        if (!hasDragged && Math.abs(moveEvent.clientX - startClientX) >= 5) {
-          hasDragged = true;
-        }
-        if (!hasDragged) return;
+    const syncCreatePreview = (clientX: number, clientY: number, isTouch: boolean) => {
+      setDragPreview({
+        dateStr,
+        startMin: currentRange.startMinutes,
+        endMin: currentRange.endMinutes,
+      });
+      if (isTouch) {
+        setTouchHud({
+          clientX,
+          clientY,
+          label: `${formatHudDateLabel(dateStr)} · ${minutesToTime(
+            currentRange.startMinutes
+          )}–${minutesToTime(currentRange.endMinutes)} · ${formatDurationCompact(
+            currentRange.startMinutes,
+            currentRange.endMinutes
+          )}`,
+        });
+      }
+    };
 
-        const rawMoveMin = clientXToRawMinutes(moveEvent.clientX, rect);
+    const stickyLeftInset = typeof window !== 'undefined' && window.innerWidth >= 640 ? 88 : 72;
+
+    startPointerDrag({
+      event: e,
+      scrollContainer: scrollContainerRef.current,
+      scrollLeftInsetPx: stickyLeftInset,
+      scrollTopInsetPx: 0,
+      touchDragActiveRef,
+      suppressClickUntilRef,
+      cleanupRef: cleanupDragRef,
+      onStart: (pt) => {
+        onDragStartDismiss?.();
+        syncCreatePreview(pt.clientX, pt.clientY, pt.isTouch);
+      },
+      onMove: (pt) => {
+        const activeRect =
+          rowRefs.current.get(dateStr)?.getBoundingClientRect() ?? initialRect;
+        const rawMoveMin = clientXToRawMinutes(pt.clientX, activeRect);
         const snappedMoveMin = snapMinutes(rawMoveMin, 15, 'round');
         currentRange = computeDragRange(
           anchorMin,
@@ -509,19 +536,19 @@ export function HorizontalTimeline({
           endTotalMin,
           15
         );
-        setDragPreview({
-          dateStr,
-          startMin: currentRange.startMinutes,
-          endMin: currentRange.endMinutes,
-        });
+        syncCreatePreview(pt.clientX, pt.clientY, pt.isTouch);
       },
       onCancel: () => {
         setDragPreview(null);
+        setTouchHud(null);
       },
-      onUp: (upEvent) => {
+      onEnd: (pt) => {
         setDragPreview(null);
+        setTouchHud(null);
+        const activeRect =
+          rowRefs.current.get(dateStr)?.getBoundingClientRect() ?? initialRect;
 
-        if (hasDragged) {
+        if (pt.didDrag) {
           const startStr = minutesToTime(currentRange.startMinutes);
           const endStr = minutesToTime(currentRange.endMinutes);
           const exactSlot = slotTypes.find(
@@ -533,7 +560,7 @@ export function HorizontalTimeline({
             end_time: endStr,
             slot_type_id: exactSlot?.id ?? null,
             anchorRect: makeSelectionRect(
-              rect,
+              activeRect,
               currentRange.startMinutes,
               currentRange.endMinutes
             ),
@@ -541,21 +568,24 @@ export function HorizontalTimeline({
           return;
         }
 
-        const win = computeClickWindow(upEvent.clientX, rect);
+        const win = computeClickWindow(pt.clientX, activeRect);
         onRequestCreate({
           date: dateStr,
           start_time: minutesToTime(win.startMin),
           end_time: minutesToTime(win.endMin),
           slot_type_id: win.slot?.id ?? null,
-          anchorRect: makeSelectionRect(rect, win.startMin, win.endMin),
+          anchorRect: makeSelectionRect(activeRect, win.startMin, win.endMin),
         });
       },
     });
   };
 
   return (
-    <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-white rounded-[24px] border border-gcal-border/80 overflow-hidden shadow-[0_1px_2px_rgba(60,64,67,0.08)]">
-      <div className="flex-1 overflow-auto gcal-scroll relative">
+    <div
+      ref={rootRef}
+      className="flex-1 min-w-0 min-h-0 flex flex-col bg-white rounded-[24px] border border-gcal-border/80 overflow-hidden shadow-[0_1px_2px_rgba(60,64,67,0.08)] touch-callout-none select-none relative"
+    >
+      <div ref={scrollContainerRef} className="flex-1 overflow-auto gcal-scroll relative">
         <div
           className="min-h-full flex flex-col"
           style={{ minWidth: `${minTimelineWidthPx + 88}px` }}
@@ -739,8 +769,7 @@ export function HorizontalTimeline({
                     className="flex-1 relative cursor-pointer select-none overflow-hidden"
                     onPointerDown={(e) => handleCanvasPointerDown(e, dateStr)}
                     onClick={(e) => {
-                      if (suppressNextClickRef.current) {
-                        suppressNextClickRef.current = false;
+                      if (consumeSuppressedClick(suppressClickUntilRef)) {
                         return;
                       }
                       const rect = e.currentTarget.getBoundingClientRect();
@@ -923,8 +952,7 @@ export function HorizontalTimeline({
                           }}
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (suppressNextClickRef.current) {
-                              suppressNextClickRef.current = false;
+                            if (consumeSuppressedClick(suppressClickUntilRef)) {
                               return;
                             }
                             const rect = e.currentTarget.getBoundingClientRect();
@@ -974,7 +1002,11 @@ export function HorizontalTimeline({
                             }
                             onClick={(e) => e.stopPropagation()}
                             title="Drag to adjust start time"
-                            className="absolute inset-y-0 left-0 w-2 z-10 cursor-ew-resize opacity-0 group-hover/pill:opacity-100 hover:bg-black/15 transition-opacity"
+                            className={`absolute inset-y-0 left-0 z-10 cursor-ew-resize opacity-0 group-hover/pill:opacity-100 hover:bg-black/15 transition-opacity ${
+                              clampedEnd - clampedStart >= 45
+                                ? 'w-2 [@media(pointer:coarse)]:w-3'
+                                : 'w-2'
+                            }`}
                           />
 
                           {/* Right edge resize handle */}
@@ -989,7 +1021,11 @@ export function HorizontalTimeline({
                             }
                             onClick={(e) => e.stopPropagation()}
                             title="Drag to adjust end time"
-                            className="absolute inset-y-0 right-0 w-2 z-10 cursor-ew-resize opacity-0 group-hover/pill:opacity-100 hover:bg-black/15 transition-opacity"
+                            className={`absolute inset-y-0 right-0 z-10 cursor-ew-resize opacity-0 group-hover/pill:opacity-100 hover:bg-black/15 transition-opacity ${
+                              clampedEnd - clampedStart >= 45
+                                ? 'w-2 [@media(pointer:coarse)]:w-3'
+                                : 'w-2'
+                            }`}
                           />
 
                           <PillBody
@@ -1020,7 +1056,9 @@ export function HorizontalTimeline({
                         return (
                           <div
                             className={`absolute top-1.5 bottom-1.5 z-[18] rounded-[6px] shadow-gcal-event-active pointer-events-none pl-2.5 pr-1.5 py-1 flex flex-col justify-center overflow-hidden ${
-                              sessionDragPreview.isDuplicate ? 'ring-2 ring-[#0b8043]/70' : ''
+                              sessionDragPreview.isDuplicate
+                                ? 'ring-2 ring-[#0b8043]/70'
+                                : 'ring-2 ring-gcal-blue/65'
                             }`}
                             style={{
                               left: `calc(${leftPct}% + 2px)`,
@@ -1055,6 +1093,19 @@ export function HorizontalTimeline({
           </div>
         </div>
       </div>
+
+      {/* Floating touch HUD above finger during active touch drag */}
+      {touchHud && (
+        <div
+          style={{
+            left: `${Math.max(12, Math.min(window.innerWidth - 220, touchHud.clientX - 100))}px`,
+            top: `${Math.max(8, touchHud.clientY - 56)}px`,
+          }}
+          className="fixed z-50 pointer-events-none px-3 py-1 rounded-full bg-[#1f1f1f]/90 text-white text-[11px] font-medium tabular-nums shadow-lg whitespace-nowrap"
+        >
+          {touchHud.label}
+        </div>
+      )}
     </div>
   );
 }
