@@ -1,0 +1,460 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Plus } from 'lucide-react';
+import type { Session, SlotType, Status, Subject } from '../types';
+import { formatPoints, isSessionExcludedBySubject } from '../utils/attendance';
+import { getReadableTextColor } from '../utils/colors';
+import {
+  findMatchingSlotType,
+  formatLocalDate,
+  formatWeekdayShort,
+  minutesToTime,
+  packDaySessions,
+  parseTimeToMinutes,
+} from '../utils/time';
+
+export interface TimelineCreateRequest {
+  date: string;
+  start_time: string;
+  end_time: string;
+  slot_type_id?: string | null;
+  anchorRect: { left: number; top: number; width: number; height: number };
+}
+
+export interface TimelineEditRequest {
+  session: Session;
+  anchorRect: { left: number; top: number; width: number; height: number };
+}
+
+interface HorizontalTimelineProps {
+  weekDates: Date[];
+  todayStr: string;
+  timelineStartHour: number;
+  timelineEndHour: number;
+  sessionsByDate: Map<string, Session[]>;
+  subjectMap: Map<string, Subject>;
+  statusMap: Map<string, Status>;
+  slotTypes: SlotType[];
+  onRequestCreate: (req: TimelineCreateRequest) => void;
+  onRequestEdit: (req: TimelineEditRequest) => void;
+}
+
+export function HorizontalTimeline({
+  weekDates,
+  todayStr,
+  timelineStartHour,
+  timelineEndHour,
+  sessionsByDate,
+  subjectMap,
+  statusMap,
+  slotTypes,
+  onRequestCreate,
+  onRequestEdit,
+}: HorizontalTimelineProps) {
+  const [now, setNow] = useState(() => new Date());
+  const [hoverGhost, setHoverGhost] = useState<{
+    dateStr: string;
+    startMin: number;
+    endMin: number;
+    label?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 60000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Automatically widen visible window if any session or slotType in the current week extends outside settings
+  const { startHour, endHour } = useMemo(() => {
+    let minH = timelineStartHour;
+    let maxH = timelineEndHour;
+
+    for (const d of weekDates) {
+      const list = sessionsByDate.get(formatLocalDate(d)) ?? [];
+      for (const s of list) {
+        const sH = Math.floor(parseTimeToMinutes(s.start_time) / 60);
+        const eH = Math.ceil(parseTimeToMinutes(s.end_time) / 60);
+        if (sH < minH) minH = sH;
+        if (eH > maxH) maxH = eH;
+      }
+    }
+    for (const sl of slotTypes) {
+      const sH = Math.floor(parseTimeToMinutes(sl.start_time) / 60);
+      const eH = Math.ceil(parseTimeToMinutes(sl.end_time) / 60);
+      if (sH < minH) minH = sH;
+      if (eH > maxH) maxH = eH;
+    }
+
+    minH = Math.max(0, Math.min(22, minH));
+    maxH = Math.max(minH + 2, Math.min(24, maxH));
+    return { startHour: minH, endHour: maxH };
+  }, [timelineStartHour, timelineEndHour, weekDates, sessionsByDate, slotTypes]);
+
+  const startTotalMin = startHour * 60;
+  const endTotalMin = endHour * 60;
+  const totalMinutes = endTotalMin - startTotalMin;
+  const hours = useMemo(
+    () => Array.from({ length: endHour - startHour + 1 }, (_, i) => startHour + i),
+    [startHour, endHour]
+  );
+
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const showNowLine = nowMinutes >= startTotalMin && nowMinutes <= endTotalMin;
+  const nowPct = ((nowMinutes - startTotalMin) / totalMinutes) * 100;
+
+  const minTimelineWidthPx = Math.max(760, (endHour - startHour) * 72);
+
+  const computeClickWindow = (
+    clientX: number,
+    rect: DOMRect
+  ): { startMin: number; endMin: number; slot?: SlotType } => {
+    const ratio = Math.max(0, Math.min(0.999, (clientX - rect.left) / rect.width));
+    const rawMin = startTotalMin + ratio * totalMinutes;
+    const snappedMin = Math.floor(rawMin / 15) * 15;
+    const matchedSlot = findMatchingSlotType(slotTypes, rawMin);
+    if (matchedSlot) {
+      return {
+        startMin: parseTimeToMinutes(matchedSlot.start_time),
+        endMin: parseTimeToMinutes(matchedSlot.end_time),
+        slot: matchedSlot,
+      };
+    }
+    const clampedStart = Math.max(startTotalMin, Math.min(endTotalMin - 30, snappedMin));
+    const clampedEnd = Math.min(endTotalMin, clampedStart + 60);
+    return { startMin: clampedStart, endMin: clampedEnd };
+  };
+
+  return (
+    <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-white rounded-[24px] border border-gcal-border/80 overflow-hidden shadow-[0_1px_2px_rgba(60,64,67,0.08)]">
+      <div className="flex-1 overflow-auto gcal-scroll relative">
+        <div
+          className="min-h-full flex flex-col"
+          style={{ minWidth: `${minTimelineWidthPx + 88}px` }}
+        >
+          {/* Sticky Top Time Ruler (matches Google Calendar hour labels) */}
+          <div className="sticky top-0 z-20 bg-white border-b border-gcal-border flex">
+            {/* Sticky Top-Left Corner ("IST" / Timezone label like GCal) */}
+            <div className="w-[76px] sm:w-[88px] shrink-0 sticky left-0 z-30 bg-white border-r border-gcal-border flex flex-col justify-end items-center pb-1.5 px-1">
+              <span className="text-[10px] font-medium text-gcal-textSubtle tracking-wider uppercase">
+                {Intl.DateTimeFormat().resolvedOptions().timeZone.includes('Calcutta') ||
+                Intl.DateTimeFormat().resolvedOptions().timeZone.includes('Kolkata')
+                  ? 'IST'
+                  : 'LOCAL'}
+              </span>
+            </div>
+
+            {/* Proportional Time Axis + SlotType guide chips */}
+            <div className="flex-1 relative">
+              <div className="h-9 relative">
+                {hours.map((h, idx) => {
+                  const leftPct = ((h * 60 - startTotalMin) / totalMinutes) * 100;
+                  const alignClass =
+                    idx === 0
+                      ? 'translate-x-1.5'
+                      : idx === hours.length - 1
+                        ? '-translate-x-full -ml-1.5'
+                        : '-translate-x-1/2';
+                  return (
+                    <div
+                      key={h}
+                      className={`absolute bottom-1.5 text-[11px] text-gcal-textSubtle font-normal tabular-nums ${alignClass}`}
+                      style={{ left: `${leftPct}%` }}
+                    >
+                      {String(h).padStart(2, '0')}:00
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Optional configured SlotType strip right beneath the hour numbers */}
+              {slotTypes.length > 0 && (
+                <div className="h-6 border-t border-gcal-borderLight relative bg-gcal-shell/60">
+                  {slotTypes.map((slot) => {
+                    const sMin = Math.max(startTotalMin, parseTimeToMinutes(slot.start_time));
+                    const eMin = Math.min(endTotalMin, parseTimeToMinutes(slot.end_time));
+                    if (eMin <= sMin) return null;
+                    const leftPct = ((sMin - startTotalMin) / totalMinutes) * 100;
+                    const widthPct = ((eMin - sMin) / totalMinutes) * 100;
+                    return (
+                      <div
+                        key={slot.id}
+                        title={`${slot.name} (${slot.start_time}–${slot.end_time}, ${
+                          slot.weighting_mode === 'FIXED' ? 'Fixed 1 pt' : '1 pt/hr'
+                        })`}
+                        className="absolute top-0.5 bottom-0.5 px-1.5 rounded bg-gcal-surfaceAlt border border-gcal-border/80 flex items-center justify-between gap-1 overflow-hidden"
+                        style={{
+                          left: `${leftPct}%`,
+                          width: `${widthPct}%`,
+                        }}
+                      >
+                        <span className="text-[10px] font-medium text-gcal-textMuted truncate">
+                          {slot.name}
+                        </span>
+                        <span className="text-[9px] text-gcal-textSubtle shrink-0 hidden sm:inline">
+                          {slot.weighting_mode === 'FIXED' ? '1pt' : '/hr'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 7 Day Rows (Horizontal Google Calendar layout) */}
+          <div className="flex-1 flex flex-col divide-y divide-gcal-border">
+            {weekDates.map((dateObj) => {
+              const dateStr = formatLocalDate(dateObj);
+              const isToday = dateStr === todayStr;
+              const daySessions = sessionsByDate.get(dateStr) ?? [];
+              const packed = packDaySessions(daySessions);
+              const maxLanes = packed.reduce((m, p) => Math.max(m, p.laneCount), 1);
+              const rowHeightPx = Math.max(82, maxLanes * 44 + 14);
+
+              return (
+                <div
+                  key={dateStr}
+                  className={`flex flex-1 min-h-[82px] ${
+                    isToday ? 'bg-[#f8fbff]/65' : 'bg-white'
+                  }`}
+                  style={{ minHeight: `${rowHeightPx}px` }}
+                >
+                  {/* Left Sticky Date Cell (SUN 13, MON 14, WED 16...) */}
+                  <div
+                    className={`group/day w-[76px] sm:w-[88px] shrink-0 sticky left-0 z-10 border-r border-gcal-border flex flex-col items-center justify-center py-2 px-1 relative ${
+                      isToday ? 'bg-[#f4f8ff]' : 'bg-white'
+                    }`}
+                  >
+                    <span
+                      className={`text-[11px] font-medium tracking-wide ${
+                        isToday ? 'text-gcal-blue' : 'text-gcal-textSubtle'
+                      }`}
+                    >
+                      {formatWeekdayShort(dateObj)}
+                    </span>
+                    <div
+                      className={`mt-0.5 w-10 h-10 rounded-full flex items-center justify-center text-[21px] font-normal tabular-nums leading-none ${
+                        isToday
+                          ? 'bg-gcal-blue text-white font-medium'
+                          : 'text-[#3c4043]'
+                      }`}
+                    >
+                      {dateObj.getDate()}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const firstSlot = slotTypes[0];
+                        onRequestCreate({
+                          date: dateStr,
+                          start_time: firstSlot ? firstSlot.start_time : '09:00',
+                          end_time: firstSlot ? firstSlot.end_time : '10:00',
+                          slot_type_id: firstSlot?.id ?? null,
+                          anchorRect: {
+                            left: rect.right + 8,
+                            top: rect.top,
+                            width: rect.width,
+                            height: rect.height,
+                          },
+                        });
+                      }}
+                      title={`Log session on ${dateStr}`}
+                      aria-label={`Log session on ${dateStr}`}
+                      className="opacity-0 group-hover/day:opacity-100 focus:opacity-100 transition-opacity absolute right-1 top-1 w-5 h-5 rounded-full bg-gcal-surfaceAlt hover:bg-gcal-blueTint text-gcal-blue flex items-center justify-center"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Proportional Timeline Canvas for this Day */}
+                  <div
+                    className="flex-1 relative cursor-pointer"
+                    onMouseMove={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const win = computeClickWindow(e.clientX, rect);
+                      setHoverGhost({
+                        dateStr,
+                        startMin: win.startMin,
+                        endMin: win.endMin,
+                        label: win.slot?.name,
+                      });
+                    }}
+                    onMouseLeave={() => {
+                      setHoverGhost((prev) => (prev?.dateStr === dateStr ? null : prev));
+                    }}
+                    onClick={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const win = computeClickWindow(e.clientX, rect);
+                      onRequestCreate({
+                        date: dateStr,
+                        start_time: minutesToTime(win.startMin),
+                        end_time: minutesToTime(win.endMin),
+                        slot_type_id: win.slot?.id ?? null,
+                        anchorRect: {
+                          left: e.clientX,
+                          top: e.clientY,
+                          width: 1,
+                          height: 1,
+                        },
+                      });
+                    }}
+                  >
+                    {/* Faint SlotType lane backgrounds */}
+                    {slotTypes.map((slot) => {
+                      const sMin = Math.max(startTotalMin, parseTimeToMinutes(slot.start_time));
+                      const eMin = Math.min(endTotalMin, parseTimeToMinutes(slot.end_time));
+                      if (eMin <= sMin) return null;
+                      const leftPct = ((sMin - startTotalMin) / totalMinutes) * 100;
+                      const widthPct = ((eMin - sMin) / totalMinutes) * 100;
+                      return (
+                        <div
+                          key={slot.id}
+                          className="absolute inset-y-0 bg-gcal-shell/40 border-x border-dashed border-gcal-borderLight pointer-events-none"
+                          style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                        />
+                      );
+                    })}
+
+                    {/* Vertical Hour Gridlines */}
+                    {hours.slice(1, -1).map((h) => {
+                      const leftPct = ((h * 60 - startTotalMin) / totalMinutes) * 100;
+                      return (
+                        <div
+                          key={h}
+                          className="absolute inset-y-0 w-px bg-gcal-borderLight pointer-events-none"
+                          style={{ left: `${leftPct}%` }}
+                        />
+                      );
+                    })}
+
+                    {/* Half-hour ultra-faint guide lines */}
+                    {hours.slice(0, -1).map((h) => {
+                      const leftPct = (((h + 0.5) * 60 - startTotalMin) / totalMinutes) * 100;
+                      return (
+                        <div
+                          key={`${h}-half`}
+                          className="absolute inset-y-0 w-px border-l border-dotted border-gcal-borderLight/70 pointer-events-none"
+                          style={{ left: `${leftPct}%` }}
+                        />
+                      );
+                    })}
+
+                    {/* Hover Ghost Preview (GCal click target hint) */}
+                    {hoverGhost?.dateStr === dateStr && (
+                      <div
+                        className="absolute top-1.5 bottom-1.5 rounded-lg border border-dashed border-gcal-blueBright/45 bg-gcal-blueTint/25 pointer-events-none flex items-center px-2 overflow-hidden"
+                        style={{
+                          left: `${((Math.max(startTotalMin, hoverGhost.startMin) - startTotalMin) / totalMinutes) * 100}%`,
+                          width: `${((Math.min(endTotalMin, hoverGhost.endMin) - Math.max(startTotalMin, hoverGhost.startMin)) / totalMinutes) * 100}%`,
+                        }}
+                      >
+                        <span className="text-[11px] text-gcal-blue/80 font-medium truncate">
+                          + {hoverGhost.label ?? `${minutesToTime(hoverGhost.startMin)}–${minutesToTime(hoverGhost.endMin)}`}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Current-time vertical red line on Today's row */}
+                    {isToday && showNowLine && (
+                      <div
+                        className="absolute inset-y-0 z-20 pointer-events-none"
+                        style={{ left: `${nowPct}%` }}
+                      >
+                        <div className="absolute -top-[5px] -left-[4px] w-2.5 h-2.5 rounded-full bg-gcal-red" />
+                        <div className="absolute inset-y-0 left-0 w-[2px] bg-gcal-red" />
+                      </div>
+                    )}
+
+                    {/* Logged Session Event Pills */}
+                    {packed.map((item) => {
+                      const { session, lane, laneCount, startMinutes, endMinutes } = item;
+                      const subject = subjectMap.get(session.subject_id);
+                      const status = statusMap.get(session.status_id);
+                      const bgColor = status?.color ?? '#039be5';
+                      const textColor = getReadableTextColor(bgColor);
+                      const excludedBySubj = isSessionExcludedBySubject(session.date, subject);
+
+                      const clampedStart = Math.max(startTotalMin, startMinutes);
+                      const clampedEnd = Math.min(endTotalMin, endMinutes);
+                      const leftPct = ((clampedStart - startTotalMin) / totalMinutes) * 100;
+                      const widthPct = Math.max(
+                        ((clampedEnd - clampedStart) / totalMinutes) * 100,
+                        3.5
+                      );
+
+                      const topPct = (lane / laneCount) * 100;
+                      const heightPct = 100 / laneCount;
+
+                      return (
+                        <button
+                          key={session.id}
+                          type="button"
+                          onMouseMove={(e) => {
+                            e.stopPropagation();
+                            setHoverGhost(null);
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            onRequestEdit({
+                              session,
+                              anchorRect: {
+                                left: rect.left,
+                                top: rect.top,
+                                width: rect.width,
+                                height: rect.height,
+                              },
+                            });
+                          }}
+                          title={`${subject?.name ?? 'Unknown'} • ${status?.label ?? 'Status'} (${session.start_time}–${session.end_time}, ${formatPoints(session.points)} pt)${
+                            excludedBySubj ? ' [Excluded by disabled subject]' : ''
+                          }${session.note ? ` — ${session.note}` : ''}`}
+                          className={`absolute z-10 text-left rounded-[6px] px-2 py-1 shadow-sm ring-1 ring-black/10 transition-all hover:brightness-95 hover:shadow focus:outline-none focus:ring-2 focus:ring-gcal-blue flex flex-col justify-center overflow-hidden ${
+                            excludedBySubj ? 'opacity-50 border border-dashed border-white/70' : ''
+                          }`}
+                          style={{
+                            left: `calc(${leftPct}% + 2px)`,
+                            width: `calc(${widthPct}% - 4px)`,
+                            top: `calc(${topPct}% + 5px)`,
+                            height: `calc(${heightPct}% - 10px)`,
+                            backgroundColor: bgColor,
+                            color: textColor,
+                          }}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-[12px] font-medium leading-tight truncate">
+                              {subject?.name ?? 'Subject'}
+                            </span>
+                            <span
+                              className="text-[10px] font-semibold px-1.5 py-[1px] rounded shrink-0 leading-tight"
+                              style={{
+                                backgroundColor:
+                                  textColor === '#ffffff'
+                                    ? 'rgba(255,255,255,0.22)'
+                                    : 'rgba(0,0,0,0.12)',
+                              }}
+                            >
+                              {status?.label ?? '?'}
+                            </span>
+                          </div>
+                          {laneCount === 1 && (
+                            <div className="text-[10px] opacity-90 truncate leading-tight mt-0.5 tabular-nums">
+                              {session.start_time}–{session.end_time} ·{' '}
+                              {formatPoints(session.points)} pt
+                              {excludedBySubj ? ' · off' : ''}
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+

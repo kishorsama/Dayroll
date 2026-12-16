@@ -1,0 +1,22 @@
+# Dependencies & build output
+node_modules/
+dist/
+dev-dist/
+.vite/
+coverage/
+
+# TypeScript build cache & composite node config artifacts
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+
+# Logs & local env
+*.log
+.env
+.env.local
+.env.*.local
+*.local
+
+# OS & editor
+.DS_Store
+Thumbs.db

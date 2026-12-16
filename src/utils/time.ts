@@ -1,0 +1,243 @@
+import type { Session, SlotType, WeightingMode } from '../types';
+
+export function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/** Formats a local Date into YYYY-MM-DD without UTC timezone shift. */
+export function formatLocalDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = pad2(date.getMonth() + 1);
+  const d = pad2(date.getDate());
+  return `${y}-${m}-${d}`;
+}
+
+/** Parses YYYY-MM-DD into a local Date at midnight. */
+export function parseLocalDate(dateStr: string): Date {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1);
+}
+
+export function addDays(date: Date, days: number): Date {
+  const copy = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  copy.setDate(copy.getDate() + days);
+  return copy;
+}
+
+export function addMonths(date: Date, months: number): Date {
+  return new Date(date.getFullYear(), date.getMonth() + months, 1);
+}
+
+export function startOfWeek(date: Date, weekStartsOn: 0 | 1 = 0): Date {
+  const copy = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const day = copy.getDay();
+  const diff = (day - weekStartsOn + 7) % 7;
+  copy.setDate(copy.getDate() - diff);
+  return copy;
+}
+
+export function getWeekDates(anchorDate: Date, weekStartsOn: 0 | 1 = 0): Date[] {
+  const start = startOfWeek(anchorDate, weekStartsOn);
+  return Array.from({ length: 7 }, (_, i) => addDays(start, i));
+}
+
+export function getISOWeekNumber(date: Date): number {
+  const temp = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  const dayNum = temp.getUTCDay() || 7;
+  temp.setUTCDate(temp.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(temp.getUTCFullYear(), 0, 1));
+  return Math.ceil(((temp.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+}
+
+export interface MiniCalendarCell {
+  date: Date;
+  dateStr: string;
+  inMonth: boolean;
+}
+
+export interface MiniCalendarWeek {
+  weekNumber: number;
+  days: MiniCalendarCell[];
+}
+
+export function getMiniMonthWeeks(
+  year: number,
+  month: number,
+  weekStartsOn: 0 | 1 = 0
+): MiniCalendarWeek[] {
+  const firstOfMonth = new Date(year, month, 1);
+  const gridStart = startOfWeek(firstOfMonth, weekStartsOn);
+  const weeks: MiniCalendarWeek[] = [];
+
+  for (let w = 0; w < 6; w++) {
+    const days: MiniCalendarCell[] = [];
+    for (let d = 0; d < 7; d++) {
+      const cellDate = addDays(gridStart, w * 7 + d);
+      days.push({
+        date: cellDate,
+        dateStr: formatLocalDate(cellDate),
+        inMonth: cellDate.getMonth() === month,
+      });
+    }
+    const thursdayIndex = weekStartsOn === 1 ? 3 : 4;
+    weeks.push({
+      weekNumber: getISOWeekNumber(days[thursdayIndex].date),
+      days,
+    });
+  }
+
+  return weeks;
+}
+
+export function parseTimeToMinutes(timeStr: string): number {
+  const [hStr, mStr] = timeStr.split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (Number.isNaN(h) || Number.isNaN(m)) return 0;
+  return h * 60 + m;
+}
+
+export function minutesToTime(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(24 * 60 - 1, Math.round(totalMinutes)));
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  return `${pad2(h)}:${pad2(m)}`;
+}
+
+export function computeDurationHours(startTime: string, endTime: string): number {
+  const start = parseTimeToMinutes(startTime);
+  const end = parseTimeToMinutes(endTime);
+  if (end <= start) return 0;
+  return Math.round(((end - start) / 60) * 100) / 100;
+}
+
+export function computeDefaultPoints(
+  weightingMode: WeightingMode,
+  startTime: string,
+  endTime: string
+): number {
+  if (weightingMode === 'FIXED') return 1;
+  const hours = computeDurationHours(startTime, endTime);
+  return hours > 0 ? hours : 1;
+}
+
+export function findMatchingSlotType(
+  slotTypes: SlotType[],
+  clickedMinutes: number
+): SlotType | undefined {
+  return slotTypes.find((slot) => {
+    const start = parseTimeToMinutes(slot.start_time);
+    const end = parseTimeToMinutes(slot.end_time);
+    return clickedMinutes >= start && clickedMinutes < end;
+  });
+}
+
+export interface PackedSession {
+  session: Session;
+  lane: number;
+  laneCount: number;
+  startMinutes: number;
+  endMinutes: number;
+}
+
+/**
+ * Packs overlapping sessions within a single day row into non-overlapping horizontal lanes
+ * so concurrent entries stack cleanly like Google Calendar events.
+ */
+export function packDaySessions(sessions: Session[]): PackedSession[] {
+  if (sessions.length === 0) return [];
+
+  const sorted = [...sessions]
+    .map((session) => {
+      const startMinutes = parseTimeToMinutes(session.start_time);
+      const rawEnd = parseTimeToMinutes(session.end_time);
+      const endMinutes = rawEnd > startMinutes ? rawEnd : startMinutes + 30;
+      return { session, startMinutes, endMinutes };
+    })
+    .sort((a, b) => a.startMinutes - b.startMinutes || b.endMinutes - a.endMinutes);
+
+  // Connected overlap clusters share the same laneCount
+  const result: PackedSession[] = [];
+  let cluster: typeof sorted = [];
+  let clusterEnd = -1;
+
+  const flushCluster = () => {
+    if (cluster.length === 0) return;
+    const laneEnds: number[] = [];
+    const assigned: { item: (typeof sorted)[number]; lane: number }[] = [];
+
+    for (const item of cluster) {
+      let laneIdx = laneEnds.findIndex((end) => end <= item.startMinutes);
+      if (laneIdx === -1) {
+        laneIdx = laneEnds.length;
+        laneEnds.push(item.endMinutes);
+      } else {
+        laneEnds[laneIdx] = item.endMinutes;
+      }
+      assigned.push({ item, lane: laneIdx });
+    }
+
+    const laneCount = laneEnds.length;
+    for (const { item, lane } of assigned) {
+      result.push({
+        session: item.session,
+        lane,
+        laneCount,
+        startMinutes: item.startMinutes,
+        endMinutes: item.endMinutes,
+      });
+    }
+  };
+
+  for (const item of sorted) {
+    if (cluster.length === 0 || item.startMinutes < clusterEnd) {
+      cluster.push(item);
+      clusterEnd = Math.max(clusterEnd, item.endMinutes);
+    } else {
+      flushCluster();
+      cluster = [item];
+      clusterEnd = item.endMinutes;
+    }
+  }
+  flushCluster();
+
+  return result;
+}
+
+const WEEKDAY_SHORT = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+export function formatWeekdayShort(date: Date): string {
+  return WEEKDAY_SHORT[date.getDay()];
+}
+
+export function formatMonthYear(date: Date): string {
+  return `${MONTH_NAMES[date.getMonth()]} ${date.getFullYear()}`;
+}
+
+export function formatWeekRangeTitle(weekDates: Date[]): string {
+  if (weekDates.length === 0) return '';
+  const first = weekDates[0];
+  const last = weekDates[weekDates.length - 1];
+  if (first.getMonth() === last.getMonth() && first.getFullYear() === last.getFullYear()) {
+    return `${MONTH_NAMES[first.getMonth()]} ${first.getFullYear()}`;
+  }
+  if (first.getFullYear() === last.getFullYear()) {
+    return `${MONTH_NAMES[first.getMonth()].slice(0, 3)} – ${MONTH_NAMES[last.getMonth()].slice(0, 3)} ${last.getFullYear()}`;
+  }
+  return `${MONTH_NAMES[first.getMonth()].slice(0, 3)} ${first.getFullYear()} – ${MONTH_NAMES[last.getMonth()].slice(0, 3)} ${last.getFullYear()}`;
+}
+

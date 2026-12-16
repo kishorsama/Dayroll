@@ -1,0 +1,181 @@
+import { useRef, useState } from 'react';
+import { Download, FileSpreadsheet, Upload, X } from 'lucide-react';
+import { exportBackupData, importBackupData } from '../db/database';
+import type { Session, SlotType, Status, Subject } from '../types';
+import { formatLocalDate } from '../utils/time';
+
+interface BackupModalProps {
+  open: boolean;
+  sessions: Session[];
+  subjects: Subject[];
+  statuses: Status[];
+  slotTypes: SlotType[];
+  onClose: () => void;
+}
+
+export function BackupModal({
+  open,
+  sessions,
+  subjects,
+  statuses,
+  slotTypes,
+  onClose,
+}: BackupModalProps) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  if (!open) return null;
+
+  const triggerDownload = (content: string, filename: string, mime: string) => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportJson = async () => {
+    const payload = await exportBackupData();
+    const today = formatLocalDate(new Date());
+    triggerDownload(
+      JSON.stringify(payload, null, 2),
+      `attendance-backup-${today}.json`,
+      'application/json'
+    );
+    setMessage({ type: 'ok', text: 'JSON backup downloaded.' });
+  };
+
+  const handleExportCsv = () => {
+    const subjMap = new Map(subjects.map((s) => [s.id, s.name]));
+    const statusMap = new Map(statuses.map((st) => [st.id, st]));
+    const slotMap = new Map(slotTypes.map((sl) => [sl.id, sl.name]));
+
+    const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+    const rows = [
+      ['Date', 'Start', 'End', 'Slot', 'Subject', 'Status', 'Category', 'Points', 'Note'].join(
+        ','
+      ),
+      ...[...sessions]
+        .sort((a, b) => a.date.localeCompare(b.date) || a.start_time.localeCompare(b.start_time))
+        .map((s) => {
+          const st = statusMap.get(s.status_id);
+          return [
+            s.date,
+            s.start_time,
+            s.end_time,
+            esc(s.slot_type_id ? slotMap.get(s.slot_type_id) ?? '' : ''),
+            esc(subjMap.get(s.subject_id) ?? ''),
+            esc(st?.label ?? ''),
+            st?.category ?? '',
+            String(s.points),
+            esc(s.note ?? ''),
+          ].join(',');
+        }),
+    ];
+
+    const today = formatLocalDate(new Date());
+    triggerDownload(rows.join('\n'), `attendance-log-${today}.csv`, 'text/csv;charset=utf-8');
+    setMessage({ type: 'ok', text: 'CSV log downloaded.' });
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const counts = await importBackupData(parsed);
+      setMessage({
+        type: 'ok',
+        text: `Restored ${counts.sessions} sessions, ${counts.subjects} subjects, ${counts.statuses} statuses, and ${counts.slotTypes} slots.`,
+      });
+    } catch (err) {
+      setMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to import backup file.',
+      });
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30">
+      <div
+        className="w-full max-w-md rounded-[24px] bg-white shadow-gcal-popover border border-gcal-border p-5"
+        role="dialog"
+        aria-modal="true"
+      >
+        <div className="flex items-center justify-between mb-2">
+          <h2 className="text-[17px] font-medium text-gcal-text">
+            Backup & Restore
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <p className="text-[13px] text-gcal-textMuted mb-4">
+          All data lives locally in this browser&rsquo;s IndexedDB. Export a JSON backup
+          regularly so you can move devices or restore anytime.
+        </p>
+
+        <div className="space-y-2.5">
+          <button
+            type="button"
+            onClick={() => void handleExportJson()}
+            className="w-full h-11 px-4 rounded-2xl bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+          >
+            <Download className="w-4 h-4" />
+            Export full JSON backup ({sessions.length} sessions)
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="w-full h-11 px-4 rounded-2xl border border-gcal-border bg-white hover:bg-gcal-shell text-gcal-text text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-[#0b8043]" />
+            Export sessions CSV (Excel)
+          </button>
+
+          <div className="pt-2 border-t border-gcal-borderLight">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => void handleFileChange(e)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="w-full h-11 px-4 rounded-2xl border border-dashed border-gcal-blue/60 bg-gcal-blueTint/20 hover:bg-gcal-blueTint/40 text-gcal-blue text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+            >
+              <Upload className="w-4 h-4" />
+              Restore from JSON backup (replaces current data)
+            </button>
+          </div>
+        </div>
+
+        {message && (
+          <p
+            className={`mt-3 text-[12px] font-medium ${
+              message.type === 'ok' ? 'text-[#0b8043]' : 'text-red-600'
+            }`}
+          >
+            {message.text}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+

@@ -1,0 +1,110 @@
+import Dexie, { type Table } from 'dexie';
+import type { AppSettings, BackupPayloadV1, Session, SlotType, Status, Subject } from '../types';
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  id: 'default',
+  timeline_start_hour: 7,
+  timeline_end_hour: 20,
+  target_percentage: 75,
+  week_starts_on: 0,
+};
+
+export class AttendanceDatabase extends Dexie {
+  subjects!: Table<Subject, string>;
+  statuses!: Table<Status, string>;
+  slotTypes!: Table<SlotType, string>;
+  sessions!: Table<Session, string>;
+  settings!: Table<AppSettings, string>;
+
+  constructor() {
+    super('attendance_tracker_db');
+    this.version(1).stores({
+      subjects: 'id, name, disabled_mode, created_at',
+      statuses: 'id, label, category, created_at',
+      slotTypes: 'id, start_time, weighting_mode, created_at',
+      sessions: 'id, date, subject_id, status_id, slot_type_id, [date+start_time]',
+      settings: 'id',
+    });
+  }
+}
+
+export const db = new AttendanceDatabase();
+
+export function createId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export async function exportBackupData(): Promise<BackupPayloadV1> {
+  const [subjects, statuses, slotTypes, sessions, settings] = await Promise.all([
+    db.subjects.orderBy('created_at').toArray(),
+    db.statuses.orderBy('created_at').toArray(),
+    db.slotTypes.orderBy('created_at').toArray(),
+    db.sessions.toArray(),
+    db.settings.get('default'),
+  ]);
+
+  return {
+    version: 1,
+    exported_at: new Date().toISOString(),
+    subjects,
+    statuses,
+    slotTypes,
+    sessions,
+    settings: settings ?? DEFAULT_SETTINGS,
+  };
+}
+
+export async function importBackupData(raw: unknown): Promise<{
+  subjects: number;
+  statuses: number;
+  slotTypes: number;
+  sessions: number;
+}> {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('Invalid backup file: expected a JSON object.');
+  }
+  const data = raw as Partial<BackupPayloadV1>;
+  if (data.version !== 1) {
+    throw new Error('Unsupported backup version.');
+  }
+  if (
+    !Array.isArray(data.subjects) ||
+    !Array.isArray(data.statuses) ||
+    !Array.isArray(data.slotTypes) ||
+    !Array.isArray(data.sessions)
+  ) {
+    throw new Error('Backup file is missing required collections.');
+  }
+
+  await db.transaction(
+    'rw',
+    [db.subjects, db.statuses, db.slotTypes, db.sessions, db.settings],
+    async () => {
+      await Promise.all([
+        db.subjects.clear(),
+        db.statuses.clear(),
+        db.slotTypes.clear(),
+        db.sessions.clear(),
+      ]);
+
+      if (data.subjects!.length > 0) await db.subjects.bulkAdd(data.subjects!);
+      if (data.statuses!.length > 0) await db.statuses.bulkAdd(data.statuses!);
+      if (data.slotTypes!.length > 0) await db.slotTypes.bulkAdd(data.slotTypes!);
+      if (data.sessions!.length > 0) await db.sessions.bulkAdd(data.sessions!);
+      if (data.settings) {
+        await db.settings.put({ ...DEFAULT_SETTINGS, ...data.settings, id: 'default' });
+      }
+    }
+  );
+
+  return {
+    subjects: data.subjects.length,
+    statuses: data.statuses.length,
+    slotTypes: data.slotTypes.length,
+    sessions: data.sessions.length,
+  };
+}
+

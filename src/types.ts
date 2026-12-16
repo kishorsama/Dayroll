@@ -1,0 +1,66 @@
+export type StatusCategory = 'ATTENDED' | 'HELD_NOT_ATTENDED' | 'EXCLUDED';
+
+export type DisabledMode = 'none' | 'all' | 'from_date';
+
+export type WeightingMode = 'FIXED' | 'PER_HOUR';
+
+export interface Subject {
+  id: string;
+  name: string;
+  disabled_mode: DisabledMode;
+  disabled_from: string | null; // YYYY-MM-DD when disabled_mode === 'from_date'
+  created_at: number;
+}
+
+export interface Status {
+  id: string;
+  label: string;
+  category: StatusCategory;
+  color: string;
+  created_at: number;
+}
+
+export interface SlotType {
+  id: string;
+  name: string;
+  start_time: string; // HH:mm
+  end_time: string; // HH:mm
+  weighting_mode: WeightingMode;
+  default_duration_hours: number;
+  created_at: number;
+}
+
+export interface Session {
+  id: string;
+  date: string; // YYYY-MM-DD
+  start_time: string; // HH:mm
+  end_time: string; // HH:mm
+  slot_type_id?: string | null;
+  subject_id: string;
+  status_id: string;
+  points: number;
+  note?: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AppSettings {
+  id: 'default';
+  timeline_start_hour: number;
+  timeline_end_hour: number;
+  target_percentage: number;
+  week_starts_on: 0 | 1;
+}
+
+export type ViewMode = 'grid' | 'dashboard';
+
+export interface BackupPayloadV1 {
+  version: 1;
+  exported_at: string;
+  subjects: Subject[];
+  statuses: Status[];
+  slotTypes: SlotType[];
+  sessions: Session[];
+  settings?: AppSettings;
+}
+

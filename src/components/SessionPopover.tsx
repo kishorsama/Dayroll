@@ -1,0 +1,604 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  autoUpdate,
+  flip,
+  offset,
+  shift,
+  useDismiss,
+  useFloating,
+  useInteractions,
+} from '@floating-ui/react';
+import { Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import type { Session, SlotType, Status, StatusCategory, Subject, WeightingMode } from '../types';
+import {
+  CATEGORY_DEFAULT_COLOR,
+  CATEGORY_META,
+  GCAL_SWATCHES,
+  getReadableTextColor,
+} from '../utils/colors';
+import { computeDefaultPoints, computeDurationHours } from '../utils/time';
+
+export interface SessionPopoverState {
+  mode: 'create' | 'edit';
+  session?: Session;
+  date: string;
+  start_time: string;
+  end_time: string;
+  slot_type_id?: string | null;
+  anchorRect: { left: number; top: number; width: number; height: number };
+}
+
+interface SessionPopoverProps {
+  state: SessionPopoverState | null;
+  subjects: Subject[];
+  statuses: Status[];
+  slotTypes: SlotType[];
+  onClose: () => void;
+  onSave: (payload: {
+    id?: string;
+    date: string;
+    start_time: string;
+    end_time: string;
+    slot_type_id?: string | null;
+    subject_id: string;
+    status_id: string;
+    points: number;
+    note?: string;
+  }) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
+  onQuickCreateSubject: (name: string) => Promise<Subject>;
+  onQuickCreateStatus: (input: {
+    label: string;
+    category: StatusCategory;
+    color: string;
+  }) => Promise<Status>;
+}
+
+export function SessionPopover({
+  state,
+  subjects,
+  statuses,
+  slotTypes,
+  onClose,
+  onSave,
+  onDelete,
+  onQuickCreateSubject,
+  onQuickCreateStatus,
+}: SessionPopoverProps) {
+  const [date, setDate] = useState('');
+  const [startTime, setStartTime] = useState('09:00');
+  const [endTime, setEndTime] = useState('10:00');
+  const [slotTypeId, setSlotTypeId] = useState<string>('');
+  const [customWeightMode, setCustomWeightMode] = useState<WeightingMode>('PER_HOUR');
+  const [subjectId, setSubjectId] = useState<string>('');
+  const [statusId, setStatusId] = useState<string>('');
+  const [points, setPoints] = useState<string>('1');
+  const [pointsOverridden, setPointsOverridden] = useState(false);
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+
+  // Inline quick-add subject
+  const [showAddSubject, setShowAddSubject] = useState(false);
+  const [newSubjName, setNewSubjName] = useState('');
+
+  // Inline quick-add status
+  const [showAddStatus, setShowAddStatus] = useState(false);
+  const [newStatusLabel, setNewStatusLabel] = useState('');
+  const [newStatusCategory, setNewStatusCategory] = useState<StatusCategory>('ATTENDED');
+  const [newStatusColor, setNewStatusColor] = useState(CATEGORY_DEFAULT_COLOR.ATTENDED);
+
+  const selectedSlot = useMemo(
+    () => slotTypes.find((s) => s.id === slotTypeId),
+    [slotTypes, slotTypeId]
+  );
+
+  const effectiveWeightMode: WeightingMode = selectedSlot
+    ? selectedSlot.weighting_mode
+    : customWeightMode;
+
+  const autoPoints = useMemo(
+    () => computeDefaultPoints(effectiveWeightMode, startTime, endTime),
+    [effectiveWeightMode, startTime, endTime]
+  );
+
+  useEffect(() => {
+    if (!state) return;
+    setError('');
+    setShowAddSubject(false);
+    setShowAddStatus(false);
+    setNewSubjName('');
+    setNewStatusLabel('');
+
+    if (state.mode === 'edit' && state.session) {
+      const s = state.session;
+      setDate(s.date);
+      setStartTime(s.start_time);
+      setEndTime(s.end_time);
+      setSlotTypeId(s.slot_type_id ?? '');
+      setSubjectId(s.subject_id);
+      setStatusId(s.status_id);
+      setPoints(String(s.points));
+      setPointsOverridden(true);
+      setNote(s.note ?? '');
+    } else {
+      setDate(state.date);
+      setStartTime(state.start_time);
+      setEndTime(state.end_time);
+      const initSlotId = state.slot_type_id ?? '';
+      setSlotTypeId(initSlotId);
+      const initSlot = slotTypes.find((sl) => sl.id === initSlotId);
+      const mode: WeightingMode = initSlot ? initSlot.weighting_mode : 'PER_HOUR';
+      setCustomWeightMode(mode);
+      setPoints(String(computeDefaultPoints(mode, state.start_time, state.end_time)));
+      setPointsOverridden(false);
+      setSubjectId(subjects.find((s) => s.disabled_mode === 'none')?.id ?? subjects[0]?.id ?? '');
+      setStatusId(statuses[0]?.id ?? '');
+      setNote('');
+    }
+  }, [state]);
+
+  // Keep auto-points synced when not manually overridden
+  useEffect(() => {
+    if (!pointsOverridden) {
+      setPoints(String(autoPoints));
+    }
+  }, [autoPoints, pointsOverridden]);
+
+  const { refs, floatingStyles, context } = useFloating({
+    open: Boolean(state),
+    onOpenChange: (open) => {
+      if (!open) onClose();
+    },
+    placement: 'bottom-start',
+    middleware: [offset(8), flip({ padding: 16 }), shift({ padding: 16 })],
+    whileElementsMounted: autoUpdate,
+  });
+
+  useEffect(() => {
+    if (!state) return;
+    const { left, top, width, height } = state.anchorRect;
+    refs.setReference({
+      getBoundingClientRect: () => ({
+        x: left,
+        y: top,
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+        width,
+        height,
+      }),
+    });
+  }, [state, refs]);
+
+  const dismiss = useDismiss(context);
+  const { getFloatingProps } = useInteractions([dismiss]);
+
+  if (!state) return null;
+
+  const handleSlotChange = (id: string) => {
+    setSlotTypeId(id);
+    const found = slotTypes.find((s) => s.id === id);
+    if (found) {
+      setStartTime(found.start_time);
+      setEndTime(found.end_time);
+      setPointsOverridden(false);
+    }
+  };
+
+  const handleCreateSubjectInline = async () => {
+    const trimmed = newSubjName.trim();
+    if (!trimmed) return;
+    const created = await onQuickCreateSubject(trimmed);
+    setSubjectId(created.id);
+    setNewSubjName('');
+    setShowAddSubject(false);
+  };
+
+  const handleCreateStatusInline = async () => {
+    const trimmed = newStatusLabel.trim();
+    if (!trimmed) return;
+    const created = await onQuickCreateStatus({
+      label: trimmed,
+      category: newStatusCategory,
+      color: newStatusColor,
+    });
+    setStatusId(created.id);
+    setNewStatusLabel('');
+    setShowAddStatus(false);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!date) return setError('Please pick a date.');
+    if (computeDurationHours(startTime, endTime) <= 0) {
+      return setError('End time must be after start time.');
+    }
+    if (!subjectId) return setError('Please select or create a subject.');
+    if (!statusId) return setError('Please select or create a status.');
+    const parsedPts = Number(points);
+    if (Number.isNaN(parsedPts) || parsedPts < 0) {
+      return setError('Points must be 0 or greater.');
+    }
+
+    await onSave({
+      id: state.mode === 'edit' ? state.session?.id : undefined,
+      date,
+      start_time: startTime,
+      end_time: endTime,
+      slot_type_id: slotTypeId || null,
+      subject_id: subjectId,
+      status_id: statusId,
+      points: parsedPts,
+      note,
+    });
+    onClose();
+  };
+
+  return (
+    <>
+      <div
+        className="fixed inset-0 z-40 bg-black/15 sm:bg-transparent"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <div
+        ref={refs.setFloating}
+        style={floatingStyles}
+        {...getFloatingProps()}
+        className="z-50 w-[min(94vw,410px)] max-h-[88vh] overflow-y-auto gcal-scroll rounded-[24px] bg-[#f0f4f9] shadow-gcal-popover border border-gcal-border p-4 max-sm:fixed max-sm:!left-1/2 max-sm:!top-1/2 max-sm:!-translate-x-1/2 max-sm:!-translate-y-1/2 max-sm:!transform"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-[15px] font-medium text-gcal-text">
+            {state.mode === 'edit' ? 'Edit session' : 'Log session'}
+          </h2>
+          <div className="flex items-center gap-1">
+            {state.mode === 'edit' && state.session && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await onDelete(state.session!.id);
+                  onClose();
+                }}
+                title="Delete session"
+                aria-label="Delete session"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-100 hover:text-red-700 transition-colors"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3">
+          {/* Date & Slot Type Preset */}
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-[11px] font-medium text-gcal-textMuted mb-1">
+                Date
+              </label>
+              <input
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-gcal-textMuted mb-1">
+                Slot preset
+              </label>
+              <select
+                value={slotTypeId}
+                onChange={(e) => handleSlotChange(e.target.value)}
+                className="w-full h-9 px-2 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+              >
+                <option value="">Custom time</option>
+                {slotTypes.map((sl) => (
+                  <option key={sl.id} value={sl.id}>
+                    {sl.name} ({sl.start_time}–{sl.end_time})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Start / End Time */}
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-[11px] font-medium text-gcal-textMuted mb-1">
+                Start time
+              </label>
+              <input
+                type="time"
+                value={startTime}
+                onChange={(e) => setStartTime(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-gcal-textMuted mb-1">
+                End time
+              </label>
+              <input
+                type="time"
+                value={endTime}
+                onChange={(e) => setEndTime(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+              />
+            </div>
+          </div>
+
+          {/* Subject selector + Inline Add */}
+          <div className="bg-white rounded-xl p-2.5 border border-gcal-borderLight space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-[11px] font-medium text-gcal-textMuted">
+                Subject
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowAddSubject((v) => !v)}
+                className="text-[11px] font-medium text-gcal-blue hover:underline inline-flex items-center gap-0.5"
+              >
+                <Plus className="w-3 h-3" /> New subject
+              </button>
+            </div>
+
+            <select
+              value={subjectId}
+              onChange={(e) => setSubjectId(e.target.value)}
+              className="w-full h-9 px-2.5 rounded-lg border border-gcal-border bg-gcal-shell text-[13px] focus:outline-none focus:border-gcal-blue"
+            >
+              {subjects.length === 0 && <option value="">No subjects yet</option>}
+              {subjects.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                  {s.disabled_mode !== 'none' ? ' (Disabled)' : ''}
+                </option>
+              ))}
+            </select>
+
+            {showAddSubject && (
+              <div className="flex gap-1.5 pt-1">
+                <input
+                  type="text"
+                  value={newSubjName}
+                  onChange={(e) => setNewSubjName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleCreateSubjectInline();
+                    }
+                  }}
+                  placeholder="e.g. DBMS or DBMS Lab"
+                  className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-gcal-border text-[12px] focus:outline-none focus:border-gcal-blue"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleCreateSubjectInline()}
+                  className="h-8 px-2.5 rounded-lg bg-gcal-blue text-white text-[12px] font-medium"
+                >
+                  Create
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Status selector + Inline Add */}
+          <div className="bg-white rounded-xl p-2.5 border border-gcal-borderLight space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-[11px] font-medium text-gcal-textMuted">
+                Status
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowAddStatus((v) => !v)}
+                className="text-[11px] font-medium text-gcal-blue hover:underline inline-flex items-center gap-0.5"
+              >
+                <Plus className="w-3 h-3" /> New status
+              </button>
+            </div>
+
+            {statuses.length === 0 ? (
+              <p className="text-[12px] text-gcal-textSubtle">
+                No statuses yet. Click &ldquo;+ New status&rdquo; to create labels like P, AB, DL, or H.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {statuses.map((st) => {
+                  const selected = st.id === statusId;
+                  const textCol = getReadableTextColor(st.color);
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setStatusId(st.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[12px] font-medium transition-all ${
+                        selected
+                          ? 'ring-2 ring-offset-1 ring-gcal-blue scale-[1.02]'
+                          : 'opacity-80 hover:opacity-100'
+                      }`}
+                      style={{ backgroundColor: st.color, color: textCol }}
+                    >
+                      {st.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {showAddStatus && (
+              <div className="p-2.5 rounded-lg bg-gcal-shell border border-gcal-border space-y-2">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input
+                    type="text"
+                    value={newStatusLabel}
+                    onChange={(e) => setNewStatusLabel(e.target.value)}
+                    placeholder="Label (e.g. AB, AAI-PR)"
+                    className="h-8 px-2 rounded-lg border border-gcal-border bg-white text-[12px] focus:outline-none focus:border-gcal-blue"
+                  />
+                  <select
+                    value={newStatusCategory}
+                    onChange={(e) => {
+                      const cat = e.target.value as StatusCategory;
+                      setNewStatusCategory(cat);
+                      setNewStatusColor(CATEGORY_DEFAULT_COLOR[cat]);
+                    }}
+                    className="h-8 px-1.5 rounded-lg border border-gcal-border bg-white text-[12px] focus:outline-none focus:border-gcal-blue"
+                  >
+                    <option value="ATTENDED">Attended (+/+)</option>
+                    <option value="HELD_NOT_ATTENDED">Held Only (0/+)</option>
+                    <option value="EXCLUDED">Excluded (0/0)</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap gap-1">
+                    {GCAL_SWATCHES.slice(0, 8).map((sw) => (
+                      <button
+                        key={sw.hex}
+                        type="button"
+                        onClick={() => setNewStatusColor(sw.hex)}
+                        title={sw.name}
+                        className={`w-5 h-5 rounded-full ${
+                          newStatusColor === sw.hex ? 'ring-2 ring-offset-1 ring-gcal-blue' : ''
+                        }`}
+                        style={{ backgroundColor: sw.hex }}
+                      />
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCreateStatusInline()}
+                    className="h-7 px-2.5 rounded-lg bg-gcal-blue text-white text-[12px] font-medium shrink-0"
+                  >
+                    Add
+                  </button>
+                </div>
+                <p className="text-[10px] text-gcal-textSubtle">
+                  {CATEGORY_META[newStatusCategory].shortDesc}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Weighting & Points */}
+          <div className="bg-white rounded-xl p-2.5 border border-gcal-borderLight">
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-[11px] font-medium text-gcal-textMuted">
+                Points weight
+              </label>
+              {!selectedSlot && (
+                <div className="inline-flex rounded-md border border-gcal-border overflow-hidden text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomWeightMode('FIXED');
+                      setPointsOverridden(false);
+                    }}
+                    className={`px-2 py-0.5 ${
+                      customWeightMode === 'FIXED'
+                        ? 'bg-gcal-blueTint text-gcal-blue font-medium'
+                        : 'bg-white text-gcal-textMuted'
+                    }`}
+                  >
+                    Fixed (1pt)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomWeightMode('PER_HOUR');
+                      setPointsOverridden(false);
+                    }}
+                    className={`px-2 py-0.5 ${
+                      customWeightMode === 'PER_HOUR'
+                        ? 'bg-gcal-blueTint text-gcal-blue font-medium'
+                        : 'bg-white text-gcal-textMuted'
+                    }`}
+                  >
+                    Per hour
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                step="0.25"
+                min="0"
+                value={points}
+                onChange={(e) => {
+                  setPoints(e.target.value);
+                  setPointsOverridden(true);
+                }}
+                className="w-24 h-8 px-2.5 rounded-lg border border-gcal-border bg-gcal-shell text-[13px] font-medium tabular-nums focus:outline-none focus:border-gcal-blue"
+              />
+              <span className="text-[11px] text-gcal-textSubtle flex-1">
+                {selectedSlot
+                  ? `${selectedSlot.weighting_mode === 'FIXED' ? 'Fixed 1 pt' : '1 pt/hr'} (${selectedSlot.name})`
+                  : effectiveWeightMode === 'FIXED'
+                    ? 'Fixed 1 pt (Lab rule)'
+                    : `${computeDurationHours(startTime, endTime)} hr × 1 pt/hr`}
+              </span>
+              {pointsOverridden && Number(points) !== autoPoints && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPointsOverridden(false);
+                    setPoints(String(autoPoints));
+                  }}
+                  title={`Reset to default (${autoPoints})`}
+                  className="text-[11px] text-gcal-blue hover:underline inline-flex items-center gap-0.5"
+                >
+                  <RotateCcw className="w-3 h-3" /> {autoPoints}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Note */}
+          <div>
+            <input
+              type="text"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Optional note (e.g. substitute lecture in lab slot)"
+              className="w-full h-9 px-3 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+            />
+          </div>
+
+          {error && <p className="text-[12px] text-red-600 font-medium">{error}</p>}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-9 px-4 rounded-full text-[13px] font-medium text-gcal-textMuted hover:bg-gcal-hover"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="h-9 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium transition-colors"
+            >
+              Save
+            </button>
+          </div>
+        </form>
+      </div>
+    </>
+  );
+}
+
