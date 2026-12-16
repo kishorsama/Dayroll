@@ -231,4 +231,55 @@ describe('multi-user cloud & local file sync client', () => {
     expect(localStorage.getItem('attendance_sync_dirty')).toBeNull();
     expect(localStorage.getItem('attendance_sync_remote_at')).toBe('2026-12-16T12:30:00.000Z');
   });
+
+  it('returns 10 recovery codes on signup and signs in on password reset', async () => {
+    let authed = false;
+    const sampleCodes = Array.from({ length: 10 }, (_, i) => `AAAAA-BBBB${i}`);
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === '/api/auth/signup') {
+        authed = true;
+        return new Response(
+          JSON.stringify({ user: USER_ALICE, recoveryCodes: sampleCodes }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url === '/api/auth/reset-password') {
+        authed = true;
+        return new Response(
+          JSON.stringify({ user: USER_ALICE, remainingRecoveryCodes: 9 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (!authed) {
+        return new Response(
+          JSON.stringify({ authRequired: true, googleEnabled: false }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          exists: false,
+          storage: 'cloud',
+          user: USER_ALICE,
+          googleEnabled: false,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { initFileSync, signUpCloudAccount, resetCloudPassword } = await import(
+      './fileSync'
+    );
+    await initFileSync();
+
+    const signupResult = await signUpCloudAccount('alice', 'pass123');
+    expect(signupResult.ok).toBe(true);
+    expect(signupResult.recoveryCodes).toEqual(sampleCodes);
+
+    authed = false;
+    const resetResult = await resetCloudPassword('alice', sampleCodes[0], 'newpass123');
+    expect(resetResult.ok).toBe(true);
+    expect(resetResult.remainingRecoveryCodes).toBe(9);
+  });
 });

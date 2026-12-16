@@ -31,8 +31,13 @@ interface MockUserRow {
 
 function createMockAuthD1(): D1DatabaseLike {
   let usersTable = false;
+  let recoveryTable = false;
   let attendanceTable = false;
   const users = new Map<string, MockUserRow>();
+  const recovery = new Map<
+    string,
+    { user_id: string; salt: string; hashes_json: string; updated_at: string }
+  >();
   const attendance = new Map<
     string,
     { user_id: string; payload: string; updated_at: string }
@@ -66,6 +71,15 @@ function createMockAuthD1(): D1DatabaseLike {
           }
           return null;
         }
+        if (query.includes('WHERE id = ?')) {
+          const id = String(bound[0] ?? '');
+          return (users.get(id) ?? null) as T | null;
+        }
+      }
+      if (query.includes('FROM recovery_codes')) {
+        if (!recoveryTable) throw new Error('no such table: recovery_codes');
+        const userId = String(bound[0] ?? '');
+        return (recovery.get(userId) ?? null) as T | null;
       }
       if (query.includes('FROM user_attendance')) {
         if (!attendanceTable) throw new Error('no such table: user_attendance');
@@ -82,8 +96,37 @@ function createMockAuthD1(): D1DatabaseLike {
         usersTable = true;
         return { success: true };
       }
+      if (query.includes('CREATE TABLE IF NOT EXISTS recovery_codes')) {
+        recoveryTable = true;
+        return { success: true };
+      }
       if (query.includes('CREATE TABLE IF NOT EXISTS user_attendance')) {
         attendanceTable = true;
+        return { success: true };
+      }
+      if (query.includes('UPDATE users SET password_hash = ? WHERE id = ?')) {
+        if (!usersTable) throw new Error('no such table: users');
+        const [passwordHash, id] = bound as [string, string];
+        const existing = users.get(id);
+        if (existing) {
+          users.set(id, { ...existing, password_hash: passwordHash });
+        }
+        return { success: true };
+      }
+      if (query.includes('INSERT INTO recovery_codes')) {
+        if (!recoveryTable) throw new Error('no such table: recovery_codes');
+        const [userId, salt, hashesJson, updatedAt] = bound as [
+          string,
+          string,
+          string,
+          string,
+        ];
+        recovery.set(userId, {
+          user_id: userId,
+          salt,
+          hashes_json: hashesJson,
+          updated_at: updatedAt,
+        });
         return { success: true };
       }
       if (query.includes('INSERT INTO users')) {
@@ -173,10 +216,17 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     expect(setCookie).toContain('Secure');
 
     const signupJson = (await signupRes.json()) as {
-      user: { id: string; username: string; displayName: string };
+      user: { id: string; username: string; displayName: string; hasPassword?: boolean };
+      recoveryCodes: string[];
     };
     expect(signupJson.user.username).toBe('kishor');
     expect(signupJson.user.displayName).toBe('Kishor Jawale');
+    expect(signupJson.user.hasPassword).toBe(true);
+    expect(signupJson.recoveryCodes).toHaveLength(10);
+    expect(new Set(signupJson.recoveryCodes).size).toBe(10);
+    for (const code of signupJson.recoveryCodes) {
+      expect(code).toMatch(/^[A-Z2-9]{5}-[A-Z2-9]{5}$/);
+    }
 
     // Duplicate signup rejected
     const dupRes = await handleAuthRequest(
@@ -342,5 +392,115 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     expect(await enumCheck.json()).toEqual({
       error: 'Invalid username/email or password.',
     });
+  });
+
+  it('supports single-use recovery codes for password reset and regeneration', async () => {
+    const db = createMockAuthD1();
+    const env = { DB: db, AUTH_SECRET: 'super-secret-signing-key' };
+
+    const signupRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'student1', password: 'old-password' }),
+      }),
+      env
+    );
+    expect(signupRes.status).toBe(201);
+    const { recoveryCodes } = (await signupRes.json()) as { recoveryCodes: string[] };
+    const sessionCookie = extractCookiePair(signupRes.headers.get('set-cookie'));
+
+    // Initial count is 10
+    const countRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/recovery-codes', {
+        headers: { Cookie: sessionCookie },
+      }),
+      env
+    );
+    expect(countRes.status).toBe(200);
+    expect(await countRes.json()).toEqual({ remainingCount: 10 });
+
+    // Reset password using code #1 (case/dash insensitive)
+    const firstCode = recoveryCodes[0].replace('-', '').toLowerCase();
+    const resetRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'student1',
+          recoveryCode: firstCode,
+          newPassword: 'new-password-456',
+        }),
+      }),
+      env
+    );
+    expect(resetRes.status).toBe(200);
+    expect(await resetRes.json()).toMatchObject({ remainingRecoveryCodes: 9 });
+
+    // Reusing the burned code #1 fails
+    const reuseRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'student1',
+          recoveryCode: recoveryCodes[0],
+          newPassword: 'another-password',
+        }),
+      }),
+      env
+    );
+    expect(reuseRes.status).toBe(401);
+
+    // Old password no longer works; new password works
+    const oldLogin = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'student1', password: 'old-password' }),
+      }),
+      env
+    );
+    expect(oldLogin.status).toBe(401);
+
+    const newLogin = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'student1', password: 'new-password-456' }),
+      }),
+      env
+    );
+    expect(newLogin.status).toBe(200);
+
+    // Regenerate 10 fresh codes; old unused code #2 stops working
+    const regenRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/recovery-codes/regenerate', {
+        method: 'POST',
+        headers: { Cookie: extractCookiePair(newLogin.headers.get('set-cookie')) },
+      }),
+      env
+    );
+    expect(regenRes.status).toBe(200);
+    const regenJson = (await regenRes.json()) as {
+      recoveryCodes: string[];
+      remainingCount: number;
+    };
+    expect(regenJson.recoveryCodes).toHaveLength(10);
+    expect(regenJson.remainingCount).toBe(10);
+
+    const oldCode2Res = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'student1',
+          recoveryCode: recoveryCodes[1],
+          newPassword: 'stolen-password',
+        }),
+      }),
+      env
+    );
+    expect(oldCode2Res.status).toBe(401);
   });
 });

@@ -21,6 +21,7 @@ export interface CloudAuthUser {
   username: string;
   email: string | null;
   displayName: string;
+  hasPassword?: boolean;
 }
 
 export interface FileSyncState {
@@ -55,6 +56,8 @@ interface RemoteApiPutResponse {
 
 interface AuthResponse {
   user?: CloudAuthUser;
+  recoveryCodes?: string[];
+  remainingRecoveryCodes?: number;
   error?: string;
 }
 
@@ -366,9 +369,13 @@ export async function refreshFromRemote(): Promise<void> {
 }
 
 async function submitAuthEndpoint(
-  endpoint: '/api/auth/login' | '/api/auth/signup',
+  endpoint: '/api/auth/login' | '/api/auth/signup' | '/api/auth/reset-password',
   payload: Record<string, unknown>
-): Promise<boolean> {
+): Promise<{
+  ok: boolean;
+  recoveryCodes?: string[];
+  remainingRecoveryCodes?: number;
+}> {
   emit({
     ...state,
     error: null,
@@ -391,13 +398,17 @@ async function submitAuthEndpoint(
         storage: 'cloud',
         error: json?.error || `Authentication failed (HTTP ${res.status}).`,
       });
-      return false;
+      return { ok: false };
     }
 
     removeStorage(STAY_OFFLINE_KEY);
     initPromise = null;
     await initFileSync();
-    return state.status === 'synced' || state.status === 'conflict';
+    return {
+      ok: state.status === 'synced' || state.status === 'conflict',
+      recoveryCodes: json.recoveryCodes,
+      remainingRecoveryCodes: json.remainingRecoveryCodes,
+    };
   } catch (err) {
     emit({
       ...state,
@@ -405,23 +416,63 @@ async function submitAuthEndpoint(
       storage: 'cloud',
       error: err instanceof Error ? err.message : 'Network error during sign-in.',
     });
-    return false;
+    return { ok: false };
   }
 }
 
-export function loginCloudAccount(
+export async function loginCloudAccount(
   username: string,
   password: string
 ): Promise<boolean> {
-  return submitAuthEndpoint('/api/auth/login', { username, password });
+  const result = await submitAuthEndpoint('/api/auth/login', { username, password });
+  return result.ok;
 }
 
 export function signUpCloudAccount(
   username: string,
   password: string,
   displayName?: string
-): Promise<boolean> {
+): Promise<{ ok: boolean; recoveryCodes?: string[] }> {
   return submitAuthEndpoint('/api/auth/signup', { username, password, displayName });
+}
+
+export function resetCloudPassword(
+  username: string,
+  recoveryCode: string,
+  newPassword: string
+): Promise<{ ok: boolean; remainingRecoveryCodes?: number }> {
+  return submitAuthEndpoint('/api/auth/reset-password', {
+    username,
+    recoveryCode,
+    newPassword,
+  });
+}
+
+export async function getRecoveryCodeCount(): Promise<number | null> {
+  try {
+    const res = await fetch('/api/auth/recovery-codes', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+    });
+    if (!res.ok) return null;
+    const json = await parseJsonSafe<{ remainingCount?: number }>(res);
+    return typeof json?.remainingCount === 'number' ? json.remainingCount : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function regenerateRecoveryCodes(): Promise<string[]> {
+  const res = await fetch('/api/auth/recovery-codes/regenerate', {
+    method: 'POST',
+    cache: 'no-store',
+    credentials: 'same-origin',
+  });
+  const json = await parseJsonSafe<{ recoveryCodes?: string[]; error?: string }>(res);
+  if (!res.ok || !Array.isArray(json?.recoveryCodes)) {
+    throw new Error(json?.error || `Failed to regenerate recovery codes (HTTP ${res.status}).`);
+  }
+  return json.recoveryCodes;
 }
 
 export async function logoutCloudAccount(clearLocal = true): Promise<void> {

@@ -21,6 +21,7 @@ export interface AuthUser {
   username: string;
   email: string | null;
   displayName: string;
+  hasPassword?: boolean;
 }
 
 interface SessionPayload {
@@ -28,6 +29,7 @@ interface SessionPayload {
   u: string;
   e: string | null;
   n: string;
+  hp?: boolean;
   exp: number;
 }
 
@@ -52,6 +54,8 @@ const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const OAUTH_STATE_TTL_SECONDS = 10 * 60; // 10 minutes
 const PBKDF2_ITERATIONS = 10_000;
 const MAX_AUTH_BODY_BYTES = 16 * 1024;
+const RECOVERY_CODE_COUNT = 10;
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 chars (no 0/O/1/I)
 const DUMMY_PASSWORD_HASH =
   'pbkdf2_sha256$10000$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
@@ -66,6 +70,22 @@ const CREATE_USERS_TABLE_SQL = `
     created_at TEXT NOT NULL
   )
 `;
+
+const CREATE_RECOVERY_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS recovery_codes (
+    user_id TEXT PRIMARY KEY,
+    salt TEXT NOT NULL,
+    hashes_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )
+`;
+
+interface RecoveryRow {
+  user_id: string;
+  salt: string;
+  hashes_json: string;
+  updated_at: string;
+}
 
 const initializedAuthDbs = new WeakSet<object>();
 
@@ -94,6 +114,7 @@ export function isGoogleConfigured(env?: CloudEnv): boolean {
 export async function ensureUsersTable(db: D1DatabaseLike): Promise<void> {
   if (initializedAuthDbs.has(db)) return;
   await db.prepare(CREATE_USERS_TABLE_SQL).run();
+  await db.prepare(CREATE_RECOVERY_TABLE_SQL).run();
   initializedAuthDbs.add(db);
 }
 
@@ -245,6 +266,7 @@ export async function createSessionCookieHeader(
     u: user.username,
     e: user.email,
     n: user.displayName,
+    hp: Boolean(user.hasPassword),
     exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
   };
   const token = await signPayload(payload, secret);
@@ -276,6 +298,7 @@ export async function authenticateSession(
     username: payload.u,
     email: payload.e ?? null,
     displayName: payload.n || payload.u,
+    hasPassword: Boolean(payload.hp),
   };
 }
 
@@ -376,7 +399,71 @@ function toAuthUser(row: UserRow): AuthUser {
     username: row.username,
     email: row.email,
     displayName: row.display_name,
+    hasPassword: Boolean(row.password_hash),
   };
+}
+
+function normalizeRecoveryCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  return cleaned.length === 10 ? cleaned : null;
+}
+
+function generateSingleRecoveryCode(): string {
+  const bytes = new Uint8Array(10);
+  getCrypto().getRandomValues(bytes);
+  let chars = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    chars += RECOVERY_ALPHABET[bytes[i] & 31];
+  }
+  return `${chars.slice(0, 5)}-${chars.slice(5)}`;
+}
+
+async function hashRecoveryCode(salt: string, cleanCode: string): Promise<Uint8Array> {
+  const digest = await getCrypto().subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`${salt}:${cleanCode}`)
+  );
+  return new Uint8Array(digest);
+}
+
+async function generateRecoveryCodesBundle(): Promise<{
+  plainCodes: string[];
+  salt: string;
+  hashes: string[];
+}> {
+  const salt = randomBase64Url(16);
+  const plainCodes: string[] = [];
+  const hashes: string[] = [];
+
+  for (let i = 0; i < RECOVERY_CODE_COUNT; i += 1) {
+    const formatted = generateSingleRecoveryCode();
+    const clean = formatted.replace('-', '');
+    plainCodes.push(formatted);
+    hashes.push(toBase64Url(await hashRecoveryCode(salt, clean)));
+  }
+
+  return { plainCodes, salt, hashes };
+}
+
+async function saveRecoveryCodes(
+  db: D1DatabaseLike,
+  userId: string,
+  salt: string,
+  hashes: string[],
+  updatedAt: string
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO recovery_codes (user_id, salt, hashes_json, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         salt = excluded.salt,
+         hashes_json = excluded.hashes_json,
+         updated_at = excluded.updated_at`
+    )
+    .bind(userId, salt, JSON.stringify(hashes), updatedAt)
+    .run();
 }
 
 async function handleSignup(
@@ -430,9 +517,11 @@ async function handleSignup(
     username: normalized.identifier,
     email: null, // Unverified password signups never claim a verified email
     displayName,
+    hasPassword: true,
   };
   const passwordHash = await hashPassword(password);
   const createdAt = new Date().toISOString();
+  const recovery = await generateRecoveryCodesBundle();
 
   await db
     .prepare(
@@ -442,12 +531,189 @@ async function handleSignup(
     .bind(user.id, user.username, user.email, user.displayName, passwordHash, createdAt)
     .run();
 
+  await saveRecoveryCodes(db, user.id, recovery.salt, recovery.hashes, createdAt);
+
   const cookie = await createSessionCookieHeader(
     user,
     secret,
     isHttpsRequest(request)
   );
-  return jsonResponse({ user }, 201, { 'Set-Cookie': cookie });
+  return jsonResponse({ user, recoveryCodes: recovery.plainCodes }, 201, {
+    'Set-Cookie': cookie,
+  });
+}
+
+async function handleResetPassword(
+  request: Request,
+  db: D1DatabaseLike,
+  secret: string
+): Promise<Response> {
+  const body = await readJsonBody(request);
+  if (!body) {
+    return jsonResponse({ error: 'Invalid JSON request body.' }, 400);
+  }
+
+  const normalized = normalizeIdentifier(body.username);
+  const cleanCode = normalizeRecoveryCode(body.recoveryCode);
+  const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+  if (!normalized || !cleanCode) {
+    return jsonResponse(
+      { error: 'Username/email and a valid 10-character recovery code are required.' },
+      400
+    );
+  }
+
+  if (newPassword.length < 6 || newPassword.length > 128) {
+    return jsonResponse(
+      { error: 'New password must be between 6 and 128 characters.' },
+      400
+    );
+  }
+
+  const row = await db
+    .prepare(
+      `SELECT id, username, email, google_sub, display_name, password_hash, created_at
+       FROM users
+       WHERE username = ? OR email = ?`
+    )
+    .bind(normalized.identifier, normalized.identifier)
+    .first<UserRow>();
+
+  if (!row || !row.password_hash) {
+    return jsonResponse({ error: 'Invalid username/email or recovery code.' }, 401);
+  }
+
+  const recoveryRow = await db
+    .prepare(
+      `SELECT user_id, salt, hashes_json, updated_at
+       FROM recovery_codes
+       WHERE user_id = ?`
+    )
+    .bind(row.id)
+    .first<RecoveryRow>();
+
+  if (!recoveryRow) {
+    return jsonResponse({ error: 'Invalid username/email or recovery code.' }, 401);
+  }
+
+  let storedHashes: string[] = [];
+  try {
+    const parsed = JSON.parse(recoveryRow.hashes_json);
+    if (Array.isArray(parsed)) {
+      storedHashes = parsed.filter((x): x is string => typeof x === 'string');
+    }
+  } catch {
+    storedHashes = [];
+  }
+
+  const candidateBytes = await hashRecoveryCode(recoveryRow.salt, cleanCode);
+  let matchedIndex = -1;
+  for (let i = 0; i < storedHashes.length; i += 1) {
+    const expectedBytes = fromBase64Url(storedHashes[i]);
+    if (expectedBytes && constantTimeBytesEqual(candidateBytes, expectedBytes)) {
+      matchedIndex = i;
+    }
+  }
+
+  if (matchedIndex === -1) {
+    return jsonResponse({ error: 'Invalid username/email or recovery code.' }, 401);
+  }
+
+  const remaining = storedHashes.filter((_, idx) => idx !== matchedIndex);
+  const updatedAt = new Date().toISOString();
+  const nextPasswordHash = await hashPassword(newPassword);
+
+  await saveRecoveryCodes(db, row.id, recoveryRow.salt, remaining, updatedAt);
+  await db
+    .prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+    .bind(nextPasswordHash, row.id)
+    .run();
+
+  const user = toAuthUser(row);
+  const cookie = await createSessionCookieHeader(
+    user,
+    secret,
+    isHttpsRequest(request)
+  );
+  return jsonResponse(
+    { user, remainingRecoveryCodes: remaining.length },
+    200,
+    { 'Set-Cookie': cookie }
+  );
+}
+
+async function handleRecoveryCodesStatus(
+  request: Request,
+  db: D1DatabaseLike,
+  env: CloudEnv
+): Promise<Response> {
+  const user = await authenticateSession(request, env);
+  if (!user) {
+    return jsonResponse({ error: 'Sign in required.' }, 401);
+  }
+
+  const row = await db
+    .prepare('SELECT hashes_json FROM recovery_codes WHERE user_id = ?')
+    .bind(user.id)
+    .first<{ hashes_json: string }>();
+
+  let remainingCount = 0;
+  if (row) {
+    try {
+      const parsed = JSON.parse(row.hashes_json);
+      if (Array.isArray(parsed)) {
+        remainingCount = parsed.length;
+      }
+    } catch {
+      remainingCount = 0;
+    }
+  }
+
+  return jsonResponse({ remainingCount }, 200);
+}
+
+async function handleRegenerateRecoveryCodes(
+  request: Request,
+  db: D1DatabaseLike,
+  env: CloudEnv
+): Promise<Response> {
+  const sessionUser = await authenticateSession(request, env);
+  if (!sessionUser) {
+    return jsonResponse({ error: 'Sign in required.' }, 401);
+  }
+
+  const userRow = await db
+    .prepare('SELECT id, password_hash FROM users WHERE id = ?')
+    .bind(sessionUser.id)
+    .first<{ id: string; password_hash: string | null }>();
+
+  if (!userRow) {
+    return jsonResponse({ error: 'Account not found.' }, 404);
+  }
+  if (!userRow.password_hash) {
+    return jsonResponse(
+      { error: 'Recovery codes are only available for password accounts.' },
+      400
+    );
+  }
+
+  const recovery = await generateRecoveryCodesBundle();
+  await saveRecoveryCodes(
+    db,
+    sessionUser.id,
+    recovery.salt,
+    recovery.hashes,
+    new Date().toISOString()
+  );
+
+  return jsonResponse(
+    {
+      recoveryCodes: recovery.plainCodes,
+      remainingCount: recovery.plainCodes.length,
+    },
+    200
+  );
 }
 
 async function handleLogin(
@@ -762,6 +1028,15 @@ export async function handleAuthRequest(
   }
   if (path === '/api/auth/login' && method === 'POST') {
     return handleLogin(request, env.DB, secret);
+  }
+  if (path === '/api/auth/reset-password' && method === 'POST') {
+    return handleResetPassword(request, env.DB, secret);
+  }
+  if (path === '/api/auth/recovery-codes' && method === 'GET') {
+    return handleRecoveryCodesStatus(request, env.DB, env);
+  }
+  if (path === '/api/auth/recovery-codes/regenerate' && method === 'POST') {
+    return handleRegenerateRecoveryCodes(request, env.DB, env);
   }
   if (path === '/api/auth/google' && method === 'GET') {
     return handleGoogleStart(request, env, secret);
