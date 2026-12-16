@@ -5,6 +5,7 @@ import { scheduleFileSync } from '../db/fileSync';
 import type {
   AppSettings,
   DisabledMode,
+  RecurrenceRule,
   Semester,
   Session,
   SlotType,
@@ -20,6 +21,7 @@ import {
   sortSubjectsAlphabetically,
 } from '../utils/attendance';
 import { pickNextSubjectColor } from '../utils/colors';
+import { planSeriesReconciliation } from '../utils/recurrence';
 
 export function useAttendanceData() {
   const rawSubjects = useLiveQuery(() => db.subjects.toArray(), []);
@@ -289,13 +291,297 @@ export async function saveSession(
   return session;
 }
 
+export type RecurrenceScope = 'single' | 'following' | 'all';
+
+const PENDING_STATUS_COLOR = '#5f6368';
+
+async function getOrCreatePendingStatusId(): Promise<string> {
+  const existingStatuses = await db.statuses.toArray();
+  const found = existingStatuses.find(
+    (st) =>
+      st.category === 'EXCLUDED' &&
+      st.label.trim().toLowerCase() === 'pending'
+  );
+  if (found) return found.id;
+
+  const created: Status = {
+    id: createId(),
+    label: 'Pending',
+    category: 'EXCLUDED',
+    color: PENDING_STATUS_COLOR,
+    created_at: Date.now(),
+  };
+  await db.statuses.add(created);
+  return created.id;
+}
+
+export async function saveRecurringSessions(
+  baseInput: Omit<Session, 'id' | 'created_at' | 'updated_at'> & { id?: string },
+  dates: string[],
+  rule: RecurrenceRule,
+  todayStr: string
+): Promise<{
+  created: Session[];
+  updatedAnchorPrevious: Session | null;
+}> {
+  const now = Date.now();
+  const recurrenceId = createId();
+
+  return db.transaction(
+    'rw',
+    [db.statuses, db.sessions],
+    async () => {
+      let updatedAnchorPrevious: Session | null = null;
+      const hasFutureDates = dates.some(
+        (d) => d > todayStr && !(baseInput.id && d === baseInput.date)
+      );
+      const pendingStatusId = hasFutureDates
+        ? await getOrCreatePendingStatusId()
+        : baseInput.status_id;
+
+      if (baseInput.id) {
+        const existing = await db.sessions.get(baseInput.id);
+        if (existing) {
+          updatedAnchorPrevious = { ...existing };
+          await db.sessions.update(baseInput.id, {
+            date: baseInput.date,
+            start_time: baseInput.start_time,
+            end_time: baseInput.end_time,
+            slot_type_id: baseInput.slot_type_id ?? null,
+            subject_id: baseInput.subject_id,
+            status_id: baseInput.status_id,
+            points: baseInput.points,
+            note: baseInput.note?.trim() || undefined,
+            recurrence_id: recurrenceId,
+            recurrence_rule: rule,
+            updated_at: now,
+          });
+        }
+      }
+
+      const datesToInsert = baseInput.id
+        ? dates.filter((d) => d !== baseInput.date)
+        : dates;
+
+      const created: Session[] = datesToInsert.map((dateStr, idx) => ({
+        id: createId(),
+        date: dateStr,
+        start_time: baseInput.start_time,
+        end_time: baseInput.end_time,
+        slot_type_id: baseInput.slot_type_id ?? null,
+        subject_id: baseInput.subject_id,
+        status_id: dateStr > todayStr ? pendingStatusId : baseInput.status_id,
+        points: baseInput.points,
+        note: baseInput.note?.trim() || undefined,
+        recurrence_id: recurrenceId,
+        recurrence_rule: rule,
+        created_at: now + idx,
+        updated_at: now + idx,
+      }));
+
+      if (created.length > 0) {
+        await db.sessions.bulkAdd(created);
+      }
+      scheduleFileSync();
+      return { created, updatedAnchorPrevious };
+    }
+  );
+}
+
+export async function updateRecurringSessions(
+  targetSession: Session,
+  patch: Omit<Session, 'id' | 'created_at' | 'updated_at'>,
+  scope: RecurrenceScope
+): Promise<{ previous: Session[]; updatedCount: number }> {
+  const now = Date.now();
+  if (scope === 'single' || !targetSession.recurrence_id) {
+    const previous = [{ ...targetSession }];
+    await db.sessions.update(targetSession.id, {
+      date: patch.date,
+      start_time: patch.start_time,
+      end_time: patch.end_time,
+      slot_type_id: patch.slot_type_id ?? null,
+      subject_id: patch.subject_id,
+      status_id: patch.status_id,
+      points: patch.points,
+      note: patch.note?.trim() || undefined,
+      updated_at: now,
+    });
+    scheduleFileSync();
+    return { previous, updatedCount: 1 };
+  }
+
+  const series = await db.sessions
+    .where('recurrence_id')
+    .equals(targetSession.recurrence_id)
+    .toArray();
+  const targets =
+    scope === 'following'
+      ? series.filter((s) => s.date >= targetSession.date)
+      : series;
+  const previous = targets.map((s) => ({ ...s }));
+  const statusChanged = patch.status_id !== targetSession.status_id;
+
+  const updatedRows: Session[] = targets.map((s) => ({
+    ...s,
+    start_time: patch.start_time,
+    end_time: patch.end_time,
+    slot_type_id: patch.slot_type_id ?? null,
+    subject_id: patch.subject_id,
+    // Keep other occurrences' own status (e.g. future Pending) unless status was explicitly changed.
+    status_id:
+      s.id === targetSession.id || statusChanged ? patch.status_id : s.status_id,
+    points: patch.points,
+    note: patch.note?.trim() || undefined,
+    updated_at: now,
+  }));
+
+  await db.sessions.bulkPut(updatedRows);
+  scheduleFileSync();
+  return { previous, updatedCount: updatedRows.length };
+}
+
+export async function reconcileRecurringSeries({
+  targetSession,
+  patch,
+  nextRule,
+  scope,
+  targetSemester,
+  todayStr,
+}: {
+  targetSession: Session;
+  patch: Omit<Session, 'id' | 'created_at' | 'updated_at'>;
+  nextRule: RecurrenceRule | null;
+  scope: RecurrenceScope;
+  targetSemester?: Pick<Semester, 'start_date' | 'end_date'> | null;
+  todayStr: string;
+}): Promise<{
+  previousSnapshots: Session[];
+  createdIds: string[];
+  resultingCount: number;
+}> {
+  const now = Date.now();
+  const seriesId = targetSession.recurrence_id;
+  if (!seriesId) {
+    return { previousSnapshots: [], createdIds: [], resultingCount: 0 };
+  }
+
+  return db.transaction('rw', [db.statuses, db.sessions], async () => {
+    const allSessions = await db.sessions.toArray();
+    const seriesSessions = allSessions.filter((s) => s.recurrence_id === seriesId);
+    const hasEarlierOccurrences = seriesSessions.some(
+      (s) => s.date < targetSession.date
+    );
+    const nextRecurrenceId =
+      nextRule === null
+        ? null
+        : scope === 'following' && hasEarlierOccurrences
+          ? createId()
+          : seriesId;
+
+    const otherSessions = allSessions.filter(
+      (s) =>
+        s.recurrence_id !== seriesId ||
+        (scope === 'following' && s.date < targetSession.date)
+    );
+
+    const plan = planSeriesReconciliation({
+      seriesSessions,
+      otherSessions,
+      targetSession,
+      patch,
+      nextRule,
+      nextRecurrenceId,
+      scope,
+      targetSemester,
+      nowMs: now,
+    });
+
+    const hasFutureInserts = plan.datesToInsert.some((d) => d > todayStr);
+    const pendingStatusId = hasFutureInserts
+      ? await getOrCreatePendingStatusId()
+      : patch.status_id;
+
+    const cleanNote = patch.note?.trim() || undefined;
+    const toInsert: Session[] = plan.datesToInsert.map((dateStr, idx) => ({
+      id: createId(),
+      date: dateStr,
+      start_time: patch.start_time,
+      end_time: patch.end_time,
+      slot_type_id: patch.slot_type_id ?? null,
+      subject_id: patch.subject_id,
+      status_id: dateStr > todayStr ? pendingStatusId : patch.status_id,
+      points: patch.points,
+      note: cleanNote,
+      recurrence_id: nextRecurrenceId,
+      recurrence_rule: nextRule,
+      created_at: now + idx,
+      updated_at: now + idx,
+    }));
+
+    if (plan.toDeleteIds.length > 0) {
+      await db.sessions.bulkDelete(plan.toDeleteIds);
+    }
+    if (plan.toUpdate.length > 0) {
+      await db.sessions.bulkPut(plan.toUpdate);
+    }
+    if (toInsert.length > 0) {
+      await db.sessions.bulkAdd(toInsert);
+    }
+
+    scheduleFileSync();
+    return {
+      previousSnapshots: plan.previousSnapshots,
+      createdIds: toInsert.map((s) => s.id),
+      resultingCount: plan.toUpdate.length + toInsert.length,
+    };
+  });
+}
+
+export async function deleteRecurringSessions(
+  targetSession: Session,
+  scope: RecurrenceScope
+): Promise<Session[]> {
+  if (scope === 'single' || !targetSession.recurrence_id) {
+    const snapshot = { ...targetSession };
+    await db.sessions.delete(targetSession.id);
+    scheduleFileSync();
+    return [snapshot];
+  }
+
+  const series = await db.sessions
+    .where('recurrence_id')
+    .equals(targetSession.recurrence_id)
+    .toArray();
+  const targets =
+    scope === 'following'
+      ? series.filter((s) => s.date >= targetSession.date)
+      : series;
+  const previous = targets.map((s) => ({ ...s }));
+  await db.sessions.bulkDelete(targets.map((s) => s.id));
+  scheduleFileSync();
+  return previous;
+}
+
 export async function deleteSession(id: string): Promise<void> {
   await db.sessions.delete(id);
   scheduleFileSync();
 }
 
+export async function deleteSessions(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  await db.sessions.bulkDelete(ids);
+  scheduleFileSync();
+}
+
 export async function restoreSession(session: Session): Promise<void> {
   await db.sessions.put(session);
+  scheduleFileSync();
+}
+
+export async function restoreSessions(sessionsToRestore: Session[]): Promise<void> {
+  if (sessionsToRestore.length === 0) return;
+  await db.sessions.bulkPut(sessionsToRestore);
   scheduleFileSync();
 }
 

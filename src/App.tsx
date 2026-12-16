@@ -23,19 +23,25 @@ import { db } from './db/database';
 import { initFileSync, retryFileSync, useFileSyncState } from './db/fileSync';
 import {
   addSubject,
+  deleteRecurringSessions,
   deleteSemester,
   deleteSession,
+  deleteSessions,
   deleteSlotType,
   deleteStatus,
   deleteSubjectAndSessions,
+  reconcileRecurringSeries,
   renameSubject,
   restoreSession,
+  restoreSessions,
+  saveRecurringSessions,
   saveSemester,
   saveSession,
   saveSlotType,
   saveStatus,
   setSubjectDisable,
   updateAppSettings,
+  updateRecurringSessions,
   updateSubjectColor,
   updateSubjectSemester,
   useAttendanceData,
@@ -671,11 +677,14 @@ export function App() {
       {/* Anchored Google Calendar-style Session Create/Edit Popover */}
       <SessionPopover
         state={popoverState}
+        todayStr={todayStr}
+        weekStartsOn={settings.week_starts_on}
         subjects={subjects}
         statuses={statuses}
         slotTypes={slotTypes}
         semesters={semesters}
         activeSemester={activeSemester}
+        existingSessions={sessions}
         onClose={() => {
           setPopoverState(null);
           setDraftSelection(null);
@@ -700,6 +709,68 @@ export function App() {
             showUndo('Session logged', () => deleteSession(saved.id));
           }
         }}
+        onSaveRecurring={async (payload) => {
+          const { anchorId, dates, rule, ...baseInput } = payload;
+          const { created, updatedAnchorPrevious } = await saveRecurringSessions(
+            { ...baseInput, id: anchorId },
+            dates,
+            rule,
+            todayStr
+          );
+          const totalCount = created.length + (updatedAnchorPrevious ? 1 : 0);
+          showUndo(
+            `Logged ${totalCount} repeating session${totalCount === 1 ? '' : 's'}`,
+            async () => {
+              await deleteSessions(created.map((s) => s.id));
+              if (updatedAnchorPrevious) {
+                await restoreSession(updatedAnchorPrevious);
+              }
+            }
+          );
+        }}
+        onUpdateRecurring={async (targetSession, patch, scope) => {
+          const { previous, updatedCount } = await updateRecurringSessions(
+            targetSession,
+            patch,
+            scope
+          );
+          showUndo(
+            updatedCount === 1
+              ? 'Session updated'
+              : `Updated ${updatedCount} sessions in series`,
+            () => restoreSessions(previous)
+          );
+        }}
+        onReconcileRecurring={async (
+          targetSession,
+          patch,
+          nextRule,
+          scope,
+          targetSemester
+        ) => {
+          const { previousSnapshots, createdIds, resultingCount } =
+            await reconcileRecurringSeries({
+              targetSession,
+              patch,
+              nextRule,
+              scope,
+              targetSemester,
+              todayStr,
+            });
+          showUndo(
+            nextRule === null
+              ? scope === 'single'
+                ? 'Detached session from repeat series'
+                : 'Removed repeat series'
+              : `Updated repeat schedule (${resultingCount} session${
+                  resultingCount === 1 ? '' : 's'
+                })`,
+            async () => {
+              await deleteSessions(createdIds);
+              await restoreSessions(previousSnapshots);
+            }
+          );
+        }}
         onDelete={async (id) => {
           const existing = sessions.find((s) => s.id === id);
           await deleteSession(id);
@@ -707,6 +778,15 @@ export function App() {
             const snapshot = { ...existing };
             showUndo('Session deleted', () => restoreSession(snapshot));
           }
+        }}
+        onDeleteRecurring={async (targetSession, scope) => {
+          const deleted = await deleteRecurringSessions(targetSession, scope);
+          showUndo(
+            deleted.length === 1
+              ? 'Session deleted'
+              : `Deleted ${deleted.length} sessions in series`,
+            () => restoreSessions(deleted)
+          );
         }}
         onQuickCreateSubject={addSubject}
         onQuickCreateStatus={saveStatus}

@@ -73,6 +73,15 @@ export class AttendanceDatabase extends Dexie {
       semesters: 'id, start_date, end_date, created_at',
       settings: 'id',
     });
+    this.version(5).stores({
+      subjects: 'id, name, disabled_mode, semester_id, created_at',
+      statuses: 'id, label, category, created_at',
+      slotTypes: 'id, start_time, weighting_mode, created_at',
+      sessions:
+        'id, date, subject_id, status_id, slot_type_id, recurrence_id, [date+start_time]',
+      semesters: 'id, start_date, end_date, created_at',
+      settings: 'id',
+    });
   }
 }
 

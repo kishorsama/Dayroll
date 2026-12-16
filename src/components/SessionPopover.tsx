@@ -8,8 +8,10 @@ import {
   useFloating,
   useInteractions,
 } from '@floating-ui/react';
-import { Copy, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { Copy, Plus, Repeat, RotateCcw, Trash2, X } from 'lucide-react';
+import type { RecurrenceScope } from '../hooks/useAttendanceData';
 import type {
+  RecurrenceRule,
   Semester,
   Session,
   SlotType,
@@ -34,11 +36,23 @@ import {
   SUBJECT_SWATCHES,
 } from '../utils/colors';
 import {
+  areRecurrenceRulesEqual,
+  buildRuleFromPreset,
+  expandRecurrenceDates,
+  filterNewOccurrenceDates,
+  formatRecurrenceSummary,
+  getRepeatPresetOptions,
+  inferPresetFromRule,
+  type RepeatPresetKey,
+} from '../utils/recurrence';
+import {
   computeDefaultPoints,
   computeDurationHours,
+  formatShortDateLabel,
   getDefaultWeightModeForSubject,
 } from '../utils/time';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
+import { CustomRecurrenceModal } from './CustomRecurrenceModal';
 
 export interface SessionPopoverState {
   mode: 'create' | 'edit';
@@ -52,11 +66,14 @@ export interface SessionPopoverState {
 
 interface SessionPopoverProps {
   state: SessionPopoverState | null;
+  todayStr: string;
+  weekStartsOn: 0 | 1;
   subjects: Subject[];
   statuses: Status[];
   slotTypes: SlotType[];
   semesters: Semester[];
   activeSemester: Semester | null;
+  existingSessions: Session[];
   onClose: () => void;
   onDraftChange?: (draft: {
     date: string;
@@ -80,7 +97,33 @@ interface SessionPopoverProps {
     note?: string;
     isDuplicate?: boolean;
   }) => Promise<void>;
+  onSaveRecurring: (payload: {
+    anchorId?: string;
+    date: string;
+    start_time: string;
+    end_time: string;
+    slot_type_id?: string | null;
+    subject_id: string;
+    status_id: string;
+    points: number;
+    note?: string;
+    dates: string[];
+    rule: RecurrenceRule;
+  }) => Promise<void>;
+  onUpdateRecurring: (
+    session: Session,
+    patch: Omit<Session, 'id' | 'created_at' | 'updated_at'>,
+    scope: RecurrenceScope
+  ) => Promise<void>;
+  onReconcileRecurring: (
+    session: Session,
+    patch: Omit<Session, 'id' | 'created_at' | 'updated_at'>,
+    nextRule: RecurrenceRule | null,
+    scope: RecurrenceScope,
+    targetSemester: Semester | null
+  ) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onDeleteRecurring: (session: Session, scope: RecurrenceScope) => Promise<void>;
   onQuickCreateSubject: (
     name: string,
     color?: string,
@@ -105,15 +148,22 @@ type SessionPopoverContentProps = Omit<SessionPopoverProps, 'state'> & {
 
 function SessionPopoverContent({
   state,
+  todayStr,
+  weekStartsOn,
   subjects,
   statuses,
   slotTypes,
   semesters,
   activeSemester,
+  existingSessions,
   onClose,
   onDraftChange,
   onSave,
+  onSaveRecurring,
+  onUpdateRecurring,
+  onReconcileRecurring,
   onDelete,
+  onDeleteRecurring,
   onQuickCreateSubject,
   onQuickCreateStatus,
 }: SessionPopoverContentProps) {
@@ -164,9 +214,50 @@ function SessionPopoverContent({
   );
   const [pointsOverridden, setPointsOverridden] = useState(isEdit);
   const [hasManualPointsEdit, setHasManualPointsEdit] = useState(isInitialCustomPoints);
+  const initialSeriesRule: RecurrenceRule | null = useMemo(() => {
+    if (!isEdit || !editSession?.recurrence_id) return null;
+    if (editSession.recurrence_rule) return editSession.recurrence_rule;
+    return (
+      existingSessions.find(
+        (s) => s.recurrence_id === editSession.recurrence_id && s.recurrence_rule
+      )?.recurrence_rule ?? null
+    );
+  }, [isEdit, editSession, existingSessions]);
+
   const [note, setNote] = useState(() => (isEdit ? editSession?.note ?? '' : ''));
   const [isDuplicating, setIsDuplicating] = useState(false);
+  const [repeatRule, setRepeatRule] = useState<RecurrenceRule | null>(
+    () => initialSeriesRule
+  );
+  const [repeatPreset, setRepeatPreset] = useState<RepeatPresetKey>(() =>
+    inferPresetFromRule(initialSeriesRule, initialDate)
+  );
+  const [customRecurrenceOpen, setCustomRecurrenceOpen] = useState(false);
+  const [pendingScopeAction, setPendingScopeAction] = useState<'save' | 'delete' | null>(
+    null
+  );
+  const [selectedScope, setSelectedScope] = useState<RecurrenceScope>('single');
+  const [pendingSavePayload, setPendingSavePayload] = useState<{
+    date: string;
+    start_time: string;
+    end_time: string;
+    slot_type_id?: string | null;
+    subject_id: string;
+    status_id: string;
+    points: number;
+    note?: string;
+  } | null>(null);
   const [error, setError] = useState('');
+
+  const isSeriesItem = isEdit && !isDuplicating && Boolean(editSession?.recurrence_id);
+  const repeatRuleChanged =
+    isSeriesItem && !areRecurrenceRulesEqual(repeatRule, initialSeriesRule);
+  const seriesCount = useMemo(() => {
+    if (!isSeriesItem || !editSession?.recurrence_id) return 0;
+    return existingSessions.filter(
+      (s) => s.recurrence_id === editSession.recurrence_id
+    ).length;
+  }, [isSeriesItem, editSession, existingSessions]);
 
   const popoverSemester = useMemo(
     () => semesters.find((sem) => isDateInSemester(date, sem)) ?? activeSemester,
@@ -277,8 +368,52 @@ function SessionPopoverContent({
     refs.setPositionReference(virtualReference);
   }, [refs, virtualReference]);
 
-  const dismiss = useDismiss(context, { outsidePressEvent: 'pointerdown' });
+  const dismiss = useDismiss(context, {
+    outsidePressEvent: 'pointerdown',
+    enabled: !customRecurrenceOpen && !pendingScopeAction,
+  });
   const { getFloatingProps } = useInteractions([dismiss]);
+
+  const repeatPresetOptions = useMemo(() => getRepeatPresetOptions(date), [date]);
+
+  const { previewRepeatDates, skippedRepeatCount, hasFutureRepeatDates } = useMemo(() => {
+    if (!repeatRule) {
+      return { previewRepeatDates: [], skippedRepeatCount: 0, hasFutureRepeatDates: false };
+    }
+    const expanded = expandRecurrenceDates(date, repeatRule, popoverSemester);
+    const occupiedPool =
+      isSeriesItem && editSession?.recurrence_id
+        ? existingSessions.filter((s) => s.recurrence_id !== editSession.recurrence_id)
+        : isEdit && !isDuplicating && editSession
+          ? existingSessions.filter((s) => s.id !== editSession.id)
+          : existingSessions;
+    const { newDates, skippedCount } = filterNewOccurrenceDates(expanded, occupiedPool, {
+      start_time: startTime,
+      end_time: endTime,
+      subject_id: subjectId,
+    });
+    const hasFuture = newDates.some(
+      (d) => d > todayStr && !(isEdit && !isDuplicating && d === date)
+    );
+    return {
+      previewRepeatDates: newDates,
+      skippedRepeatCount: skippedCount,
+      hasFutureRepeatDates: hasFuture,
+    };
+  }, [
+    repeatRule,
+    isSeriesItem,
+    date,
+    popoverSemester,
+    isEdit,
+    isDuplicating,
+    editSession,
+    existingSessions,
+    startTime,
+    endTime,
+    subjectId,
+    todayStr,
+  ]);
 
   const handleSubjectChange = (nextSubjectId: string, nextSubjectObj?: Subject) => {
     setError('');
@@ -314,6 +449,13 @@ function SessionPopoverContent({
   const handleDateChange = (nextDate: string) => {
     setError('');
     setDate(nextDate);
+    if (
+      repeatRule &&
+      (repeatPreset === 'WEEKLY_DAY' || repeatPreset === 'MONTHLY_ORDINAL') &&
+      /^\d{4}-\d{2}-\d{2}$/.test(nextDate)
+    ) {
+      setRepeatRule(buildRuleFromPreset(repeatPreset, nextDate));
+    }
     const resolvedId = resolveSubjectIdOnDateChange({
       nextDate,
       currentSubjectId: subjectId,
@@ -361,6 +503,7 @@ function SessionPopoverContent({
   };
 
   const handleSavePayload = async () => {
+    if (pendingScopeAction) return;
     setError('');
     if (!date) return setError('Please pick a date.');
     if (computeDurationHours(startTime, endTime) <= 0) {
@@ -373,8 +516,7 @@ function SessionPopoverContent({
       return setError('Points must be 0 or greater.');
     }
 
-    await onSave({
-      id: isEdit && !isDuplicating ? state.session?.id : undefined,
+    const basePayload = {
       date,
       start_time: startTime,
       end_time: endTime,
@@ -383,9 +525,65 @@ function SessionPopoverContent({
       status_id: statusId,
       points: parsedPts,
       note,
+    };
+
+    if (isSeriesItem && editSession) {
+      if (repeatRuleChanged && repeatRule && previewRepeatDates.length === 0) {
+        return setError(
+          'No sessions to create (all dates already exist or are outside the end bound).'
+        );
+      }
+      setPendingSavePayload(basePayload);
+      setSelectedScope(repeatRuleChanged && repeatRule ? 'following' : 'single');
+      setPendingScopeAction('save');
+      return;
+    }
+
+    if (repeatRule) {
+      if (previewRepeatDates.length === 0) {
+        return setError(
+          'No sessions to create (all dates already exist or are outside the end bound).'
+        );
+      }
+      await onSaveRecurring({
+        anchorId: isEdit && !isDuplicating ? editSession?.id : undefined,
+        ...basePayload,
+        dates: previewRepeatDates,
+        rule: repeatRule,
+      });
+      onClose();
+      return;
+    }
+
+    await onSave({
+      id: isEdit && !isDuplicating ? editSession?.id : undefined,
+      ...basePayload,
       isDuplicate: isDuplicating,
     });
     onClose();
+  };
+
+  const handleConfirmScope = async (scope: RecurrenceScope) => {
+    if (!editSession || !pendingScopeAction) return;
+    if (pendingScopeAction === 'save' && pendingSavePayload) {
+      if (repeatRuleChanged) {
+        await onReconcileRecurring(
+          editSession,
+          pendingSavePayload,
+          repeatRule,
+          scope,
+          popoverSemester ?? null
+        );
+      } else {
+        await onUpdateRecurring(editSession, pendingSavePayload, scope);
+      }
+      onClose();
+      return;
+    }
+    if (pendingScopeAction === 'delete') {
+      await onDeleteRecurring(editSession, scope);
+      onClose();
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -427,12 +625,23 @@ function SessionPopoverContent({
                 Creating a copy — original stays unchanged
               </p>
             )}
+            {isSeriesItem && (
+              <p className="text-[11px] font-medium text-gcal-blue mt-0.5 inline-flex items-center gap-1">
+                <Repeat className="w-3 h-3 shrink-0" />
+                <span>Repeating session · {seriesCount} in series</span>
+              </p>
+            )}
           </div>
           <div className="flex items-center gap-1 shrink-0">
             {state.mode === 'edit' && state.session && !isDuplicating && (
               <button
                 type="button"
                 onClick={async () => {
+                  if (isSeriesItem) {
+                    setSelectedScope('single');
+                    setPendingScopeAction('delete');
+                    return;
+                  }
                   await onDelete(state.session!.id);
                   onClose();
                 }}
@@ -521,6 +730,90 @@ function SessionPopoverContent({
                 className="w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
               />
             </div>
+          </div>
+
+          {/* Repeat selector (always visible so repeat rules can be viewed or updated) */}
+          <div className="bg-white rounded-xl p-2.5 border border-gcal-borderLight space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-[11px] font-medium text-gcal-textMuted inline-flex items-center gap-1 shrink-0">
+                <Repeat className="w-3.5 h-3.5 text-gcal-textSubtle" />
+                <span>Repeat</span>
+              </label>
+              {repeatRule && (
+                <button
+                  type="button"
+                  onClick={() => setCustomRecurrenceOpen(true)}
+                  className="text-[11px] font-medium text-gcal-blue hover:underline"
+                >
+                  Customize
+                </button>
+              )}
+            </div>
+
+            <select
+              aria-label="Repeat session"
+              value={repeatPreset}
+              onChange={(e) => {
+                const chosen = e.target.value as RepeatPresetKey;
+                setError('');
+                if (chosen === 'CUSTOM') {
+                  if (!repeatRule) {
+                    setRepeatRule(buildRuleFromPreset('CUSTOM', date));
+                  }
+                  setRepeatPreset('CUSTOM');
+                  setCustomRecurrenceOpen(true);
+                  return;
+                }
+                setRepeatPreset(chosen);
+                setRepeatRule(buildRuleFromPreset(chosen, date));
+              }}
+              className="w-full h-9 px-2.5 rounded-lg border border-gcal-border bg-gcal-shell text-[13px] text-gcal-text focus:outline-none focus:border-gcal-blue"
+            >
+              {repeatPresetOptions.map((opt) => (
+                <option key={opt.key} value={opt.key}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+
+            {repeatRule && (
+              <div className="text-[11px] text-gcal-textMuted space-y-0.5 pt-0.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-medium text-gcal-text">
+                    {formatRecurrenceSummary(repeatRule, date)}
+                  </span>
+                  {(!isSeriesItem || repeatRuleChanged) && (
+                    <span className="tabular-nums text-gcal-blue font-medium">
+                      {previewRepeatDates.length} session
+                      {previewRepeatDates.length === 1 ? '' : 's'}
+                      {previewRepeatDates.length > 0
+                        ? ` (${formatShortDateLabel(previewRepeatDates[0])} – ${formatShortDateLabel(
+                            previewRepeatDates[previewRepeatDates.length - 1]
+                          )})`
+                        : ''}
+                    </span>
+                  )}
+                </div>
+                {(!isSeriesItem || repeatRuleChanged) && skippedRepeatCount > 0 && (
+                  <div className="text-gcal-textSubtle">
+                    {skippedRepeatCount} date{skippedRepeatCount === 1 ? '' : 's'} already logged
+                    (skipped)
+                  </div>
+                )}
+                {(!isSeriesItem || repeatRuleChanged) && hasFutureRepeatDates && (
+                  <div className="text-gcal-textSubtle">
+                    Future dates (&gt; today) default to{' '}
+                    <strong className="font-medium text-gcal-textMuted">Pending</strong> (Excluded).
+                  </div>
+                )}
+              </div>
+            )}
+
+            {isSeriesItem && !repeatRule && (
+              <div className="text-[11px] text-gcal-textSubtle pt-0.5">
+                Repeat removed — saving lets you detach this session or delete following/all.
+              </div>
+            )}
           </div>
 
           {/* Subject selector + Inline Add */}
@@ -809,6 +1102,9 @@ function SessionPopoverContent({
                   type="button"
                   onClick={() => {
                     setError('');
+                    setPendingScopeAction(null);
+                    setRepeatRule(null);
+                    setRepeatPreset('NONE');
                     setIsDuplicating(true);
                   }}
                   title="Duplicate this session"
@@ -823,6 +1119,8 @@ function SessionPopoverContent({
                   type="button"
                   onClick={() => {
                     setError('');
+                    setRepeatRule(initialSeriesRule);
+                    setRepeatPreset(inferPresetFromRule(initialSeriesRule, date));
                     setIsDuplicating(false);
                   }}
                   className="h-9 px-3 rounded-full text-[13px] font-medium text-gcal-textMuted hover:bg-gcal-hover transition-colors"
@@ -843,12 +1141,120 @@ function SessionPopoverContent({
                 type="submit"
                 className="h-9 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium transition-colors"
               >
-                {isDuplicating ? 'Save copy' : 'Save'}
+                {isDuplicating
+                  ? 'Save copy'
+                  : isSeriesItem
+                    ? 'Save'
+                    : repeatRule
+                      ? `Save (${previewRepeatDates.length})`
+                      : 'Save'}
               </button>
             </div>
           </div>
         </form>
       </div>
+
+      {pendingScopeAction && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/35"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            setPendingScopeAction(null);
+            setPendingSavePayload(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="recurrence-scope-title"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[320px] rounded-[24px] bg-white shadow-gcal-popover ring-1 ring-black/[0.06] p-5 space-y-4"
+          >
+            <h3
+              id="recurrence-scope-title"
+              className="text-[18px] font-normal text-gcal-text"
+            >
+              {pendingScopeAction === 'delete'
+                ? 'Delete recurring session'
+                : 'Edit recurring session'}
+            </h3>
+
+            <div className="space-y-3">
+              {(
+                pendingScopeAction === 'save' && repeatRuleChanged && repeatRule !== null
+                  ? ([
+                      { scope: 'following', label: 'This and following sessions' },
+                      { scope: 'all', label: 'All sessions' },
+                    ] as const)
+                  : ([
+                      { scope: 'single', label: 'This session' },
+                      { scope: 'following', label: 'This and following sessions' },
+                      { scope: 'all', label: 'All sessions' },
+                    ] as const)
+              ).map((opt) => (
+                <label
+                  key={opt.scope}
+                  className="flex items-center gap-3 cursor-pointer text-[14px] text-gcal-text"
+                >
+                  <input
+                    type="radio"
+                    name="recurrence-scope"
+                    checked={selectedScope === opt.scope}
+                    onChange={() => setSelectedScope(opt.scope)}
+                    className="w-4 h-4 accent-gcal-blue"
+                  />
+                  <span>{opt.label}</span>
+                </label>
+              ))}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingScopeAction(null);
+                  setPendingSavePayload(null);
+                }}
+                className="h-9 px-4 rounded-full text-[13px] font-medium text-gcal-blue hover:bg-gcal-hover"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmScope(selectedScope)}
+                className="h-9 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium"
+              >
+                OK
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {customRecurrenceOpen && (
+        <CustomRecurrenceModal
+          open={customRecurrenceOpen}
+          startDate={date}
+          weekStartsOn={weekStartsOn}
+          initialRule={repeatRule ?? buildRuleFromPreset('CUSTOM', date)!}
+          targetSemester={popoverSemester}
+          onCancel={() => {
+            setCustomRecurrenceOpen(false);
+            if (!repeatRule) {
+              setRepeatPreset('NONE');
+            } else {
+              setRepeatPreset(inferPresetFromRule(repeatRule, date));
+            }
+          }}
+          onDone={(nextRule) => {
+            setRepeatRule(nextRule);
+            setRepeatPreset(inferPresetFromRule(nextRule, date));
+            setCustomRecurrenceOpen(false);
+          }}
+        />
+      )}
     </>
   );
 }

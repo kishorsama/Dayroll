@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { Plus, Repeat } from 'lucide-react';
 import { usePeriodTransition } from '../hooks/usePeriodTransition';
 import type { Semester, Session, SlotType, Status, StatusCategory, Subject } from '../types';
 import {
@@ -49,6 +49,7 @@ function PillBody({
   statusCategory = 'ATTENDED',
   subtitle,
   compact,
+  isRecurring,
 }: {
   subjectName: string;
   statusLabel?: string;
@@ -56,6 +57,7 @@ function PillBody({
   statusCategory?: StatusCategory;
   subtitle: string;
   compact?: boolean;
+  isRecurring?: boolean;
 }) {
   const isNotAttended = statusCategory === 'HELD_NOT_ATTENDED';
   const isExcluded = statusCategory === 'EXCLUDED';
@@ -87,8 +89,14 @@ function PillBody({
         )}
       </div>
       {!compact && (
-        <div className="text-[10px] text-[#444746] truncate leading-tight mt-0.5 tabular-nums">
-          {subtitle}
+        <div className="flex items-center gap-1 text-[10px] text-[#444746] leading-tight mt-0.5 tabular-nums min-w-0">
+          <span className="truncate">{subtitle}</span>
+          {isRecurring && (
+            <Repeat
+              className="w-2.5 h-2.5 shrink-0 text-gcal-textSubtle"
+              aria-label="Repeating session"
+            />
+          )}
         </div>
       )}
     </>
@@ -966,7 +974,9 @@ export function HorizontalTimeline({
                               },
                             });
                           }}
-                          title={`${subject?.name ?? 'Unknown'} • ${status?.label ?? 'Status'} (${session.start_time}–${session.end_time}, ${formatPoints(session.points)} pt) — Drag to move · Ctrl+Drag to duplicate · Drag edges to resize${
+                          title={`${subject?.name ?? 'Unknown'} • ${status?.label ?? 'Status'} (${session.start_time}–${session.end_time}, ${formatPoints(session.points)} pt)${
+                            session.recurrence_id ? ' • Repeating' : ''
+                          } — Drag to move · Ctrl+Drag to duplicate · Drag edges to resize${
                             excludedBySubj ? ' [Excluded by disabled subject]' : ''
                           }${session.note ? ` — ${session.note}` : ''}`}
                           className={`group/pill absolute text-left rounded-[6px] pl-2.5 pr-1.5 py-1 transition-all hover:brightness-[0.97] focus:outline-none flex flex-col justify-center overflow-hidden cursor-grab active:cursor-grabbing ${
@@ -1035,6 +1045,7 @@ export function HorizontalTimeline({
                             statusCategory={statusCategory}
                             subtitle={subtitle}
                             compact={laneCount > 1}
+                            isRecurring={Boolean(session.recurrence_id)}
                           />
                         </div>
                       );

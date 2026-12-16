@@ -4,6 +4,22 @@ export type DisabledMode = 'none' | 'all' | 'from_date';
 
 export type WeightingMode = 'FIXED' | 'PER_HOUR';
 
+export type RecurrenceFrequency = 'DAILY' | 'WEEKLY' | 'MONTHLY';
+
+export type RecurrenceMonthlyMode = 'DAY_OF_MONTH' | 'ORDINAL_WEEKDAY';
+
+export type RecurrenceEndType = 'NEVER' | 'DATE' | 'COUNT';
+
+export interface RecurrenceRule {
+  frequency: RecurrenceFrequency;
+  interval: number;
+  weekdays?: number[];
+  monthlyMode?: RecurrenceMonthlyMode;
+  endType: RecurrenceEndType;
+  endDate?: string;
+  count?: number;
+}
+
 export interface Subject {
   id: string;
   name: string;
@@ -42,6 +58,8 @@ export interface Session {
   status_id: string;
   points: number;
   note?: string;
+  recurrence_id?: string | null;
+  recurrence_rule?: RecurrenceRule | null;
   created_at: number;
   updated_at: number;
 }

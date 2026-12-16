@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarRange, Plus, X } from 'lucide-react';
+import { CalendarRange, Plus, Repeat, X } from 'lucide-react';
 import { usePeriodTransition } from '../hooks/usePeriodTransition';
 import type { Semester, Session, SlotType, Status, StatusCategory, Subject } from '../types';
 import {
@@ -604,7 +604,9 @@ export function MonthView({
                             }}
                             title={`${subject?.name ?? 'Subject'} • ${status?.label ?? '?'} (${
                               session.start_time
-                            }–${session.end_time}, ${formatPoints(session.points)} pt) — Drag to move · Ctrl+Drag to duplicate${
+                            }–${session.end_time}, ${formatPoints(session.points)} pt)${
+                              session.recurrence_id ? ' • Repeating' : ''
+                            } — Drag to move · Ctrl+Drag to duplicate${
                               excludedBySubj ? ' [Excluded by disabled subject]' : ''
                             }${session.note ? ` — ${session.note}` : ''}`}
                             className={`relative rounded-[5px] pl-2 pr-1.5 py-[3px] flex items-center justify-between gap-1 overflow-hidden text-left transition-all hover:brightness-[0.97] focus:outline-none focus:ring-2 focus:ring-gcal-blue cursor-grab active:cursor-grabbing ${
@@ -631,12 +633,20 @@ export function MonthView({
                             <span className="text-[11px] font-medium text-[#1f1f1f] truncate leading-tight">
                               {subject?.name ?? 'Subject'}
                             </span>
-                            <span
-                              className="text-[9px] font-semibold px-1 py-[1px] rounded shrink-0 leading-tight"
-                              style={getStatusBadgeStyle(statusColor, statusCategory)}
-                            >
-                              {status?.label ?? '?'}
-                            </span>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              {session.recurrence_id && (
+                                <Repeat
+                                  className="w-2.5 h-2.5 text-gcal-textSubtle"
+                                  aria-label="Repeating session"
+                                />
+                              )}
+                              <span
+                                className="text-[9px] font-semibold px-1 py-[1px] rounded leading-tight"
+                                style={getStatusBadgeStyle(statusColor, statusCategory)}
+                              >
+                                {status?.label ?? '?'}
+                              </span>
+                            </div>
                           </div>
                         );
                       })}
@@ -816,8 +826,16 @@ export function MonthView({
                         {status?.label ?? '?'}
                       </span>
                     </div>
-                    <div className="text-[10px] text-[#444746] tabular-nums mt-0.5">
-                      {session.start_time}–{session.end_time} · {formatPoints(session.points)} pt
+                    <div className="flex items-center gap-1 text-[10px] text-[#444746] tabular-nums mt-0.5">
+                      <span>
+                        {session.start_time}–{session.end_time} · {formatPoints(session.points)} pt
+                      </span>
+                      {session.recurrence_id && (
+                        <Repeat
+                          className="w-2.5 h-2.5 text-gcal-textSubtle shrink-0"
+                          aria-label="Repeating session"
+                        />
+                      )}
                     </div>
                   </button>
                 );
