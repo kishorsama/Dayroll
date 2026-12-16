@@ -12,7 +12,7 @@ import {
   HardDrive,
   HelpCircle,
   Loader2,
-  Lock,
+  LogIn,
   Menu,
   MoreVertical,
   Settings,
@@ -200,11 +200,11 @@ export function TopBar({
           <button
             type="button"
             onClick={onOpenSyncModal}
-            title="Unlock cloud sync with your passcode"
+            title="Sign in to sync your attendance across devices"
             className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-gcal-blueTint/60 text-gcal-blue border border-gcal-blue/25 text-[11px] font-medium hover:bg-gcal-blueTint transition-colors"
           >
-            <Lock className="w-3.5 h-3.5 shrink-0" />
-            <span>Unlock sync</span>
+            <LogIn className="w-3.5 h-3.5 shrink-0" />
+            <span>Sign in</span>
           </button>
         ) : fileSync.status === 'conflict' ? (
           <button
@@ -250,11 +250,17 @@ export function TopBar({
             <button
               type="button"
               onClick={onOpenSyncModal}
-              title="Synced with Cloudflare D1 — click to manage"
-              className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-white border border-gcal-borderLight text-gcal-textMuted hover:bg-gcal-hover text-[11px] font-medium transition-colors"
+              title={
+                fileSync.user
+                  ? `Signed in as ${fileSync.user.displayName} — click to manage`
+                  : 'Synced to cloud — click to manage'
+              }
+              className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-white border border-gcal-borderLight text-gcal-textMuted hover:bg-gcal-hover text-[11px] font-medium transition-colors max-w-[140px]"
             >
-              <Cloud className="w-3.5 h-3.5 text-[#0b8043]" />
-              <span className="hidden md:inline">Cloud synced</span>
+              <Cloud className="w-3.5 h-3.5 text-[#0b8043] shrink-0" />
+              <span className="hidden md:inline truncate">
+                {fileSync.user ? fileSync.user.displayName : 'Cloud synced'}
+              </span>
             </button>
           ) : (
             <span
@@ -360,7 +366,9 @@ export function TopBar({
                     className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left text-gcal-text hover:bg-gcal-hover"
                   >
                     <Cloud className="w-4 h-4 text-gcal-blue" />
-                    <span>Cloud Sync</span>
+                    <span>
+                      {fileSync.status === 'locked' ? 'Sign in & Sync' : 'Cloud Account'}
+                    </span>
                   </button>
                 )}
               </div>

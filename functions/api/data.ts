@@ -1,23 +1,19 @@
-import { isValidBackupPayload, MAX_BACKUP_BYTES } from '../../shared/backupPayload.mjs';
+import { isValidBackupPayload } from '../../shared/backupPayload.mjs';
+import {
+  authenticateSession,
+  getSigningSecret,
+  isGoogleConfigured,
+  jsonResponse,
+  type AuthUser,
+  type CloudEnv,
+  type D1DatabaseLike,
+} from './auth';
 
-export interface D1PreparedStatementLike {
-  bind(...values: unknown[]): D1PreparedStatementLike;
-  first<T = Record<string, unknown>>(): Promise<T | null>;
-  run(): Promise<unknown>;
-}
-
-export interface D1DatabaseLike {
-  prepare(query: string): D1PreparedStatementLike;
-}
-
-export interface CloudSyncEnv {
-  DB?: D1DatabaseLike;
-  SYNC_PASSCODE?: string;
-}
+export type { CloudEnv, D1DatabaseLike, D1PreparedStatementLike } from './auth';
 
 export interface PagesFunctionContext {
   request: Request;
-  env: CloudSyncEnv;
+  env: CloudEnv;
 }
 
 interface AttendanceStoreRow {
@@ -25,10 +21,11 @@ interface AttendanceStoreRow {
   updated_at: string;
 }
 
-const STORE_ROW_ID = 'primary';
+const MAX_CLOUD_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2 MB per user snapshot
+
 const CREATE_TABLE_SQL = `
-  CREATE TABLE IF NOT EXISTS attendance_store (
-    id TEXT PRIMARY KEY,
+  CREATE TABLE IF NOT EXISTS user_attendance (
+    user_id TEXT PRIMARY KEY,
     payload TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )
@@ -36,70 +33,25 @@ const CREATE_TABLE_SQL = `
 
 const initializedDatabases = new WeakSet<object>();
 
-function jsonResponse(
-  body: unknown,
-  status = 200,
-  extraHeaders?: Record<string, string>
-): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-      ...extraHeaders,
-    },
-  });
-}
-
-async function constantTimeEqual(a: string, b: string): Promise<boolean> {
-  const encoder = new TextEncoder();
-  const subtle = globalThis.crypto?.subtle;
-  if (subtle) {
-    const [hashA, hashB] = await Promise.all([
-      subtle.digest('SHA-256', encoder.encode(a)),
-      subtle.digest('SHA-256', encoder.encode(b)),
-    ]);
-    const bytesA = new Uint8Array(hashA);
-    const bytesB = new Uint8Array(hashB);
-    let diff = 0;
-    for (let i = 0; i < bytesA.length; i += 1) {
-      diff |= bytesA[i] ^ bytesB[i];
-    }
-    return diff === 0;
-  }
-
-  const bytesA = encoder.encode(a);
-  const bytesB = encoder.encode(b);
-  const maxLen = Math.max(bytesA.length, bytesB.length);
-  let diff = bytesA.length ^ bytesB.length;
-  for (let i = 0; i < maxLen; i += 1) {
-    diff |= (bytesA[i] ?? 0) ^ (bytesB[i] ?? 0);
-  }
-  return diff === 0;
-}
-
 async function ensureTable(db: D1DatabaseLike): Promise<void> {
   if (initializedDatabases.has(db)) return;
   await db.prepare(CREATE_TABLE_SQL).run();
   initializedDatabases.add(db);
 }
 
-function extractBearerToken(request: Request): string | null {
-  const auth = request.headers.get('Authorization');
-  if (!auth) return null;
-  const match = auth.match(/^Bearer\s+(.+)$/i);
-  return match ? match[1].trim() : null;
-}
-
-async function handleGet(db: D1DatabaseLike): Promise<Response> {
+async function handleGet(
+  db: D1DatabaseLike,
+  user: AuthUser,
+  googleEnabled: boolean
+): Promise<Response> {
   try {
     const row = await db
-      .prepare('SELECT payload, updated_at FROM attendance_store WHERE id = ?')
-      .bind(STORE_ROW_ID)
+      .prepare('SELECT payload, updated_at FROM user_attendance WHERE user_id = ?')
+      .bind(user.id)
       .first<AttendanceStoreRow>();
 
     if (!row) {
-      return jsonResponse({ exists: false, storage: 'cloud' }, 200);
+      return jsonResponse({ exists: false, storage: 'cloud', user, googleEnabled }, 200);
     }
 
     const parsed = JSON.parse(row.payload);
@@ -116,6 +68,8 @@ async function handleGet(db: D1DatabaseLike): Promise<Response> {
         storage: 'cloud',
         updated_at: row.updated_at,
         data: parsed,
+        user,
+        googleEnabled,
       },
       200
     );
@@ -129,12 +83,16 @@ async function handleGet(db: D1DatabaseLike): Promise<Response> {
   }
 }
 
-async function handlePut(request: Request, db: D1DatabaseLike): Promise<Response> {
+async function handlePut(
+  request: Request,
+  db: D1DatabaseLike,
+  user: AuthUser
+): Promise<Response> {
   const contentLengthHeader = request.headers.get('Content-Length');
   if (contentLengthHeader) {
     const declaredLength = Number(contentLengthHeader);
-    if (Number.isFinite(declaredLength) && declaredLength > MAX_BACKUP_BYTES) {
-      return jsonResponse({ error: 'Payload too large' }, 413);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_CLOUD_PAYLOAD_BYTES) {
+      return jsonResponse({ error: 'Payload too large (2 MB limit per user).' }, 413);
     }
   }
 
@@ -146,8 +104,8 @@ async function handlePut(request: Request, db: D1DatabaseLike): Promise<Response
   }
 
   const byteLength = new TextEncoder().encode(text).byteLength;
-  if (byteLength > MAX_BACKUP_BYTES) {
-    return jsonResponse({ error: 'Payload too large' }, 413);
+  if (byteLength > MAX_CLOUD_PAYLOAD_BYTES) {
+    return jsonResponse({ error: 'Payload too large (2 MB limit per user).' }, 413);
   }
 
   let parsed: unknown;
@@ -167,16 +125,16 @@ async function handlePut(request: Request, db: D1DatabaseLike): Promise<Response
   try {
     await db
       .prepare(
-        `INSERT INTO attendance_store (id, payload, updated_at)
+        `INSERT INTO user_attendance (user_id, payload, updated_at)
          VALUES (?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
+         ON CONFLICT(user_id) DO UPDATE SET
            payload = excluded.payload,
            updated_at = excluded.updated_at`
       )
-      .bind(STORE_ROW_ID, formatted, savedAt)
+      .bind(user.id, formatted, savedAt)
       .run();
 
-    return jsonResponse({ ok: true, storage: 'cloud', saved_at: savedAt }, 200);
+    return jsonResponse({ ok: true, storage: 'cloud', saved_at: savedAt, user }, 200);
   } catch (err) {
     return jsonResponse(
       {
@@ -188,7 +146,7 @@ async function handlePut(request: Request, db: D1DatabaseLike): Promise<Response
 }
 
 /**
- * Cloudflare Pages Function handler for passcode-protected /api/data cloud sync backed by D1.
+ * Multi-user D1 handler for authenticated /api/data cloud sync.
  */
 export async function onRequest(context: PagesFunctionContext): Promise<Response> {
   const { request, env } = context;
@@ -200,18 +158,22 @@ export async function onRequest(context: PagesFunctionContext): Promise<Response
     );
   }
 
-  const configuredPasscode = env.SYNC_PASSCODE?.trim();
-  if (!configuredPasscode) {
+  if (!getSigningSecret(env)) {
     return jsonResponse(
-      { error: 'SYNC_PASSCODE environment variable is not configured.' },
+      { error: 'AUTH_SECRET environment variable is not configured.' },
       503
     );
   }
 
-  const token = extractBearerToken(request);
-  if (!token || !(await constantTimeEqual(token, configuredPasscode))) {
+  const googleEnabled = isGoogleConfigured(env);
+  const user = await authenticateSession(request, env);
+  if (!user) {
     return jsonResponse(
-      { error: 'Passcode required to unlock cloud sync.', authRequired: true },
+      {
+        error: 'Sign in required to sync attendance across devices.',
+        authRequired: true,
+        googleEnabled,
+      },
       401
     );
   }
@@ -229,10 +191,10 @@ export async function onRequest(context: PagesFunctionContext): Promise<Response
 
   const method = request.method.toUpperCase();
   if (method === 'GET') {
-    return handleGet(env.DB);
+    return handleGet(env.DB, user, googleEnabled);
   }
   if (method === 'PUT') {
-    return handlePut(request, env.DB);
+    return handlePut(request, env.DB, user);
   }
 
   return jsonResponse({ error: 'Method not allowed' }, 405, { Allow: 'GET, PUT' });

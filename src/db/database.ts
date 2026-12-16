@@ -168,3 +168,20 @@ export async function importBackupData(raw: unknown): Promise<{
   };
 }
 
+export async function clearAllLocalData(): Promise<void> {
+  await db.transaction(
+    'rw',
+    [db.subjects, db.statuses, db.slotTypes, db.sessions, db.semesters, db.settings],
+    async () => {
+      await Promise.all([
+        db.subjects.clear(),
+        db.statuses.clear(),
+        db.slotTypes.clear(),
+        db.sessions.clear(),
+        db.semesters.clear(),
+        db.settings.clear(),
+      ]);
+    }
+  );
+}
+

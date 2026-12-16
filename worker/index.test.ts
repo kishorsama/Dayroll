@@ -4,11 +4,24 @@ import worker from './index';
 describe('Cloudflare Worker entrypoint', () => {
   it('routes /api/data to the D1 sync handler', async () => {
     const res = await worker.fetch(new Request('https://example.workers.dev/api/data'), {
-      SYNC_PASSCODE: 'secret',
+      AUTH_SECRET: 'secret',
     });
     expect(res.status).toBe(503);
     expect(await res.json()).toMatchObject({
       error: 'Cloudflare D1 binding "DB" is not configured.',
+    });
+  });
+
+  it('routes /api/auth/me to the auth handler', async () => {
+    const res = await worker.fetch(
+      new Request('https://example.workers.dev/api/auth/me'),
+      { AUTH_SECRET: 'secret' }
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      authenticated: false,
+      user: null,
+      googleEnabled: false,
     });
   });
 
@@ -25,4 +38,3 @@ describe('Cloudflare Worker entrypoint', () => {
     expect(assetsFetch).toHaveBeenCalledWith(req);
   });
 });
-

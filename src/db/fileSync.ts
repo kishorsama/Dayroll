@@ -1,5 +1,9 @@
 import { useSyncExternalStore } from 'react';
-import { exportBackupData, importBackupData } from './database';
+import {
+  clearAllLocalData,
+  exportBackupData,
+  importBackupData,
+} from './database';
 
 export type SyncStorageTarget = 'local-file' | 'cloud' | null;
 
@@ -12,6 +16,13 @@ export type FileSyncStatus =
   | 'offline'
   | 'error';
 
+export interface CloudAuthUser {
+  id: string;
+  username: string;
+  email: string | null;
+  displayName: string;
+}
+
 export interface FileSyncState {
   status: FileSyncStatus;
   storage: SyncStorageTarget;
@@ -19,6 +30,8 @@ export interface FileSyncState {
   lastSavedAt: number | null;
   remoteUpdatedAt: string | null;
   stayOfflineOptOut: boolean;
+  user: CloudAuthUser | null;
+  googleEnabled: boolean;
 }
 
 interface RemoteApiGetResponse {
@@ -27,6 +40,8 @@ interface RemoteApiGetResponse {
   updated_at?: string;
   data?: unknown;
   authRequired?: boolean;
+  googleEnabled?: boolean;
+  user?: CloudAuthUser | null;
   error?: string;
 }
 
@@ -34,14 +49,22 @@ interface RemoteApiPutResponse {
   ok?: boolean;
   storage?: 'local-file' | 'cloud';
   saved_at?: string;
+  user?: CloudAuthUser | null;
   error?: string;
 }
 
-const PASSCODE_KEY = 'attendance_sync_passcode';
+interface AuthResponse {
+  user?: CloudAuthUser;
+  error?: string;
+}
+
+const LEGACY_PASSCODE_KEY = 'attendance_sync_passcode';
 const DIRTY_KEY = 'attendance_sync_dirty';
 const REMOTE_AT_KEY = 'attendance_sync_remote_at';
 const STAY_OFFLINE_KEY = 'attendance_sync_stay_offline';
+const LAST_USER_ID_KEY = 'attendance_sync_last_user_id';
 const REFRESH_COOLDOWN_MS = 4000;
+const CLOUD_WRITE_DEBOUNCE_MS = 800;
 
 function readStorage(key: string): string | null {
   try {
@@ -93,6 +116,8 @@ let state: FileSyncState = {
   lastSavedAt: null,
   remoteUpdatedAt: readStorage(REMOTE_AT_KEY),
   stayOfflineOptOut: hasStayOfflineOptOut(),
+  user: null,
+  googleEnabled: false,
 };
 
 let apiAvailable = false;
@@ -100,6 +125,7 @@ let hydrated = false;
 let pendingAfterHydrate = false;
 let initPromise: Promise<void> | null = null;
 let writeQueue: Promise<void> = Promise.resolve();
+let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let syncInFlight = false;
 let lastRefreshCheckAt = 0;
 let listenersRegistered = false;
@@ -107,6 +133,8 @@ let pendingRemote: {
   data: unknown;
   updatedAt: string | null;
   storage: SyncStorageTarget;
+  user: CloudAuthUser | null;
+  googleEnabled: boolean;
 } | null = null;
 
 const listeners = new Set<() => void>();
@@ -131,20 +159,47 @@ export function useFileSyncState(): FileSyncState {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
-  const headers: Record<string, string> = { ...extra };
-  const passcode = readStorage(PASSCODE_KEY);
-  if (passcode) {
-    headers.Authorization = `Bearer ${passcode}`;
-  }
-  return headers;
-}
-
 async function parseJsonSafe<T>(res: Response): Promise<T | null> {
   try {
     return (await res.json()) as T;
   } catch {
     return null;
+  }
+}
+
+function consumeUrlAuthError(): string | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const url = new URL(window.location.href);
+    const authErr = url.searchParams.get('auth_error');
+    if (!authErr) return null;
+    url.searchParams.delete('auth_error');
+    window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+    return `Sign-in failed (${authErr}).`;
+  } catch {
+    return null;
+  }
+}
+
+function enqueueRemoteWrite(): void {
+  writeQueue = writeQueue
+    .catch(() => {})
+    .then(() => putCurrentDataToRemote(state.storage))
+    .catch((err) => {
+      const targetLabel =
+        state.storage === 'cloud' ? 'cloud sync' : 'data/attendance.json';
+      emit({
+        ...state,
+        status: 'error',
+        error: err instanceof Error ? err.message : `Failed to save to ${targetLabel}`,
+      });
+    });
+}
+
+function clearDebounceTimer(): void {
+  if (debounceTimer !== null) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
   }
 }
 
@@ -160,23 +215,27 @@ async function putCurrentDataToRemote(targetStorage: SyncStorageTarget): Promise
     const payload = await exportBackupData();
     const res = await fetch('/api/data', {
       method: 'PUT',
-      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       cache: 'no-store',
+      credentials: 'same-origin',
     });
 
-    const json = await parseJsonSafe<RemoteApiPutResponse>(res);
+    const json = await parseJsonSafe<RemoteApiPutResponse & { googleEnabled?: boolean }>(
+      res
+    );
 
     if (res.status === 401) {
-      removeStorage(PASSCODE_KEY);
       apiAvailable = false;
       emit({
         status: 'locked',
         storage: 'cloud',
-        error: 'Session locked. Please enter your sync passcode again.',
+        error: 'Session expired. Please sign in again to sync.',
         lastSavedAt: state.lastSavedAt,
         remoteUpdatedAt: state.remoteUpdatedAt,
         stayOfflineOptOut: hasStayOfflineOptOut(),
+        user: null,
+        googleEnabled: Boolean(json?.googleEnabled ?? state.googleEnabled),
       });
       return;
     }
@@ -201,6 +260,8 @@ async function putCurrentDataToRemote(targetStorage: SyncStorageTarget): Promise
       lastSavedAt: Date.now(),
       remoteUpdatedAt: savedAtIso ?? state.remoteUpdatedAt,
       stayOfflineOptOut: hasStayOfflineOptOut(),
+      user: json?.user ?? state.user,
+      googleEnabled: state.googleEnabled,
     });
   } finally {
     syncInFlight = false;
@@ -218,21 +279,21 @@ export function scheduleFileSync(): void {
     return;
   }
 
-  writeQueue = writeQueue
-    .catch(() => {})
-    .then(() => putCurrentDataToRemote(state.storage))
-    .catch((err) => {
-      const targetLabel =
-        state.storage === 'cloud' ? 'cloud sync' : 'data/attendance.json';
-      emit({
-        ...state,
-        status: 'error',
-        error: err instanceof Error ? err.message : `Failed to save to ${targetLabel}`,
-      });
-    });
+  if (state.storage === 'cloud') {
+    clearDebounceTimer();
+    emit({ ...state, status: 'saving', error: null });
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      enqueueRemoteWrite();
+    }, CLOUD_WRITE_DEBOUNCE_MS);
+    return;
+  }
+
+  enqueueRemoteWrite();
 }
 
 export async function retryFileSync(): Promise<void> {
+  clearDebounceTimer();
   if (!apiAvailable) {
     initPromise = null;
     await initFileSync();
@@ -241,20 +302,38 @@ export async function retryFileSync(): Promise<void> {
   if (state.status === 'conflict') {
     return;
   }
-  scheduleFileSync();
+  setDirty(true);
+  enqueueRemoteWrite();
   await writeQueue;
 }
 
 export async function refreshFromRemote(): Promise<void> {
-  if (!apiAvailable || syncInFlight || state.status === 'conflict') return;
+  if (!apiAvailable || syncInFlight || debounceTimer !== null || state.status === 'conflict') {
+    return;
+  }
   if (isDirty()) return;
 
   lastRefreshCheckAt = Date.now();
   try {
     const res = await fetch('/api/data', {
-      headers: buildAuthHeaders(),
       cache: 'no-store',
+      credentials: 'same-origin',
     });
+    if (res.status === 401) {
+      const errJson = await parseJsonSafe<RemoteApiGetResponse>(res);
+      apiAvailable = false;
+      emit({
+        status: 'locked',
+        storage: 'cloud',
+        error: null,
+        lastSavedAt: null,
+        remoteUpdatedAt: null,
+        stayOfflineOptOut: hasStayOfflineOptOut(),
+        user: null,
+        googleEnabled: Boolean(errJson?.googleEnabled ?? state.googleEnabled),
+      });
+      return;
+    }
     if (!res.ok) return;
 
     const json = await parseJsonSafe<RemoteApiGetResponse>(res);
@@ -264,7 +343,7 @@ export async function refreshFromRemote(): Promise<void> {
     if (json.updated_at && knownRemoteAt && json.updated_at === knownRemoteAt) {
       return;
     }
-    if (isDirty() || syncInFlight) return;
+    if (isDirty() || syncInFlight || debounceTimer !== null) return;
 
     await importBackupData(json.data);
     if (json.updated_at) {
@@ -278,44 +357,105 @@ export async function refreshFromRemote(): Promise<void> {
       error: null,
       lastSavedAt: Date.now(),
       remoteUpdatedAt: json.updated_at ?? state.remoteUpdatedAt,
+      user: json.user ?? state.user,
+      googleEnabled: Boolean(json.googleEnabled ?? state.googleEnabled),
     });
   } catch {
     // Ignore transient background refresh errors
   }
 }
 
-export async function unlockCloudSync(passcode: string): Promise<boolean> {
-  const trimmed = passcode.trim();
-  if (!trimmed) {
+async function submitAuthEndpoint(
+  endpoint: '/api/auth/login' | '/api/auth/signup',
+  payload: Record<string, unknown>
+): Promise<boolean> {
+  emit({
+    ...state,
+    error: null,
+  });
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      cache: 'no-store',
+      credentials: 'same-origin',
+    });
+
+    const json = await parseJsonSafe<AuthResponse>(res);
+    if (!res.ok || !json?.user) {
+      emit({
+        ...state,
+        status: 'locked',
+        storage: 'cloud',
+        error: json?.error || `Authentication failed (HTTP ${res.status}).`,
+      });
+      return false;
+    }
+
+    removeStorage(STAY_OFFLINE_KEY);
+    initPromise = null;
+    await initFileSync();
+    return state.status === 'synced' || state.status === 'conflict';
+  } catch (err) {
     emit({
       ...state,
       status: 'locked',
       storage: 'cloud',
-      error: 'Please enter your sync passcode.',
+      error: err instanceof Error ? err.message : 'Network error during sign-in.',
     });
     return false;
   }
-
-  removeStorage(STAY_OFFLINE_KEY);
-  writeStorage(PASSCODE_KEY, trimmed);
-  initPromise = null;
-  await initFileSync();
-
-  return state.status === 'synced' || state.status === 'conflict';
 }
 
-export function lockCloudSync(): void {
-  removeStorage(PASSCODE_KEY);
+export function loginCloudAccount(
+  username: string,
+  password: string
+): Promise<boolean> {
+  return submitAuthEndpoint('/api/auth/login', { username, password });
+}
+
+export function signUpCloudAccount(
+  username: string,
+  password: string,
+  displayName?: string
+): Promise<boolean> {
+  return submitAuthEndpoint('/api/auth/signup', { username, password, displayName });
+}
+
+export async function logoutCloudAccount(clearLocal = true): Promise<void> {
+  clearDebounceTimer();
+  try {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      cache: 'no-store',
+      credentials: 'same-origin',
+    });
+  } catch {
+    // Proceed with local sign-out even if offline
+  }
+
+  if (clearLocal) {
+    await clearAllLocalData();
+    setDirty(false);
+    removeStorage(REMOTE_AT_KEY);
+    removeStorage(LAST_USER_ID_KEY);
+  }
+
   apiAvailable = false;
   initPromise = null;
   pendingRemote = null;
+
   emit({
     status: 'locked',
     storage: 'cloud',
     error: null,
     lastSavedAt: null,
-    remoteUpdatedAt: state.remoteUpdatedAt,
+    remoteUpdatedAt: null,
     stayOfflineOptOut: hasStayOfflineOptOut(),
+    user: null,
+    googleEnabled: state.googleEnabled,
   });
 }
 
@@ -345,11 +485,12 @@ export async function resolveSyncConflict(
 
   let remoteData = pendingRemote?.data;
   let remoteUpdatedAt = pendingRemote?.updatedAt ?? null;
+  let remoteUser = pendingRemote?.user ?? state.user;
 
   if (!remoteData) {
     const res = await fetch('/api/data', {
-      headers: buildAuthHeaders(),
       cache: 'no-store',
+      credentials: 'same-origin',
     });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
@@ -360,6 +501,7 @@ export async function resolveSyncConflict(
     }
     remoteData = json.data;
     remoteUpdatedAt = json.updated_at ?? null;
+    remoteUser = json.user ?? remoteUser;
   }
 
   await importBackupData(remoteData);
@@ -376,6 +518,8 @@ export async function resolveSyncConflict(
     lastSavedAt: Date.now(),
     remoteUpdatedAt,
     stayOfflineOptOut: hasStayOfflineOptOut(),
+    user: remoteUser,
+    googleEnabled: state.googleEnabled,
   });
 }
 
@@ -391,6 +535,14 @@ function registerWindowListeners(): void {
 
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        if (apiAvailable && debounceTimer !== null && state.status !== 'conflict') {
+          clearDebounceTimer();
+          enqueueRemoteWrite();
+        }
+        return;
+      }
+
       if (
         document.visibilityState === 'visible' &&
         state.storage === 'cloud' &&
@@ -407,10 +559,12 @@ function registerWindowListeners(): void {
 export function initFileSync(): Promise<void> {
   if (initPromise) return initPromise;
 
+  removeStorage(LEGACY_PASSCODE_KEY);
   registerWindowListeners();
 
   initPromise = (async () => {
-    const hadSavedPasscode = Boolean(readStorage(PASSCODE_KEY));
+    const urlAuthError = consumeUrlAuthError();
+
     emit({
       ...state,
       status: 'checking',
@@ -420,23 +574,24 @@ export function initFileSync(): Promise<void> {
 
     try {
       const res = await fetch('/api/data', {
-        headers: buildAuthHeaders(),
         cache: 'no-store',
+        credentials: 'same-origin',
       });
 
       const json = await parseJsonSafe<RemoteApiGetResponse>(res);
 
       if (res.status === 401 || json?.authRequired) {
-        removeStorage(PASSCODE_KEY);
         apiAvailable = false;
         hydrated = true;
         emit({
           status: 'locked',
           storage: 'cloud',
-          error: hadSavedPasscode ? 'Incorrect passcode. Please try again.' : null,
+          error: urlAuthError,
           lastSavedAt: null,
           remoteUpdatedAt: readStorage(REMOTE_AT_KEY),
           stayOfflineOptOut: hasStayOfflineOptOut(),
+          user: null,
+          googleEnabled: Boolean(json?.googleEnabled),
         });
         return;
       }
@@ -451,6 +606,8 @@ export function initFileSync(): Promise<void> {
           lastSavedAt: null,
           remoteUpdatedAt: readStorage(REMOTE_AT_KEY),
           stayOfflineOptOut: hasStayOfflineOptOut(),
+          user: null,
+          googleEnabled: Boolean(json?.googleEnabled),
         });
         return;
       }
@@ -465,13 +622,28 @@ export function initFileSync(): Promise<void> {
           lastSavedAt: null,
           remoteUpdatedAt: readStorage(REMOTE_AT_KEY),
           stayOfflineOptOut: hasStayOfflineOptOut(),
+          user: null,
+          googleEnabled: false,
         });
         return;
       }
 
       const remoteTarget: SyncStorageTarget =
         json.storage === 'cloud' ? 'cloud' : 'local-file';
+      const currentUser = json.user ?? null;
+      const googleEnabled = Boolean(json.googleEnabled);
       apiAvailable = true;
+
+      // Prevent leaking a previous user's IndexedDB cache into a newly signed-in account
+      if (remoteTarget === 'cloud' && currentUser) {
+        const previousUserId = readStorage(LAST_USER_ID_KEY);
+        if (previousUserId && previousUserId !== currentUser.id) {
+          await clearAllLocalData();
+          setDirty(false);
+          removeStorage(REMOTE_AT_KEY);
+        }
+        writeStorage(LAST_USER_ID_KEY, currentUser.id);
+      }
 
       const dirty = isDirty();
       const knownRemoteAt = readStorage(REMOTE_AT_KEY);
@@ -483,12 +655,20 @@ export function initFileSync(): Promise<void> {
           );
           if (sameRemoteRevision) {
             hydrated = true;
+            emit({
+              ...state,
+              storage: remoteTarget,
+              user: currentUser,
+              googleEnabled,
+            });
             await putCurrentDataToRemote(remoteTarget);
           } else {
             pendingRemote = {
               data: json.data,
               updatedAt: json.updated_at ?? null,
               storage: remoteTarget,
+              user: currentUser,
+              googleEnabled,
             };
             hydrated = true;
             emit({
@@ -498,6 +678,8 @@ export function initFileSync(): Promise<void> {
               lastSavedAt: state.lastSavedAt,
               remoteUpdatedAt: json.updated_at ?? null,
               stayOfflineOptOut: hasStayOfflineOptOut(),
+              user: currentUser,
+              googleEnabled,
             });
             return;
           }
@@ -508,6 +690,12 @@ export function initFileSync(): Promise<void> {
           }
           hydrated = true;
           if (result.subjectsColorMigrated) {
+            emit({
+              ...state,
+              storage: remoteTarget,
+              user: currentUser,
+              googleEnabled,
+            });
             await putCurrentDataToRemote(remoteTarget);
           } else {
             emit({
@@ -517,6 +705,8 @@ export function initFileSync(): Promise<void> {
               lastSavedAt: Date.now(),
               remoteUpdatedAt: json.updated_at ?? null,
               stayOfflineOptOut: hasStayOfflineOptOut(),
+              user: currentUser,
+              googleEnabled,
             });
           }
         }
@@ -531,6 +721,12 @@ export function initFileSync(): Promise<void> {
 
         hydrated = true;
         if (hasLocalData || dirty) {
+          emit({
+            ...state,
+            storage: remoteTarget,
+            user: currentUser,
+            googleEnabled,
+          });
           await putCurrentDataToRemote(remoteTarget);
         } else {
           setDirty(false);
@@ -541,6 +737,8 @@ export function initFileSync(): Promise<void> {
             lastSavedAt: null,
             remoteUpdatedAt: null,
             stayOfflineOptOut: hasStayOfflineOptOut(),
+            user: currentUser,
+            googleEnabled,
           });
         }
       }
@@ -559,6 +757,8 @@ export function initFileSync(): Promise<void> {
         lastSavedAt: null,
         remoteUpdatedAt: readStorage(REMOTE_AT_KEY),
         stayOfflineOptOut: hasStayOfflineOptOut(),
+        user: null,
+        googleEnabled: false,
       });
     }
   })();

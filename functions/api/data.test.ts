@@ -1,10 +1,11 @@
 import { webcrypto } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
-  onRequest,
+  createSessionCookieHeader,
   type D1DatabaseLike,
   type D1PreparedStatementLike,
-} from './data';
+} from './auth';
+import { onRequest } from './data';
 
 beforeAll(() => {
   if (!globalThis.crypto?.subtle) {
@@ -15,65 +16,54 @@ beforeAll(() => {
   }
 });
 
-interface StoredRow {
-  id: string;
-  payload: string;
-  updated_at: string;
-}
+function createMockDataD1(): D1DatabaseLike {
+  let tableReady = false;
+  const rows = new Map<
+    string,
+    { user_id: string; payload: string; updated_at: string }
+  >();
 
-function createMockD1(): D1DatabaseLike {
-  let tableExists = false;
-  const rows = new Map<string, StoredRow>();
-
-  const makeStatement = (
+  const makeStmt = (
     query: string,
     bound: unknown[] = []
   ): D1PreparedStatementLike => ({
     bind(...values: unknown[]) {
-      return makeStatement(query, values);
+      return makeStmt(query, values);
     },
     async first<T>() {
-      if (!tableExists) {
-        throw new Error('no such table: attendance_store');
-      }
-      if (query.includes('SELECT payload, updated_at FROM attendance_store')) {
-        const id = String(bound[0] ?? '');
-        const row = rows.get(id);
-        return (row ? { payload: row.payload, updated_at: row.updated_at } : null) as T | null;
-      }
-      return null;
+      if (!tableReady) throw new Error('no such table: user_attendance');
+      const userId = String(bound[0] ?? '');
+      const row = rows.get(userId);
+      return (row
+        ? { payload: row.payload, updated_at: row.updated_at }
+        : null) as T | null;
     },
     async run() {
-      if (query.includes('CREATE TABLE IF NOT EXISTS attendance_store')) {
-        tableExists = true;
+      if (query.includes('CREATE TABLE IF NOT EXISTS user_attendance')) {
+        tableReady = true;
         return { success: true };
       }
-      if (!tableExists) {
-        throw new Error('no such table: attendance_store');
-      }
-      if (query.includes('INSERT INTO attendance_store')) {
-        const [id, payload, updated_at] = bound as [string, string, string];
-        rows.set(id, { id, payload, updated_at });
-        return { success: true };
+      if (!tableReady) throw new Error('no such table: user_attendance');
+      if (query.includes('INSERT INTO user_attendance')) {
+        const [userId, payload, updatedAt] = bound as [string, string, string];
+        rows.set(userId, { user_id: userId, payload, updated_at: updatedAt });
       }
       return { success: true };
     },
   });
 
   return {
-    prepare(query: string) {
-      return makeStatement(query);
-    },
+    prepare: (query: string) => makeStmt(query),
   };
 }
 
-const VALID_PAYLOAD = {
+const makePayload = (subjectName: string) => ({
   version: 1,
   exported_at: '2026-12-16T12:00:00.000Z',
   subjects: [
     {
-      id: 'sub-1',
-      name: 'DBMS',
+      id: `sub-${subjectName}`,
+      name: subjectName,
       color: '#4285f4',
       disabled_mode: 'none',
       disabled_from: null,
@@ -90,144 +80,175 @@ const VALID_PAYLOAD = {
     },
   ],
   slotTypes: [],
-  sessions: [
-    {
-      id: 'sess-1',
-      date: '2026-12-16',
-      start_time: '09:00',
-      end_time: '10:00',
-      subject_id: 'sub-1',
-      status_id: 'st-1',
-      points: 1,
-      created_at: 1,
-      updated_at: 1,
-    },
-  ],
-};
+  sessions: [],
+});
 
-describe('Cloudflare Pages D1 /api/data handler', () => {
-  it('returns 503 when DB binding or SYNC_PASSCODE is missing', async () => {
+describe('Cloudflare D1 multi-user /api/data handler', () => {
+  it('returns 503 when DB binding or AUTH_SECRET is missing', async () => {
     const noDb = await onRequest({
-      request: new Request('https://example.pages.dev/api/data'),
-      env: { SYNC_PASSCODE: 'secret123' },
+      request: new Request('https://example.workers.dev/api/data'),
+      env: { AUTH_SECRET: 'secret123' },
     });
     expect(noDb.status).toBe(503);
 
-    const noPasscode = await onRequest({
-      request: new Request('https://example.pages.dev/api/data'),
-      env: { DB: createMockD1(), SYNC_PASSCODE: '   ' },
+    const noSecret = await onRequest({
+      request: new Request('https://example.workers.dev/api/data'),
+      env: { DB: createMockDataD1(), AUTH_SECRET: '   ' },
     });
-    expect(noPasscode.status).toBe(503);
+    expect(noSecret.status).toBe(503);
   });
 
-  it('rejects unauthenticated or wrong-passcode requests with 401', async () => {
-    const db = createMockD1();
-    const env = { DB: db, SYNC_PASSCODE: 'my-secret-passcode' };
+  it('rejects unauthenticated requests with 401 and googleEnabled hint', async () => {
+    const db = createMockDataD1();
+    const env = {
+      DB: db,
+      AUTH_SECRET: 'secret123',
+      GOOGLE_CLIENT_ID: 'gid',
+      GOOGLE_CLIENT_SECRET: 'gsec',
+    };
 
-    const missingAuth = await onRequest({
-      request: new Request('https://example.pages.dev/api/data'),
+    const res = await onRequest({
+      request: new Request('https://example.workers.dev/api/data'),
       env,
     });
-    expect(missingAuth.status).toBe(401);
-    expect(await missingAuth.json()).toMatchObject({ authRequired: true });
-
-    const wrongAuth = await onRequest({
-      request: new Request('https://example.pages.dev/api/data', {
-        headers: { Authorization: 'Bearer wrong-passcode' },
-      }),
-      env,
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({
+      authRequired: true,
+      googleEnabled: true,
     });
-    expect(wrongAuth.status).toBe(401);
   });
 
-  it('returns exists: false initially, then saves via PUT and reads back via GET', async () => {
-    const db = createMockD1();
-    const env = { DB: db, SYNC_PASSCODE: 'my-secret-passcode' };
-    const authHeaders = { Authorization: 'Bearer my-secret-passcode' };
+  it('isolates data strictly per authenticated user', async () => {
+    const db = createMockDataD1();
+    const secret = 'secret123';
+    const env = { DB: db, AUTH_SECRET: secret };
 
-    const initial = await onRequest({
-      request: new Request('https://example.pages.dev/api/data', { headers: authHeaders }),
-      env,
-    });
-    expect(initial.status).toBe(200);
-    expect(initial.headers.get('cache-control')).toBe('no-store');
-    expect(await initial.json()).toEqual({ exists: false, storage: 'cloud' });
+    const cookieA = (
+      await createSessionCookieHeader(
+        { id: 'user-a', username: 'alice', email: null, displayName: 'Alice' },
+        secret,
+        true
+      )
+    ).split(';')[0];
 
-    const putRes = await onRequest({
-      request: new Request('https://example.pages.dev/api/data', {
+    const cookieB = (
+      await createSessionCookieHeader(
+        { id: 'user-b', username: 'bob', email: null, displayName: 'Bob' },
+        secret,
+        true
+      )
+    ).split(';')[0];
+
+    // User A saves DBMS
+    const putA = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
         method: 'PUT',
-        headers: { ...authHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify(VALID_PAYLOAD),
+        headers: { Cookie: cookieA, 'Content-Type': 'application/json' },
+        body: JSON.stringify(makePayload('DBMS')),
       }),
       env,
     });
-    expect(putRes.status).toBe(200);
-    const putJson = (await putRes.json()) as {
-      ok: boolean;
-      storage: string;
-      saved_at: string;
-    };
-    expect(putJson.ok).toBe(true);
-    expect(putJson.storage).toBe('cloud');
-    expect(typeof putJson.saved_at).toBe('string');
+    expect(putA.status).toBe(200);
 
-    const afterGet = await onRequest({
-      request: new Request('https://example.pages.dev/api/data', { headers: authHeaders }),
+    // User B starts with empty cloud data (never sees User A's DBMS)
+    const getBInitial = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
+        headers: { Cookie: cookieB },
+      }),
       env,
     });
-    expect(afterGet.status).toBe(200);
-    const afterJson = (await afterGet.json()) as {
+    expect(getBInitial.status).toBe(200);
+    expect(await getBInitial.json()).toMatchObject({
+      exists: false,
+      storage: 'cloud',
+      user: { id: 'user-b', username: 'bob' },
+    });
+
+    // User B saves Networks
+    const putB = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
+        method: 'PUT',
+        headers: { Cookie: cookieB, 'Content-Type': 'application/json' },
+        body: JSON.stringify(makePayload('Networks')),
+      }),
+      env,
+    });
+    expect(putB.status).toBe(200);
+
+    // Both read back only their own data
+    const getA = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
+        headers: { Cookie: cookieA },
+      }),
+      env,
+    });
+    const jsonA = (await getA.json()) as {
       exists: boolean;
-      storage: string;
-      updated_at: string;
-      data: typeof VALID_PAYLOAD;
+      data: { subjects: Array<{ name: string }> };
     };
-    expect(afterJson.exists).toBe(true);
-    expect(afterJson.storage).toBe('cloud');
-    expect(afterJson.updated_at).toBe(putJson.saved_at);
-    expect(afterJson.data.sessions).toHaveLength(1);
-    expect(afterJson.data.subjects[0].name).toBe('DBMS');
+    expect(jsonA.exists).toBe(true);
+    expect(jsonA.data.subjects[0].name).toBe('DBMS');
+
+    const getB = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
+        headers: { Cookie: cookieB },
+      }),
+      env,
+    });
+    const jsonB = (await getB.json()) as {
+      exists: boolean;
+      data: { subjects: Array<{ name: string }> };
+    };
+    expect(jsonB.exists).toBe(true);
+    expect(jsonB.data.subjects[0].name).toBe('Networks');
   });
 
-  it('rejects malformed JSON, invalid payload schema, oversized requests, and unsupported methods', async () => {
-    const db = createMockD1();
-    const env = { DB: db, SYNC_PASSCODE: 'my-secret-passcode' };
-    const authHeaders = { Authorization: 'Bearer my-secret-passcode' };
+  it('rejects malformed JSON, invalid schemas, >2MB payloads, and unsupported methods', async () => {
+    const db = createMockDataD1();
+    const secret = 'secret123';
+    const env = { DB: db, AUTH_SECRET: secret };
+    const cookie = (
+      await createSessionCookieHeader(
+        { id: 'user-a', username: 'alice', email: null, displayName: 'Alice' },
+        secret,
+        true
+      )
+    ).split(';')[0];
 
     const badJson = await onRequest({
-      request: new Request('https://example.pages.dev/api/data', {
+      request: new Request('https://example.workers.dev/api/data', {
         method: 'PUT',
-        headers: authHeaders,
-        body: '{not-json',
+        headers: { Cookie: cookie },
+        body: '{bad',
       }),
       env,
     });
     expect(badJson.status).toBe(400);
 
     const badSchema = await onRequest({
-      request: new Request('https://example.pages.dev/api/data', {
+      request: new Request('https://example.workers.dev/api/data', {
         method: 'PUT',
-        headers: authHeaders,
+        headers: { Cookie: cookie },
         body: JSON.stringify({ version: 2 }),
       }),
       env,
     });
     expect(badSchema.status).toBe(400);
 
-    const tooLargeHeader = await onRequest({
-      request: new Request('https://example.pages.dev/api/data', {
+    const tooLarge = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
         method: 'PUT',
-        headers: { ...authHeaders, 'Content-Length': String(11 * 1024 * 1024) },
-        body: JSON.stringify(VALID_PAYLOAD),
+        headers: { Cookie: cookie, 'Content-Length': String(3 * 1024 * 1024) },
+        body: JSON.stringify(makePayload('OS')),
       }),
       env,
     });
-    expect(tooLargeHeader.status).toBe(413);
+    expect(tooLarge.status).toBe(413);
 
     const badMethod = await onRequest({
-      request: new Request('https://example.pages.dev/api/data', {
+      request: new Request('https://example.workers.dev/api/data', {
         method: 'POST',
-        headers: authHeaders,
+        headers: { Cookie: cookie },
       }),
       env,
     });

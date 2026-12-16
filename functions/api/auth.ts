@@ -1,0 +1,756 @@
+export interface D1PreparedStatementLike {
+  bind(...values: unknown[]): D1PreparedStatementLike;
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+  run(): Promise<unknown>;
+}
+
+export interface D1DatabaseLike {
+  prepare(query: string): D1PreparedStatementLike;
+}
+
+export interface CloudEnv {
+  DB?: D1DatabaseLike;
+  AUTH_SECRET?: string;
+  SYNC_PASSCODE?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+}
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  email: string | null;
+  displayName: string;
+}
+
+interface SessionPayload {
+  sub: string;
+  u: string;
+  e: string | null;
+  n: string;
+  exp: number;
+}
+
+interface OAuthStatePayload {
+  state: string;
+  exp: number;
+}
+
+interface UserRow {
+  id: string;
+  username: string;
+  email: string | null;
+  google_sub: string | null;
+  display_name: string;
+  password_hash: string | null;
+  created_at: string;
+}
+
+const SESSION_COOKIE_NAME = 'att_session';
+const OAUTH_STATE_COOKIE_NAME = 'att_oauth_state';
+const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
+const OAUTH_STATE_TTL_SECONDS = 10 * 60; // 10 minutes
+const PBKDF2_ITERATIONS = 10_000;
+const MAX_AUTH_BODY_BYTES = 16 * 1024;
+
+const CREATE_USERS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT UNIQUE NOT NULL,
+    email TEXT UNIQUE,
+    google_sub TEXT UNIQUE,
+    display_name TEXT NOT NULL,
+    password_hash TEXT,
+    created_at TEXT NOT NULL
+  )
+`;
+
+const initializedAuthDbs = new WeakSet<object>();
+
+export function jsonResponse(
+  body: unknown,
+  status = 200,
+  extraHeaders?: HeadersInit
+): Response {
+  const headers = new Headers(extraHeaders);
+  headers.set('Content-Type', 'application/json; charset=utf-8');
+  headers.set('Cache-Control', 'no-store');
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+export function getSigningSecret(env?: CloudEnv): string | null {
+  const secret = env?.AUTH_SECRET?.trim() || env?.SYNC_PASSCODE?.trim();
+  return secret ? secret : null;
+}
+
+export function isGoogleConfigured(env?: CloudEnv): boolean {
+  return Boolean(
+    env?.GOOGLE_CLIENT_ID?.trim() && env?.GOOGLE_CLIENT_SECRET?.trim()
+  );
+}
+
+export async function ensureUsersTable(db: D1DatabaseLike): Promise<void> {
+  if (initializedAuthDbs.has(db)) return;
+  await db.prepare(CREATE_USERS_TABLE_SQL).run();
+  initializedAuthDbs.add(db);
+}
+
+function getCrypto(): Crypto {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('Web Crypto API is unavailable in this runtime.');
+  }
+  return globalThis.crypto;
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function fromBase64Url(input: string): Uint8Array | null {
+  try {
+    const padded =
+      input.replace(/-/g, '+').replace(/_/g, '/') +
+      '='.repeat((4 - (input.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+function constantTimeBytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+function randomBase64Url(byteCount: number): string {
+  const bytes = new Uint8Array(byteCount);
+  getCrypto().getRandomValues(bytes);
+  return toBase64Url(bytes);
+}
+
+async function importHmacKey(secret: string): Promise<CryptoKey> {
+  return getCrypto().subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign', 'verify']
+  );
+}
+
+async function signPayload(payload: object, secret: string): Promise<string> {
+  const encoded = toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
+  const key = await importHmacKey(secret);
+  const sig = await getCrypto().subtle.sign(
+    'HMAC',
+    key,
+    new TextEncoder().encode(encoded)
+  );
+  return `${encoded}.${toBase64Url(new Uint8Array(sig))}`;
+}
+
+async function verifySignedPayload<T>(
+  token: string,
+  secret: string
+): Promise<T | null> {
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const encoded = token.slice(0, dotIdx);
+  const sigPart = token.slice(dotIdx + 1);
+  const sigBytes = fromBase64Url(sigPart);
+  if (!sigBytes) return null;
+
+  try {
+    const key = await importHmacKey(secret);
+    const ok = await getCrypto().subtle.verify(
+      'HMAC',
+      key,
+      sigBytes as BufferSource,
+      new TextEncoder().encode(encoded)
+    );
+    if (!ok) return null;
+
+    const payloadBytes = fromBase64Url(encoded);
+    if (!payloadBytes) return null;
+    return JSON.parse(new TextDecoder().decode(payloadBytes)) as T;
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(headerValue: string | null): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!headerValue) return map;
+  for (const part of headerValue.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const name = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (name) {
+      map.set(name, val);
+    }
+  }
+  return map;
+}
+
+function formatCookieHeader(
+  name: string,
+  value: string,
+  maxAgeSeconds: number,
+  isHttps: boolean
+): string {
+  const attrs = [
+    `${name}=${value}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (isHttps) {
+    attrs.push('Secure');
+  }
+  return attrs.join('; ');
+}
+
+function isHttpsRequest(request: Request): boolean {
+  try {
+    return new URL(request.url).protocol === 'https:';
+  } catch {
+    return true;
+  }
+}
+
+export async function createSessionCookieHeader(
+  user: AuthUser,
+  secret: string,
+  isHttps: boolean
+): Promise<string> {
+  const payload: SessionPayload = {
+    sub: user.id,
+    u: user.username,
+    e: user.email,
+    n: user.displayName,
+    exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
+  };
+  const token = await signPayload(payload, secret);
+  return formatCookieHeader(SESSION_COOKIE_NAME, token, SESSION_TTL_SECONDS, isHttps);
+}
+
+function clearSessionCookieHeader(isHttps: boolean): string {
+  return formatCookieHeader(SESSION_COOKIE_NAME, '', 0, isHttps);
+}
+
+export async function authenticateSession(
+  request: Request,
+  env?: CloudEnv
+): Promise<AuthUser | null> {
+  const secret = getSigningSecret(env);
+  if (!secret) return null;
+  const cookies = parseCookies(request.headers.get('Cookie'));
+  const rawToken = cookies.get(SESSION_COOKIE_NAME);
+  if (!rawToken) return null;
+
+  const payload = await verifySignedPayload<SessionPayload>(rawToken, secret);
+  if (!payload || !payload.sub || !payload.u) return null;
+  if (typeof payload.exp !== 'number' || payload.exp <= Math.floor(Date.now() / 1000)) {
+    return null;
+  }
+
+  return {
+    id: payload.sub,
+    username: payload.u,
+    email: payload.e ?? null,
+    displayName: payload.n || payload.u,
+  };
+}
+
+async function derivePbkdf2(
+  password: string,
+  salt: Uint8Array,
+  iterations: number
+): Promise<Uint8Array> {
+  const cryptoApi = getCrypto();
+  const keyMaterial = await cryptoApi.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await cryptoApi.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      hash: 'SHA-256',
+      salt: salt as BufferSource,
+      iterations,
+    },
+    keyMaterial,
+    256
+  );
+  return new Uint8Array(bits);
+}
+
+export async function hashPassword(password: string): Promise<string> {
+  const salt = new Uint8Array(16);
+  getCrypto().getRandomValues(salt);
+  const derived = await derivePbkdf2(password, salt, PBKDF2_ITERATIONS);
+  return `pbkdf2_sha256$${PBKDF2_ITERATIONS}$${toBase64Url(salt)}$${toBase64Url(derived)}`;
+}
+
+export async function verifyPassword(
+  password: string,
+  storedHash: string
+): Promise<boolean> {
+  const parts = storedHash.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2_sha256') return false;
+  const iterations = Number(parts[1]);
+  if (!Number.isInteger(iterations) || iterations < 1000 || iterations > 100_000) {
+    return false;
+  }
+  const salt = fromBase64Url(parts[2]);
+  const expected = fromBase64Url(parts[3]);
+  if (!salt || !expected) return false;
+
+  const actual = await derivePbkdf2(password, salt, iterations);
+  return constantTimeBytesEqual(actual, expected);
+}
+
+function normalizeIdentifier(raw: unknown): {
+  identifier: string;
+  isEmail: boolean;
+} | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned) return null;
+
+  if (cleaned.includes('@')) {
+    if (cleaned.length <= 120 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned)) {
+      return { identifier: cleaned, isEmail: true };
+    }
+    return null;
+  }
+
+  if (/^[a-z0-9_.-]{3,32}$/.test(cleaned)) {
+    return { identifier: cleaned, isEmail: false };
+  }
+  return null;
+}
+
+async function readJsonBody(request: Request): Promise<Record<string, unknown> | null> {
+  const lenHeader = request.headers.get('Content-Length');
+  if (lenHeader && Number(lenHeader) > MAX_AUTH_BODY_BYTES) {
+    return null;
+  }
+  try {
+    const text = await request.text();
+    if (new TextEncoder().encode(text).byteLength > MAX_AUTH_BODY_BYTES) {
+      return null;
+    }
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function toAuthUser(row: UserRow): AuthUser {
+  return {
+    id: row.id,
+    username: row.username,
+    email: row.email,
+    displayName: row.display_name,
+  };
+}
+
+async function handleSignup(
+  request: Request,
+  db: D1DatabaseLike,
+  secret: string
+): Promise<Response> {
+  const body = await readJsonBody(request);
+  if (!body) {
+    return jsonResponse({ error: 'Invalid JSON request body.' }, 400);
+  }
+
+  const normalized = normalizeIdentifier(body.username);
+  if (!normalized) {
+    return jsonResponse(
+      {
+        error:
+          'Enter a valid email or username (3-32 characters: letters, numbers, ., _, -).',
+      },
+      400
+    );
+  }
+
+  const password = typeof body.password === 'string' ? body.password : '';
+  if (password.length < 6 || password.length > 128) {
+    return jsonResponse(
+      { error: 'Password must be between 6 and 128 characters.' },
+      400
+    );
+  }
+
+  const rawDisplay =
+    typeof body.displayName === 'string' ? body.displayName.trim() : '';
+  const displayName = rawDisplay
+    ? rawDisplay.slice(0, 60)
+    : normalized.isEmail
+      ? normalized.identifier.split('@')[0]
+      : normalized.identifier;
+
+  const existing = await db
+    .prepare('SELECT id FROM users WHERE username = ? OR email = ?')
+    .bind(normalized.identifier, normalized.identifier)
+    .first<{ id: string }>();
+
+  if (existing) {
+    return jsonResponse({ error: 'That username or email is already registered.' }, 409);
+  }
+
+  const user: AuthUser = {
+    id: getCrypto().randomUUID(),
+    username: normalized.identifier,
+    email: normalized.isEmail ? normalized.identifier : null,
+    displayName,
+  };
+  const passwordHash = await hashPassword(password);
+  const createdAt = new Date().toISOString();
+
+  await db
+    .prepare(
+      `INSERT INTO users (id, username, email, google_sub, display_name, password_hash, created_at)
+       VALUES (?, ?, ?, NULL, ?, ?, ?)`
+    )
+    .bind(user.id, user.username, user.email, user.displayName, passwordHash, createdAt)
+    .run();
+
+  const cookie = await createSessionCookieHeader(
+    user,
+    secret,
+    isHttpsRequest(request)
+  );
+  return jsonResponse({ user }, 201, { 'Set-Cookie': cookie });
+}
+
+async function handleLogin(
+  request: Request,
+  db: D1DatabaseLike,
+  secret: string
+): Promise<Response> {
+  const body = await readJsonBody(request);
+  if (!body) {
+    return jsonResponse({ error: 'Invalid JSON request body.' }, 400);
+  }
+
+  const normalized = normalizeIdentifier(body.username);
+  const password = typeof body.password === 'string' ? body.password : '';
+  if (!normalized || !password) {
+    return jsonResponse({ error: 'Username/email and password are required.' }, 400);
+  }
+
+  const row = await db
+    .prepare(
+      `SELECT id, username, email, google_sub, display_name, password_hash, created_at
+       FROM users
+       WHERE username = ? OR email = ?`
+    )
+    .bind(normalized.identifier, normalized.identifier)
+    .first<UserRow>();
+
+  if (!row) {
+    return jsonResponse({ error: 'Invalid username/email or password.' }, 401);
+  }
+
+  if (!row.password_hash) {
+    return jsonResponse(
+      { error: 'This account uses Google Sign-In. Click "Continue with Google".' },
+      401
+    );
+  }
+
+  const valid = await verifyPassword(password, row.password_hash);
+  if (!valid) {
+    return jsonResponse({ error: 'Invalid username/email or password.' }, 401);
+  }
+
+  const user = toAuthUser(row);
+  const cookie = await createSessionCookieHeader(
+    user,
+    secret,
+    isHttpsRequest(request)
+  );
+  return jsonResponse({ user }, 200, { 'Set-Cookie': cookie });
+}
+
+async function handleGoogleStart(
+  request: Request,
+  env: CloudEnv,
+  secret: string
+): Promise<Response> {
+  const clientId = env.GOOGLE_CLIENT_ID?.trim();
+  if (!clientId || !env.GOOGLE_CLIENT_SECRET?.trim()) {
+    return jsonResponse({ error: 'Google Sign-In is not configured.' }, 503);
+  }
+
+  const url = new URL(request.url);
+  const state = randomBase64Url(16);
+  const stateToken = await signPayload(
+    {
+      state,
+      exp: Math.floor(Date.now() / 1000) + OAUTH_STATE_TTL_SECONDS,
+    } satisfies OAuthStatePayload,
+    secret
+  );
+
+  const googleAuthUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+  googleAuthUrl.searchParams.set('client_id', clientId);
+  googleAuthUrl.searchParams.set('redirect_uri', `${url.origin}/api/auth/callback`);
+  googleAuthUrl.searchParams.set('response_type', 'code');
+  googleAuthUrl.searchParams.set('scope', 'openid email profile');
+  googleAuthUrl.searchParams.set('state', state);
+  googleAuthUrl.searchParams.set('prompt', 'select_account');
+
+  const stateCookie = formatCookieHeader(
+    OAUTH_STATE_COOKIE_NAME,
+    stateToken,
+    OAUTH_STATE_TTL_SECONDS,
+    isHttpsRequest(request)
+  );
+
+  return new Response(null, {
+    status: 302,
+    headers: {
+      Location: googleAuthUrl.toString(),
+      'Set-Cookie': stateCookie,
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
+async function handleGoogleCallback(
+  request: Request,
+  db: D1DatabaseLike,
+  env: CloudEnv,
+  secret: string
+): Promise<Response> {
+  const clientId = env.GOOGLE_CLIENT_ID?.trim();
+  const clientSecret = env.GOOGLE_CLIENT_SECRET?.trim();
+  if (!clientId || !clientSecret) {
+    return jsonResponse({ error: 'Google Sign-In is not configured.' }, 503);
+  }
+
+  const url = new URL(request.url);
+  const errorParam = url.searchParams.get('error');
+  if (errorParam) {
+    return Response.redirect(`${url.origin}/?auth_error=${encodeURIComponent(errorParam)}`, 302);
+  }
+
+  const code = url.searchParams.get('code');
+  const returnedState = url.searchParams.get('state');
+  const cookies = parseCookies(request.headers.get('Cookie'));
+  const rawStateCookie = cookies.get(OAUTH_STATE_COOKIE_NAME);
+
+  if (!code || !returnedState || !rawStateCookie) {
+    return jsonResponse({ error: 'Invalid or expired Google login state.' }, 400);
+  }
+
+  const verifiedState = await verifySignedPayload<OAuthStatePayload>(
+    rawStateCookie,
+    secret
+  );
+  if (
+    !verifiedState ||
+    verifiedState.state !== returnedState ||
+    verifiedState.exp <= Math.floor(Date.now() / 1000)
+  ) {
+    return jsonResponse({ error: 'Invalid or expired Google login state.' }, 400);
+  }
+
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      code,
+      client_id: clientId,
+      client_secret: clientSecret,
+      redirect_uri: `${url.origin}/api/auth/callback`,
+      grant_type: 'authorization_code',
+    }),
+  });
+
+  if (!tokenRes.ok) {
+    return jsonResponse({ error: 'Failed to exchange Google login code.' }, 502);
+  }
+
+  const tokenJson = (await tokenRes.json()) as { access_token?: string };
+  if (!tokenJson.access_token) {
+    return jsonResponse({ error: 'Google response missing access token.' }, 502);
+  }
+
+  const profileRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+    headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+  });
+  if (!profileRes.ok) {
+    return jsonResponse({ error: 'Failed to fetch Google user profile.' }, 502);
+  }
+
+  const profile = (await profileRes.json()) as {
+    sub?: string;
+    email?: string;
+    email_verified?: boolean;
+    name?: string;
+  };
+
+  if (!profile.sub || !profile.email || profile.email_verified === false) {
+    return jsonResponse({ error: 'Google account email must be verified.' }, 400);
+  }
+
+  const normalizedEmail = profile.email.trim().toLowerCase();
+  const displayName = (profile.name || normalizedEmail.split('@')[0]).trim().slice(0, 60);
+
+  let row = await db
+    .prepare(
+      `SELECT id, username, email, google_sub, display_name, password_hash, created_at
+       FROM users
+       WHERE google_sub = ? OR email = ?`
+    )
+    .bind(profile.sub, normalizedEmail)
+    .first<UserRow>();
+
+  if (row) {
+    if (!row.google_sub) {
+      await db
+        .prepare('UPDATE users SET google_sub = ?, display_name = ? WHERE id = ?')
+        .bind(profile.sub, row.display_name || displayName, row.id)
+        .run();
+    }
+  } else {
+    const basePrefix = normalizedEmail
+      .split('@')[0]
+      .replace(/[^a-z0-9_.-]/g, '')
+      .slice(0, 20);
+    let candidateUsername = basePrefix.length >= 3 ? basePrefix : `user_${randomBase64Url(3)}`;
+
+    const taken = await db
+      .prepare('SELECT id FROM users WHERE username = ?')
+      .bind(candidateUsername)
+      .first<{ id: string }>();
+
+    if (taken) {
+      candidateUsername = `${candidateUsername.slice(0, 22)}_${randomBase64Url(3)}`;
+    }
+
+    const id = getCrypto().randomUUID();
+    const createdAt = new Date().toISOString();
+    await db
+      .prepare(
+        `INSERT INTO users (id, username, email, google_sub, display_name, password_hash, created_at)
+         VALUES (?, ?, ?, ?, ?, NULL, ?)`
+      )
+      .bind(id, candidateUsername, normalizedEmail, profile.sub, displayName, createdAt)
+      .run();
+
+    row = {
+      id,
+      username: candidateUsername,
+      email: normalizedEmail,
+      google_sub: profile.sub,
+      display_name: displayName,
+      password_hash: null,
+      created_at: createdAt,
+    };
+  }
+
+  const isHttps = isHttpsRequest(request);
+  const headers = new Headers();
+  headers.set('Location', `${url.origin}/`);
+  headers.set('Cache-Control', 'no-store');
+  headers.append(
+    'Set-Cookie',
+    await createSessionCookieHeader(toAuthUser(row), secret, isHttps)
+  );
+  headers.append(
+    'Set-Cookie',
+    formatCookieHeader(OAUTH_STATE_COOKIE_NAME, '', 0, isHttps)
+  );
+
+  return new Response(null, { status: 302, headers });
+}
+
+export async function handleAuthRequest(
+  request: Request,
+  env: CloudEnv
+): Promise<Response> {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const method = request.method.toUpperCase();
+
+  if (path === '/api/auth/logout' && method === 'POST') {
+    return jsonResponse(
+      { ok: true },
+      200,
+      { 'Set-Cookie': clearSessionCookieHeader(isHttpsRequest(request)) }
+    );
+  }
+
+  if (path === '/api/auth/me' && method === 'GET') {
+    const user = await authenticateSession(request, env);
+    return jsonResponse(
+      {
+        authenticated: Boolean(user),
+        user,
+        googleEnabled: isGoogleConfigured(env),
+      },
+      200
+    );
+  }
+
+  if (!env.DB) {
+    return jsonResponse(
+      { error: 'Cloudflare D1 binding "DB" is not configured.' },
+      503
+    );
+  }
+
+  const secret = getSigningSecret(env);
+  if (!secret) {
+    return jsonResponse(
+      { error: 'AUTH_SECRET environment variable is not configured.' },
+      503
+    );
+  }
+
+  await ensureUsersTable(env.DB);
+
+  if (path === '/api/auth/signup' && method === 'POST') {
+    return handleSignup(request, env.DB, secret);
+  }
+  if (path === '/api/auth/login' && method === 'POST') {
+    return handleLogin(request, env.DB, secret);
+  }
+  if (path === '/api/auth/google' && method === 'GET') {
+    return handleGoogleStart(request, env, secret);
+  }
+  if (path === '/api/auth/callback' && method === 'GET') {
+    return handleGoogleCallback(request, env.DB, env, secret);
+  }
+
+  return jsonResponse({ error: 'Not found' }, 404);
+}
+

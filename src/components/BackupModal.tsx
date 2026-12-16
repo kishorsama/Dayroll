@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Cloud, Download, FileSpreadsheet, HardDrive, Lock, Upload, X } from 'lucide-react';
+import { Cloud, Download, FileSpreadsheet, HardDrive, LogIn, Upload, X } from 'lucide-react';
 import { exportBackupData, importBackupData } from '../db/database';
 import { scheduleFileSync, type FileSyncState } from '../db/fileSync';
 import type { Session, SlotType, Status, Subject } from '../types';
@@ -136,7 +136,7 @@ export function BackupModal({
 
         <div className="mb-4 px-3 py-2.5 rounded-xl bg-gcal-shell border border-gcal-borderLight flex items-start gap-2.5 text-[12px] text-gcal-textMuted">
           {fileSync.status === 'locked' ? (
-            <Lock className="w-4 h-4 mt-0.5 shrink-0 text-gcal-blue" />
+            <LogIn className="w-4 h-4 mt-0.5 shrink-0 text-gcal-blue" />
           ) : fileSync.storage === 'cloud' ? (
             <Cloud
               className={`w-4 h-4 mt-0.5 shrink-0 ${
@@ -161,9 +161,9 @@ export function BackupModal({
           <div className="min-w-0 flex-1">
             {fileSync.status === 'locked' ? (
               <>
-                <span className="font-medium text-gcal-text">Cloud sync is locked</span>
+                <span className="font-medium text-gcal-text">Not signed in</span>
                 <p className="mt-0.5">
-                  Unlock with your passcode to sync your attendance across devices.
+                  Sign in to sync your attendance across your phone and laptop.
                 </p>
                 <button
                   type="button"
@@ -173,7 +173,7 @@ export function BackupModal({
                   }}
                   className="mt-1.5 text-[12px] font-medium text-gcal-blue hover:underline"
                 >
-                  Unlock cloud sync →
+                  Sign in or create account →
                 </button>
               </>
             ) : fileSync.status === 'conflict' ? (
@@ -197,10 +197,11 @@ export function BackupModal({
               fileSync.storage === 'cloud' ? (
               <>
                 <span className="font-medium text-gcal-text">
-                  Auto-syncing with Cloudflare D1
+                  Auto-syncing
+                  {fileSync.user ? ` (${fileSync.user.displayName})` : ' to cloud'}
                 </span>
                 <p className="mt-0.5">
-                  Every change saves to your cloud database and caches locally in
+                  Every change saves to your cloud account and caches locally in
                   IndexedDB. You can also export a snapshot or CSV anytime.
                 </p>
               </>
