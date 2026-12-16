@@ -91,14 +91,27 @@ export function isValidHexColor(value: unknown): value is string {
   return typeof value === 'string' && parseHexRgb(value) !== null;
 }
 
+function mixHexWithRgb(
+  hexColor: string,
+  targetRgb: readonly [number, number, number],
+  targetRatio: number,
+  fallbackHex: string
+): string {
+  const rgb = parseHexRgb(hexColor);
+  if (!rgb) return fallbackHex;
+  const clamped = Math.max(0, Math.min(1, targetRatio));
+  const mix = (c: number, t: number) => Math.round(c + (t - c) * clamped);
+  const toHex = (n: number) => n.toString(16).padStart(2, '0');
+  return `#${toHex(mix(rgb[0], targetRgb[0]))}${toHex(mix(rgb[1], targetRgb[1]))}${toHex(mix(rgb[2], targetRgb[2]))}`;
+}
+
 /** Mixes a hex color toward white (ratio 0 = original, 1 = pure white) for pastel card fills. */
 export function mixHexWithWhite(hexColor: string, whiteRatio = 0.85): string {
-  const rgb = parseHexRgb(hexColor);
-  if (!rgb) return '#e8f0fe';
-  const clamped = Math.max(0, Math.min(1, whiteRatio));
-  const mix = (c: number) => Math.round(c + (255 - c) * clamped);
-  const toHex = (n: number) => n.toString(16).padStart(2, '0');
-  return `#${toHex(mix(rgb[0]))}${toHex(mix(rgb[1]))}${toHex(mix(rgb[2]))}`;
+  return mixHexWithRgb(hexColor, [255, 255, 255], whiteRatio, '#e8f0fe');
+}
+
+function mixHexWithDarkSurface(hexColor: string, darkRatio = 0.72): string {
+  return mixHexWithRgb(hexColor, [30, 32, 36], darkRatio, '#20242c');
 }
 
 export function hexToRgba(hexColor: string, alpha: number): string {
@@ -108,14 +121,17 @@ export function hexToRgba(hexColor: string, alpha: number): string {
   return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${clamped})`;
 }
 
-/** Darkens a hex color slightly so pastel badges remain readable as foreground text. */
-export function getBadgeInkColor(hexColor: string): string {
+/** Adjusts a hex color so badges stay readable against light pastel or dark card backgrounds. */
+export function getBadgeInkColor(hexColor: string, isDark = false): string {
   const rgb = parseHexRgb(hexColor);
-  if (!rgb) return '#1f1f1f';
+  if (!rgb) return isDark ? '#e3e3e3' : '#1f1f1f';
   const [r, g, b] = rgb.map((v) => v / 255);
   const toLin = (c: number) =>
     c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
   const lum = 0.2126 * toLin(r) + 0.7152 * toLin(g) + 0.0722 * toLin(b);
+  if (isDark) {
+    return mixHexWithWhite(hexColor, lum < 0.45 ? 0.54 : 0.3);
+  }
   // If bright (e.g. yellow/cyan), darken toward ink so badge text stays legible on pastel bg
   if (lum > 0.32) {
     const scale = 0.48;
@@ -144,8 +160,31 @@ export function getReadableTextColor(hexColor: string): '#ffffff' | '#1f1f1f' {
 export function getPillContainerStyle(
   subjectColor: string,
   statusColor: string,
-  statusCategory: StatusCategory
+  statusCategory?: StatusCategory,
+  isDark = false
 ): CSSProperties {
+  if (isDark) {
+    const darkFill = mixHexWithDarkSurface(subjectColor, 0.72);
+    if (statusCategory === 'HELD_NOT_ATTENDED') {
+      const stripeTint = hexToRgba(statusColor, 0.18);
+      return {
+        backgroundColor: mixHexWithDarkSurface(subjectColor, 0.75),
+        backgroundImage: `repeating-linear-gradient(-45deg, transparent, transparent 6px, ${stripeTint} 6px, ${stripeTint} 12px)`,
+        border: `1.5px solid ${hexToRgba(statusColor, 0.68)}`,
+      };
+    }
+    if (statusCategory === 'EXCLUDED') {
+      return {
+        backgroundColor: mixHexWithRgb(subjectColor, [27, 28, 31], 0.82, '#1b1c1f'),
+        border: `1.5px dashed ${hexToRgba(statusColor, 0.6)}`,
+      };
+    }
+    return {
+      backgroundColor: darkFill,
+      border: `1px solid ${hexToRgba(subjectColor, 0.35)}`,
+    };
+  }
+
   const basePastel = mixHexWithWhite(subjectColor, 0.86);
   if (statusCategory === 'HELD_NOT_ATTENDED') {
     const stripeTint = hexToRgba(statusColor, 0.09);
@@ -170,7 +209,8 @@ export function getPillContainerStyle(
 /** Shared status chip styling inside session pills. */
 export function getStatusBadgeStyle(
   statusColor: string,
-  statusCategory: StatusCategory
+  statusCategory?: StatusCategory,
+  isDark = false
 ): CSSProperties {
   if (statusCategory === 'HELD_NOT_ATTENDED') {
     return {
@@ -180,9 +220,16 @@ export function getStatusBadgeStyle(
   }
   if (statusCategory === 'EXCLUDED') {
     return {
-      backgroundColor: '#f1f3f4',
-      color: getBadgeInkColor(statusColor),
-      border: `1px dashed ${hexToRgba(statusColor, 0.5)}`,
+      backgroundColor: isDark ? '#282a2e' : '#f1f3f4',
+      color: getBadgeInkColor(statusColor, isDark),
+      border: `1px dashed ${hexToRgba(statusColor, isDark ? 0.6 : 0.5)}`,
+    };
+  }
+  if (isDark) {
+    return {
+      backgroundColor: mixHexWithDarkSurface(statusColor, 0.72),
+      color: getBadgeInkColor(statusColor, true),
+      border: `1px solid ${hexToRgba(statusColor, 0.45)}`,
     };
   }
   return {

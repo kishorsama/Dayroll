@@ -32,6 +32,7 @@ import {
   startPointerDrag,
 } from '../utils/pointerDrag';
 import { usePeriodSwipe } from '../utils/periodSwipe';
+import { useTheme } from '../utils/theme';
 
 export interface TimelineDraftSelection {
   date: string;
@@ -52,6 +53,7 @@ function PillBody({
   subtitle,
   compact,
   isRecurring,
+  isDark = false,
 }: {
   subjectName: string;
   statusLabel?: string;
@@ -60,10 +62,11 @@ function PillBody({
   subtitle: string;
   compact?: boolean;
   isRecurring?: boolean;
+  isDark?: boolean;
 }) {
   const isNotAttended = statusCategory === 'HELD_NOT_ATTENDED';
   const isExcluded = statusCategory === 'EXCLUDED';
-  const badgeStyle = getStatusBadgeStyle(statusColor, statusCategory);
+  const badgeStyle = getStatusBadgeStyle(statusColor, statusCategory, isDark);
 
   return (
     <>
@@ -76,7 +79,7 @@ function PillBody({
       <div className="flex items-center gap-1 min-w-0">
         <span
           className={`text-[12px] font-medium leading-tight truncate min-w-[26px] ${
-            isExcluded ? 'text-gcal-textMuted' : 'text-[#1f1f1f]'
+            isExcluded ? 'text-gcal-textMuted' : 'text-gcal-text'
           }`}
         >
           {subjectName}
@@ -91,7 +94,7 @@ function PillBody({
         )}
       </div>
       {!compact && (
-        <div className="flex items-center gap-1 text-[10px] text-[#444746] leading-tight mt-0.5 tabular-nums min-w-0">
+        <div className="flex items-center gap-1 text-[10px] text-gcal-textMuted leading-tight mt-0.5 tabular-nums min-w-0">
           <span className="truncate">{subtitle}</span>
           {isRecurring && (
             <Repeat
@@ -174,6 +177,7 @@ export function HorizontalTimeline({
     onNextPeriod,
     ignoreSelector: 'button',
   });
+  const { isDark } = useTheme();
   const [now, setNow] = useState(() => new Date());
   const [dragPreview, setDragPreview] = useState<{
     dateStr: string;
@@ -604,7 +608,7 @@ export function HorizontalTimeline({
   return (
     <div
       ref={rootRef}
-      className="flex-1 min-w-0 min-h-0 flex flex-col bg-white rounded-[24px] border border-gcal-border/80 overflow-hidden shadow-[0_1px_2px_rgba(60,64,67,0.08)] touch-callout-none select-none relative"
+      className="flex-1 min-w-0 min-h-0 flex flex-col bg-gcal-surface rounded-[24px] border border-gcal-border/80 overflow-hidden shadow-[0_1px_2px_rgba(60,64,67,0.08)] touch-callout-none select-none relative"
     >
       <div ref={scrollContainerRef} className="flex-1 overflow-auto gcal-scroll relative">
         <div
@@ -612,11 +616,11 @@ export function HorizontalTimeline({
           style={{ minWidth: `${minTimelineWidthPx + 88}px` }}
         >
           {/* Sticky Top Time Ruler (matches Google Calendar hour labels) */}
-          <div className="sticky top-0 z-30 bg-white border-b border-gcal-border flex">
+          <div className="sticky top-0 z-30 bg-gcal-surface border-b border-gcal-border flex">
             {/* Sticky Top-Left Corner ("IST" / Timezone label like GCal) */}
             <div
               {...dateRailSwipeHandlers}
-              className="w-[72px] sm:w-[88px] shrink-0 sticky left-0 z-40 bg-white border-r border-gcal-border flex flex-col justify-end items-center px-1 touch-pan-y"
+              className="w-[72px] sm:w-[88px] shrink-0 sticky left-0 z-40 bg-gcal-surface border-r border-gcal-border flex flex-col justify-end items-center px-1 touch-pan-y"
             >
               {weekNum > 0 && (
                 <div className="xl:hidden flex-1 flex items-center justify-center w-full">
@@ -712,8 +716,8 @@ export function HorizontalTimeline({
                     !inSemester
                       ? 'bg-gcal-shell/80'
                       : isToday
-                        ? 'bg-[#f8fbff]/65'
-                        : 'bg-white'
+                        ? 'bg-gcal-subtleTint/75'
+                        : 'bg-gcal-surface'
                   }`}
                   style={{ minHeight: `${rowHeightPx}px` }}
                 >
@@ -727,10 +731,10 @@ export function HorizontalTimeline({
                     }
                     className={`group/day w-[72px] sm:w-[88px] shrink-0 sticky left-0 z-20 border-r border-gcal-border flex flex-col items-center justify-center py-2 px-1 relative overflow-hidden touch-pan-y ${
                       !inSemester
-                        ? 'bg-[#f1f3f4]'
+                        ? 'bg-gcal-surfaceAlt/85'
                         : isToday
-                          ? 'bg-[#f4f8ff]'
-                          : 'bg-white'
+                          ? 'bg-gcal-todayBg'
+                          : 'bg-gcal-surface'
                     }`}
                   >
                     <div
@@ -751,10 +755,10 @@ export function HorizontalTimeline({
                       <div
                         className={`mt-0.5 w-10 h-10 rounded-full flex items-center justify-center text-[21px] font-normal tabular-nums leading-none ${
                           isToday
-                            ? 'bg-gcal-blue text-white font-medium'
+                            ? 'bg-gcal-blue text-gcal-onBlue font-medium'
                             : !inSemester
                               ? 'text-gcal-textSubtle/75'
-                              : 'text-[#3c4043]'
+                              : 'text-gcal-text'
                         }`}
                       >
                         {dateObj.getDate()}
@@ -908,7 +912,8 @@ export function HorizontalTimeline({
                             ...getPillContainerStyle(
                               activeSelection.subjectColor,
                               activeSelection.statusColor,
-                              activeSelection.statusCategory
+                              activeSelection.statusCategory,
+                              isDark
                             ),
                           }}
                         >
@@ -918,6 +923,7 @@ export function HorizontalTimeline({
                             statusColor={activeSelection.statusColor}
                             statusCategory={activeSelection.statusCategory}
                             subtitle={`${minutesToTime(selStart)} – ${minutesToTime(selEnd)} · ${formatDurationCompact(selStart, selEnd)}`}
+                            isDark={isDark}
                           />
                         </div>
                       );
@@ -1006,7 +1012,7 @@ export function HorizontalTimeline({
                           } — Drag to move · Ctrl+Drag to duplicate · Drag edges to resize${
                             excludedBySubj ? ' [Excluded by disabled subject]' : ''
                           }${session.note ? ` — ${session.note}` : ''}`}
-                          className={`group/pill absolute text-left rounded-[6px] pl-2.5 pr-1.5 py-1 transition-all hover:brightness-[0.97] focus:outline-none flex flex-col justify-center overflow-hidden cursor-grab active:cursor-grabbing ${
+                          className={`group/pill absolute text-left rounded-[6px] pl-2.5 pr-1.5 py-1 transition-all hover:brightness-[0.97] dark:hover:brightness-110 focus:outline-none flex flex-col justify-center overflow-hidden cursor-grab active:cursor-grabbing ${
                             isEditingThis
                               ? 'z-[12] shadow-gcal-event-active'
                               : 'z-[5] shadow-gcal-event'
@@ -1024,7 +1030,12 @@ export function HorizontalTimeline({
                             width: `calc(${widthPct}% - 4px)`,
                             top: `calc(${topPct}% + 5px)`,
                             height: `calc(${heightPct}% - 10px)`,
-                            ...getPillContainerStyle(subjectColor, statusColor, statusCategory),
+                            ...getPillContainerStyle(
+                              subjectColor,
+                              statusColor,
+                              statusCategory,
+                              isDark
+                            ),
                           }}
                         >
                           {/* Left edge resize handle */}
@@ -1039,7 +1050,7 @@ export function HorizontalTimeline({
                             }
                             onClick={(e) => e.stopPropagation()}
                             title="Drag to adjust start time"
-                            className={`absolute inset-y-0 left-0 z-10 cursor-ew-resize opacity-0 group-hover/pill:opacity-100 hover:bg-black/15 transition-opacity ${
+                            className={`absolute inset-y-0 left-0 z-10 cursor-ew-resize opacity-0 group-hover/pill:opacity-100 hover:bg-black/15 dark:hover:bg-white/20 transition-opacity ${
                               clampedEnd - clampedStart >= 45
                                 ? 'w-2 [@media(pointer:coarse)]:w-3'
                                 : 'w-2'
@@ -1058,7 +1069,7 @@ export function HorizontalTimeline({
                             }
                             onClick={(e) => e.stopPropagation()}
                             title="Drag to adjust end time"
-                            className={`absolute inset-y-0 right-0 z-10 cursor-ew-resize opacity-0 group-hover/pill:opacity-100 hover:bg-black/15 transition-opacity ${
+                            className={`absolute inset-y-0 right-0 z-10 cursor-ew-resize opacity-0 group-hover/pill:opacity-100 hover:bg-black/15 dark:hover:bg-white/20 transition-opacity ${
                               clampedEnd - clampedStart >= 45
                                 ? 'w-2 [@media(pointer:coarse)]:w-3'
                                 : 'w-2'
@@ -1073,6 +1084,7 @@ export function HorizontalTimeline({
                             subtitle={subtitle}
                             compact={laneCount > 1}
                             isRecurring={Boolean(session.recurrence_id)}
+                            isDark={isDark}
                           />
                         </div>
                       );
@@ -1095,7 +1107,7 @@ export function HorizontalTimeline({
                           <div
                             className={`absolute top-1.5 bottom-1.5 z-[18] rounded-[6px] shadow-gcal-event-active pointer-events-none pl-2.5 pr-1.5 py-1 flex flex-col justify-center overflow-hidden ${
                               sessionDragPreview.isDuplicate
-                                ? 'ring-2 ring-[#0b8043]/70'
+                                ? 'ring-2 ring-[#0b8043]/70 dark:ring-[#81c995]/75'
                                 : 'ring-2 ring-gcal-blue/65'
                             }`}
                             style={{
@@ -1104,12 +1116,13 @@ export function HorizontalTimeline({
                               ...getPillContainerStyle(
                                 sessionDragPreview.subjectColor,
                                 sessionDragPreview.statusColor,
-                                sessionDragPreview.statusCategory
+                                sessionDragPreview.statusCategory,
+                                isDark
                               ),
                             }}
                           >
                             {sessionDragPreview.isDuplicate && (
-                              <span className="absolute top-1 right-1 px-1.5 py-[1px] rounded-full bg-[#0b8043] text-white text-[9px] font-semibold leading-tight shadow-xs">
+                              <span className="absolute top-1 right-1 px-1.5 py-[1px] rounded-full bg-[#0b8043] dark:bg-[#1e8e3e] text-white text-[9px] font-semibold leading-tight shadow-xs">
                                 + Copy
                               </span>
                             )}
@@ -1119,6 +1132,7 @@ export function HorizontalTimeline({
                               statusColor={sessionDragPreview.statusColor}
                               statusCategory={sessionDragPreview.statusCategory}
                               subtitle={`${minutesToTime(sMin)} – ${minutesToTime(eMin)} · ${formatDurationCompact(sMin, eMin)}`}
+                              isDark={isDark}
                             />
                           </div>
                         );
@@ -1139,7 +1153,7 @@ export function HorizontalTimeline({
             left: `${Math.max(12, Math.min(window.innerWidth - 220, touchHud.clientX - 100))}px`,
             top: `${Math.max(8, touchHud.clientY - 56)}px`,
           }}
-          className="fixed z-50 pointer-events-none px-3 py-1 rounded-full bg-[#1f1f1f]/90 text-white text-[11px] font-medium tabular-nums shadow-lg whitespace-nowrap"
+          className="fixed z-50 pointer-events-none px-3 py-1 rounded-full bg-[#1f1f1f]/90 dark:bg-[#e3e3e3]/95 text-white dark:text-[#131314] text-[11px] font-medium tabular-nums shadow-lg whitespace-nowrap"
         >
           {touchHud.label}
         </div>

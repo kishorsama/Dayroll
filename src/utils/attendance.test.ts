@@ -540,5 +540,20 @@ describe('attendance calculation engine', () => {
     });
     expect(createRecovered).toBe('aai');
   });
+
+  it('returns readable dark-mode attendance grade colors when isDark is true', () => {
+    const targetDark = getAttendanceGrade(85, 75, true);
+    expect(targetDark.tier).toBe('target');
+    expect(targetDark.textHex).toBe('#81c995');
+    expect(targetDark.pillBgHex).toBe('#183324');
+
+    const noneDark = getAttendanceGrade(null, 75, true);
+    expect(noneDark.tier).toBe('none');
+    expect(noneDark.pillBgHex).toBe('#282a2e');
+
+    const criticalDark = getAttendanceGrade(20, 75, true);
+    expect(criticalDark.tier).toBe('critical');
+    expect(criticalDark.textHex).toBe('#f28b82');
+  });
 });
 

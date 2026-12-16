@@ -594,7 +594,7 @@ function SessionPopoverContent({
   return (
     <>
       <div
-        className="fixed inset-0 z-40 bg-black/15 sm:bg-transparent"
+        className="fixed inset-0 z-40 bg-black/15 dark:bg-black/45 sm:bg-transparent sm:dark:bg-transparent"
         onPointerDown={(e) => {
           e.stopPropagation();
           onClose();
@@ -608,7 +608,7 @@ function SessionPopoverContent({
           visibility: isPositioned ? 'visible' : 'hidden',
         }}
         {...getFloatingProps()}
-        className="z-50 w-[min(94vw,410px)] max-h-[88vh] overflow-y-auto gcal-scroll rounded-[28px] bg-[#f0f4f9] shadow-gcal-popover ring-1 ring-black/[0.04] p-4 max-sm:fixed max-sm:!left-1/2 max-sm:!top-1/2 max-sm:!-translate-x-1/2 max-sm:!-translate-y-1/2 max-sm:!transform"
+        className="z-50 w-[min(94vw,410px)] max-h-[88vh] overflow-y-auto gcal-scroll rounded-[28px] bg-gcal-surfaceAlt shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 p-4 max-sm:fixed max-sm:!left-1/2 max-sm:!top-1/2 max-sm:!-translate-x-1/2 max-sm:!-translate-y-1/2 max-sm:!transform"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-2 mb-3">
@@ -621,7 +621,7 @@ function SessionPopoverContent({
                   : 'Log session'}
             </h2>
             {isDuplicating && (
-              <p className="text-[11px] font-medium text-[#0b8043] mt-0.5">
+              <p className="text-[11px] font-medium text-gcal-green mt-0.5">
                 Creating a copy — original stays unchanged
               </p>
             )}
@@ -647,7 +647,7 @@ function SessionPopoverContent({
                 }}
                 title="Delete session"
                 aria-label="Delete session"
-                className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-100 hover:text-red-700 transition-colors"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-100 hover:text-red-700 dark:hover:bg-red-950/60 dark:hover:text-red-400 transition-colors"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -683,7 +683,7 @@ function SessionPopoverContent({
                 type="date"
                 value={date}
                 onChange={(e) => handleDateChange(e.target.value)}
-                className="w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                className="w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
               />
             </div>
 
@@ -694,7 +694,7 @@ function SessionPopoverContent({
               <select
                 value={slotTypeId}
                 onChange={(e) => handleSlotChange(e.target.value)}
-                className="w-full min-w-0 h-9 px-2 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                className="w-full min-w-0 h-9 px-2 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
               >
                 <option value="">Custom time</option>
                 {slotTypes.map((sl) => (
@@ -716,7 +716,7 @@ function SessionPopoverContent({
                 type="time"
                 value={startTime}
                 onChange={(e) => setStartTime(e.target.value)}
-                className="w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                className="w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
               />
             </div>
             <div className="min-w-0">
@@ -727,13 +727,13 @@ function SessionPopoverContent({
                 type="time"
                 value={endTime}
                 onChange={(e) => setEndTime(e.target.value)}
-                className="w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                className="w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
               />
             </div>
           </div>
 
           {/* Repeat selector (always visible so repeat rules can be viewed or updated) */}
-          <div className="bg-white rounded-xl p-2.5 border border-gcal-borderLight space-y-1.5">
+          <div className="bg-gcal-surface rounded-xl p-2.5 border border-gcal-borderLight space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <label className="text-[11px] font-medium text-gcal-textMuted inline-flex items-center gap-1 shrink-0">
                 <Repeat className="w-3.5 h-3.5 text-gcal-textSubtle" />
@@ -817,7 +817,7 @@ function SessionPopoverContent({
           </div>
 
           {/* Subject selector + Inline Add */}
-          <div className="bg-white rounded-xl p-2.5 border border-gcal-borderLight space-y-2">
+          <div className="bg-gcal-surface rounded-xl p-2.5 border border-gcal-borderLight space-y-2">
             <div className="flex items-center justify-between">
               <label className="text-[11px] font-medium text-gcal-textMuted">
                 Subject{popoverSemester ? ` · ${popoverSemester.name}` : ''}
@@ -833,7 +833,7 @@ function SessionPopoverContent({
 
             <div className="flex items-center gap-2">
               <span
-                className="w-3 h-3 rounded-full shrink-0 ring-1 ring-black/10"
+                className="w-3 h-3 rounded-full shrink-0 ring-1 ring-black/10 dark:ring-white/20"
                 style={{
                   backgroundColor:
                     subjects.find((s) => s.id === subjectId)?.color ??
@@ -843,7 +843,7 @@ function SessionPopoverContent({
               <select
                 value={subjectId}
                 onChange={(e) => handleSubjectChange(e.target.value)}
-                className="flex-1 h-9 px-2.5 rounded-lg border border-gcal-border bg-gcal-shell text-[13px] focus:outline-none focus:border-gcal-blue"
+                className="flex-1 h-9 px-2.5 rounded-lg border border-gcal-border bg-gcal-shell text-[13px] text-gcal-text focus:outline-none focus:border-gcal-blue"
               >
                 {selectableSubjects.length === 0 ? (
                   <option value="">
@@ -890,12 +890,12 @@ function SessionPopoverContent({
                       }
                     }}
                     placeholder="e.g. DBMS or DBMS Lab"
-                    className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-gcal-border bg-white text-[12px] focus:outline-none focus:border-gcal-blue"
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-gcal-border bg-gcal-surface text-gcal-text text-[12px] focus:outline-none focus:border-gcal-blue"
                   />
                   <button
                     type="button"
                     onClick={() => void handleCreateSubjectInline()}
-                    className="h-8 px-2.5 rounded-lg bg-gcal-blue text-white text-[12px] font-medium"
+                    className="h-8 px-2.5 rounded-lg bg-gcal-blue text-gcal-onBlue text-[12px] font-medium"
                   >
                     Create
                   </button>
@@ -911,7 +911,7 @@ function SessionPopoverContent({
           </div>
 
           {/* Status selector + Inline Add */}
-          <div className="bg-white rounded-xl p-2.5 border border-gcal-borderLight space-y-2">
+          <div className="bg-gcal-surface rounded-xl p-2.5 border border-gcal-borderLight space-y-2">
             <div className="flex items-center justify-between">
               <label className="text-[11px] font-medium text-gcal-textMuted">
                 Status
@@ -941,7 +941,7 @@ function SessionPopoverContent({
                       onClick={() => setStatusId(st.id)}
                       className={`px-2.5 py-1 rounded-lg text-[12px] font-medium transition-all ${
                         selected
-                          ? 'ring-2 ring-offset-1 ring-gcal-blue scale-[1.02]'
+                          ? 'ring-2 ring-offset-1 dark:ring-offset-[#1b1c1f] ring-gcal-blue scale-[1.02]'
                           : 'opacity-80 hover:opacity-100'
                       }`}
                       style={{ backgroundColor: st.color, color: textCol }}
@@ -961,7 +961,7 @@ function SessionPopoverContent({
                     value={newStatusLabel}
                     onChange={(e) => setNewStatusLabel(e.target.value)}
                     placeholder="Label (e.g. Present, Absent, Off)"
-                    className="h-8 px-2 rounded-lg border border-gcal-border bg-white text-[12px] focus:outline-none focus:border-gcal-blue"
+                    className="h-8 px-2 rounded-lg border border-gcal-border bg-gcal-surface text-gcal-text text-[12px] focus:outline-none focus:border-gcal-blue"
                   />
                   <select
                     value={newStatusCategory}
@@ -970,7 +970,7 @@ function SessionPopoverContent({
                       setNewStatusCategory(cat);
                       setNewStatusColor(CATEGORY_DEFAULT_COLOR[cat]);
                     }}
-                    className="h-8 px-1.5 rounded-lg border border-gcal-border bg-white text-[12px] focus:outline-none focus:border-gcal-blue"
+                    className="h-8 px-1.5 rounded-lg border border-gcal-border bg-gcal-surface text-gcal-text text-[12px] focus:outline-none focus:border-gcal-blue"
                   >
                     {STATUS_CATEGORIES.map((cat) => (
                       <option key={cat} value={cat}>
@@ -991,7 +991,7 @@ function SessionPopoverContent({
                   <button
                     type="button"
                     onClick={() => void handleCreateStatusInline()}
-                    className="h-7 px-2.5 rounded-lg bg-gcal-blue text-white text-[12px] font-medium shrink-0"
+                    className="h-7 px-2.5 rounded-lg bg-gcal-blue text-gcal-onBlue text-[12px] font-medium shrink-0"
                   >
                     Add
                   </button>
@@ -1004,7 +1004,7 @@ function SessionPopoverContent({
           </div>
 
           {/* Weighting & Points */}
-          <div className="bg-white rounded-xl p-2.5 border border-gcal-borderLight">
+          <div className="bg-gcal-surface rounded-xl p-2.5 border border-gcal-borderLight">
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-[11px] font-medium text-gcal-textMuted">
                 Points weight
@@ -1021,7 +1021,7 @@ function SessionPopoverContent({
                     className={`px-2 py-0.5 ${
                       customWeightMode === 'FIXED'
                         ? 'bg-gcal-blueTint text-gcal-blue font-medium'
-                        : 'bg-white text-gcal-textMuted'
+                        : 'bg-gcal-surface text-gcal-textMuted'
                     }`}
                   >
                     Fixed (1pt)
@@ -1036,7 +1036,7 @@ function SessionPopoverContent({
                     className={`px-2 py-0.5 ${
                       customWeightMode === 'PER_HOUR'
                         ? 'bg-gcal-blueTint text-gcal-blue font-medium'
-                        : 'bg-white text-gcal-textMuted'
+                        : 'bg-gcal-surface text-gcal-textMuted'
                     }`}
                   >
                     Per hour
@@ -1056,7 +1056,7 @@ function SessionPopoverContent({
                   setHasManualPointsEdit(true);
                   setPointsOverridden(true);
                 }}
-                className="w-24 h-8 px-2.5 rounded-lg border border-gcal-border bg-gcal-shell text-[13px] font-medium tabular-nums focus:outline-none focus:border-gcal-blue"
+                className="w-24 h-8 px-2.5 rounded-lg border border-gcal-border bg-gcal-shell text-[13px] text-gcal-text font-medium tabular-nums focus:outline-none focus:border-gcal-blue"
               />
               <span className="text-[11px] text-gcal-textSubtle flex-1">
                 {selectedSlot
@@ -1089,11 +1089,11 @@ function SessionPopoverContent({
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder="Optional note (e.g. substitute lecture in lab slot)"
-              className="w-full h-9 px-3 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+              className="w-full h-9 px-3 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
             />
           </div>
 
-          {error && <p className="text-[12px] text-red-600 font-medium">{error}</p>}
+          {error && <p className="text-[12px] text-red-600 dark:text-red-400 font-medium">{error}</p>}
 
           <div className="flex items-center justify-between gap-2 pt-1">
             <div>
@@ -1108,7 +1108,7 @@ function SessionPopoverContent({
                     setIsDuplicating(true);
                   }}
                   title="Duplicate this session"
-                  className="h-9 px-3 rounded-full border border-gcal-border bg-white hover:bg-gcal-hover text-[13px] font-medium text-gcal-text inline-flex items-center gap-1.5 transition-colors"
+                  className="h-9 px-3 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[13px] font-medium text-gcal-text inline-flex items-center gap-1.5 transition-colors"
                 >
                   <Copy className="w-3.5 h-3.5 text-gcal-textMuted" />
                   <span>Duplicate</span>
@@ -1139,7 +1139,7 @@ function SessionPopoverContent({
               </button>
               <button
                 type="submit"
-                className="h-9 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium transition-colors"
+                className="h-9 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium transition-colors"
               >
                 {isDuplicating
                   ? 'Save copy'
@@ -1156,7 +1156,7 @@ function SessionPopoverContent({
 
       {pendingScopeAction && (
         <div
-          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/35"
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/35 dark:bg-black/60"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
@@ -1170,7 +1170,7 @@ function SessionPopoverContent({
             aria-labelledby="recurrence-scope-title"
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[320px] rounded-[24px] bg-white shadow-gcal-popover ring-1 ring-black/[0.06] p-5 space-y-4"
+            className="w-full max-w-[320px] rounded-[24px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.06] dark:ring-white/10 p-5 space-y-4"
           >
             <h3
               id="recurrence-scope-title"
@@ -1224,7 +1224,7 @@ function SessionPopoverContent({
               <button
                 type="button"
                 onClick={() => void handleConfirmScope(selectedScope)}
-                className="h-9 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium"
+                className="h-9 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium"
               >
                 OK
               </button>

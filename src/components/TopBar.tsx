@@ -13,12 +13,15 @@ import {
   Loader2,
   LogIn,
   Menu,
+  Moon,
   Settings,
+  Sun,
 } from 'lucide-react';
 import type { FileSyncState } from '../db/fileSync';
 import { usePeriodTransition } from '../hooks/usePeriodTransition';
 import type { ViewMode } from '../types';
 import { usePeriodSwipe } from '../utils/periodSwipe';
+import { useTheme } from '../utils/theme';
 import {
   formatLocalDate,
   formatMonthYear,
@@ -109,6 +112,7 @@ export function TopBar({
     onPrevPeriod,
     onNextPeriod,
   });
+  const { isDark, toggleTheme } = useTheme();
 
   return (
     <header className="h-14 sm:h-16 px-2 sm:px-4 flex items-center justify-between gap-2 bg-gcal-shell shrink-0 select-none">
@@ -126,13 +130,13 @@ export function TopBar({
 
         {/* GCal-style date tile icon + title (hidden on narrow windows to keep header spacious) */}
         <div className="hidden md:flex items-center gap-2.5 pr-1 lg:pr-3 shrink-0">
-          <div className="w-9 h-9 rounded-lg bg-white border border-gcal-border shadow-xs flex flex-col overflow-hidden">
+          <div className="w-9 h-9 rounded-lg bg-gcal-surface border border-gcal-border shadow-xs flex flex-col overflow-hidden">
             <div className="h-2.5 bg-gcal-blueBright w-full" />
             <div className="flex-1 flex items-center justify-center text-[13px] font-semibold text-gcal-blue leading-none tabular-nums">
               {todayDate.getDate()}
             </div>
           </div>
-          <span className="hidden xl:inline text-[21px] text-[#3c4043] font-normal tracking-tight">
+          <span className="hidden xl:inline text-[21px] text-gcal-text font-normal tracking-tight">
             Attendance
           </span>
         </div>
@@ -142,7 +146,7 @@ export function TopBar({
           type="button"
           onClick={onToday}
           title="Today (t)"
-          className="h-8 sm:h-9 px-2.5 sm:px-4 rounded-full border border-[#747775]/45 bg-transparent hover:bg-gcal-hover text-[12px] sm:text-[13px] font-medium text-gcal-text transition-colors shrink-0"
+          className="h-8 sm:h-9 px-2.5 sm:px-4 rounded-full border border-gcal-border dark:border-[#5f6368]/70 bg-transparent hover:bg-gcal-hover text-[12px] sm:text-[13px] font-medium text-gcal-text transition-colors shrink-0"
         >
           Today
         </button>
@@ -175,7 +179,7 @@ export function TopBar({
           <div className="flex-1 sm:flex-initial flex items-center justify-center sm:justify-start gap-2 min-w-0 sm:ml-1.5 px-1 sm:px-0">
             <h1
               key={titleTransition.transitionKey}
-              className={`text-[15px] sm:text-[19px] lg:text-[21px] font-normal text-[#3c4043] truncate ${
+              className={`text-[15px] sm:text-[19px] lg:text-[21px] font-normal text-gcal-text truncate ${
                 titleTransition.transitionKey > 0 ? 'animate-gcal-title-fade' : ''
               }`}
             >
@@ -219,7 +223,7 @@ export function TopBar({
             type="button"
             onClick={onOpenSyncModal}
             title="Offline changes conflict with cloud — click to choose which to keep"
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-amber-50 text-amber-800 border border-amber-300 text-[11px] font-medium hover:bg-amber-100 transition-colors"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700/60 text-[11px] font-medium hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
           >
             <AlertCircle className="w-3.5 h-3.5 shrink-0" />
             <span>Sync conflict</span>
@@ -236,7 +240,7 @@ export function TopBar({
                 ? 'Cloud sync error — click for details'
                 : 'Failed to save data/attendance.json — click to retry')
             }
-            className="inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-full bg-red-50 text-red-700 border border-red-200 text-[11px] font-medium hover:bg-red-100 transition-colors"
+            className="inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-full bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-200 border border-red-200 dark:border-red-800/60 text-[11px] font-medium hover:bg-red-100 dark:hover:bg-red-900/60 transition-colors"
           >
             <AlertCircle className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden md:inline">Retry save</span>
@@ -263,9 +267,9 @@ export function TopBar({
                   ? `Signed in as ${fileSync.user.displayName} — click to manage`
                   : 'Synced to cloud — click to manage'
               }
-              className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-white border border-gcal-borderLight text-gcal-textMuted hover:bg-gcal-hover text-[11px] font-medium transition-colors max-w-[140px]"
+              className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-gcal-surface border border-gcal-borderLight text-gcal-textMuted hover:bg-gcal-hover text-[11px] font-medium transition-colors max-w-[140px]"
             >
-              <Cloud className="w-3.5 h-3.5 text-[#0b8043] shrink-0" />
+              <Cloud className="w-3.5 h-3.5 text-gcal-green shrink-0" />
               <span className="hidden md:inline truncate">
                 {fileSync.user ? fileSync.user.displayName : 'Cloud synced'}
               </span>
@@ -273,13 +277,23 @@ export function TopBar({
           ) : (
             <span
               title="Auto-saving to data/attendance.json"
-              className="hidden xl:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-white border border-gcal-borderLight text-gcal-textMuted text-[11px] font-medium"
+              className="hidden xl:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-gcal-surface border border-gcal-borderLight text-gcal-textMuted text-[11px] font-medium"
             >
-              <HardDrive className="w-3.5 h-3.5 text-[#0b8043]" />
+              <HardDrive className="w-3.5 h-3.5 text-gcal-green" />
               <span>attendance.json</span>
             </span>
           )
         ) : null}
+
+        <button
+          type="button"
+          onClick={() => toggleTheme()}
+          title={isDark ? 'Switch to light mode' : 'Switch to night mode'}
+          aria-label={isDark ? 'Switch to light mode' : 'Switch to night mode'}
+          className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+        >
+          {isDark ? <Sun className="w-[18px] h-[18px]" /> : <Moon className="w-[18px] h-[18px]" />}
+        </button>
 
         <button
           type="button"
@@ -315,7 +329,7 @@ export function TopBar({
         <div
           role="tablist"
           aria-label="View mode"
-          className="inline-flex items-center rounded-full border border-[#747775]/45 overflow-hidden bg-transparent ml-0.5 sm:ml-1"
+          className="inline-flex items-center rounded-full border border-gcal-border dark:border-[#5f6368]/70 overflow-hidden bg-transparent ml-0.5 sm:ml-1"
         >
           <button
             type="button"
@@ -323,9 +337,9 @@ export function TopBar({
             aria-selected={viewMode === 'grid'}
             aria-label="Timeline view"
             onClick={() => onChangeView('grid')}
-            className={`h-8 sm:h-9 px-2.5 lg:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors border-r border-[#747775]/45 ${
+            className={`h-8 sm:h-9 px-2.5 lg:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors border-r border-gcal-border dark:border-[#5f6368]/70 ${
               viewMode === 'grid'
-                ? 'bg-[#c2e7ff] text-[#001d35]'
+                ? 'bg-gcal-selectedBg text-gcal-selectedText'
                 : 'text-gcal-textMuted hover:bg-gcal-hover'
             }`}
             title="Horizontal Timeline (w or 1)"
@@ -345,9 +359,9 @@ export function TopBar({
             aria-selected={viewMode === 'month'}
             aria-label="Month view"
             onClick={() => onChangeView('month')}
-            className={`h-8 sm:h-9 px-2.5 lg:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors border-r border-[#747775]/45 ${
+            className={`h-8 sm:h-9 px-2.5 lg:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors border-r border-gcal-border dark:border-[#5f6368]/70 ${
               viewMode === 'month'
-                ? 'bg-[#c2e7ff] text-[#001d35]'
+                ? 'bg-gcal-selectedBg text-gcal-selectedText'
                 : 'text-gcal-textMuted hover:bg-gcal-hover'
             }`}
             title="Month view with daily attendance % (m or 2)"
@@ -369,7 +383,7 @@ export function TopBar({
             onClick={() => onChangeView('dashboard')}
             className={`h-8 sm:h-9 px-2.5 lg:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors ${
               viewMode === 'dashboard'
-                ? 'bg-[#c2e7ff] text-[#001d35]'
+                ? 'bg-gcal-selectedBg text-gcal-selectedText'
                 : 'text-gcal-textMuted hover:bg-gcal-hover'
             }`}
             title="Attendance Summary (a or 3)"

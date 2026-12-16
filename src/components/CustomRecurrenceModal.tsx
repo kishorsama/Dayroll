@@ -101,7 +101,7 @@ export function CustomRecurrenceModal({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/35"
+      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/35 dark:bg-black/60"
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => {
         e.stopPropagation();
@@ -114,7 +114,7 @@ export function CustomRecurrenceModal({
         aria-labelledby="custom-recurrence-title"
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[340px] rounded-[24px] bg-white shadow-gcal-popover ring-1 ring-black/[0.06] p-5 space-y-4"
+        className="w-full max-w-[340px] rounded-[24px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.06] dark:ring-white/10 p-5 space-y-4"
       >
         <h3
           id="custom-recurrence-title"
@@ -133,7 +133,7 @@ export function CustomRecurrenceModal({
             aria-label="Repeat interval"
             value={interval}
             onChange={(e) => setInterval(e.target.value)}
-            className="w-14 h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-shell text-[13px] text-center tabular-nums focus:outline-none focus:border-gcal-blue"
+            className="w-14 h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-shell text-gcal-text text-[13px] text-center tabular-nums focus:outline-none focus:border-gcal-blue"
           />
           <select
             aria-label="Repeat frequency"
@@ -164,7 +164,7 @@ export function CustomRecurrenceModal({
                     aria-pressed={active}
                     className={`w-9 h-9 rounded-full text-[12px] font-medium flex items-center justify-center transition-colors ${
                       active
-                        ? 'bg-gcal-blue text-white shadow-xs'
+                        ? 'bg-gcal-blue text-gcal-onBlue shadow-xs'
                         : 'bg-gcal-surfaceAlt text-gcal-textMuted hover:bg-gcal-hover'
                     }`}
                   >
@@ -235,7 +235,7 @@ export function CustomRecurrenceModal({
               value={endDate}
               disabled={endType !== 'DATE'}
               onChange={(e) => setEndDate(e.target.value)}
-              className="flex-1 min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-shell text-[13px] disabled:opacity-50 focus:outline-none focus:border-gcal-blue"
+              className="flex-1 min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-shell text-gcal-text text-[13px] disabled:opacity-50 focus:outline-none focus:border-gcal-blue"
             />
           </label>
 
@@ -256,7 +256,7 @@ export function CustomRecurrenceModal({
                 value={count}
                 disabled={endType !== 'COUNT'}
                 onChange={(e) => setCount(e.target.value)}
-                className="w-16 h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-shell text-[13px] text-center tabular-nums disabled:opacity-50 focus:outline-none focus:border-gcal-blue"
+                className="w-16 h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-shell text-gcal-text text-[13px] text-center tabular-nums disabled:opacity-50 focus:outline-none focus:border-gcal-blue"
               />
               <span
                 className={`text-[13px] ${
@@ -281,7 +281,7 @@ export function CustomRecurrenceModal({
           <button
             type="button"
             onClick={handleSave}
-            className="h-9 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium"
+            className="h-9 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium"
           >
             Done
           </button>

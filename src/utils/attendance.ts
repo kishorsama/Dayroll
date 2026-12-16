@@ -338,62 +338,108 @@ export function getAttendanceGradeThresholds(targetPercentage: number): {
  */
 export function getAttendanceGrade(
   percentage: number | null,
-  targetPercentage: number
+  targetPercentage: number,
+  isDark = false
 ): AttendanceGradeStyle {
   if (percentage === null) {
-    return {
-      tier: 'none',
-      label: 'No data',
-      textHex: '#747775',
-      barHex: 'transparent',
-      pillBgHex: '#f0f4f9',
-      pillBorderHex: '#eceff3',
-    };
+    return isDark
+      ? {
+          tier: 'none',
+          label: 'No data',
+          textHex: '#9aa0a6',
+          barHex: 'transparent',
+          pillBgHex: '#282a2e',
+          pillBorderHex: '#3c4043',
+        }
+      : {
+          tier: 'none',
+          label: 'No data',
+          textHex: '#747775',
+          barHex: 'transparent',
+          pillBgHex: '#f0f4f9',
+          pillBorderHex: '#eceff3',
+        };
   }
 
   const { target, good, low } = getAttendanceGradeThresholds(targetPercentage);
 
   if (percentage >= target) {
-    return {
-      tier: 'target',
-      label: 'On target',
-      textHex: '#0b8043',
-      barHex: '#1e8e3e',
-      pillBgHex: '#e6f4ea',
-      pillBorderHex: '#ceead6',
-    };
+    return isDark
+      ? {
+          tier: 'target',
+          label: 'On target',
+          textHex: '#81c995',
+          barHex: '#34a853',
+          pillBgHex: '#183324',
+          pillBorderHex: '#265339',
+        }
+      : {
+          tier: 'target',
+          label: 'On target',
+          textHex: '#0b8043',
+          barHex: '#1e8e3e',
+          pillBgHex: '#e6f4ea',
+          pillBorderHex: '#ceead6',
+        };
   }
 
   if (good > 0 && percentage >= good) {
-    return {
-      tier: 'good',
-      label: 'Good',
-      textHex: '#9a5200',
-      barHex: '#f29900',
-      pillBgHex: '#fef7e0',
-      pillBorderHex: '#fde293',
-    };
+    return isDark
+      ? {
+          tier: 'good',
+          label: 'Good',
+          textHex: '#fdd663',
+          barHex: '#fbbc04',
+          pillBgHex: '#352b14',
+          pillBorderHex: '#59461d',
+        }
+      : {
+          tier: 'good',
+          label: 'Good',
+          textHex: '#9a5200',
+          barHex: '#f29900',
+          pillBgHex: '#fef7e0',
+          pillBorderHex: '#fde293',
+        };
   }
 
   if (low > 0 && percentage >= low) {
-    return {
-      tier: 'low',
-      label: 'Low',
-      textHex: '#b84a00',
-      barHex: '#fa7b17',
-      pillBgHex: '#feefe3',
-      pillBorderHex: '#fdc69c',
-    };
+    return isDark
+      ? {
+          tier: 'low',
+          label: 'Low',
+          textHex: '#fcad70',
+          barHex: '#fa7b17',
+          pillBgHex: '#392414',
+          pillBorderHex: '#61391d',
+        }
+      : {
+          tier: 'low',
+          label: 'Low',
+          textHex: '#b84a00',
+          barHex: '#fa7b17',
+          pillBgHex: '#feefe3',
+          pillBorderHex: '#fdc69c',
+        };
   }
 
-  return {
-    tier: 'critical',
-    label: 'Critical',
-    textHex: '#c5221f',
-    barHex: '#ea4335',
-    pillBgHex: '#fce8e6',
-    pillBorderHex: '#fad2cf',
-  };
+  return isDark
+    ? {
+        tier: 'critical',
+        label: 'Critical',
+        textHex: '#f28b82',
+        barHex: '#ea4335',
+        pillBgHex: '#3c1e1e',
+        pillBorderHex: '#682b2b',
+      }
+    : {
+        tier: 'critical',
+        label: 'Critical',
+        textHex: '#c5221f',
+        barHex: '#ea4335',
+        pillBgHex: '#fce8e6',
+        pillBorderHex: '#fad2cf',
+      };
 }
 
 export interface SemesterSummaryItem {

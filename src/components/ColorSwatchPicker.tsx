@@ -31,7 +31,9 @@ export function ColorSwatchPicker({
             title={sw.name}
             aria-label={`Select color ${sw.name}`}
             className={`${dimClass} rounded-full transition-transform ${
-              selected ? 'ring-2 ring-offset-1 ring-gcal-blue scale-110' : 'hover:scale-110'
+              selected
+                ? 'ring-2 ring-offset-1 dark:ring-offset-[#232529] ring-gcal-blue scale-110'
+                : 'hover:scale-110'
             }`}
             style={{ backgroundColor: sw.hex }}
           />

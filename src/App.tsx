@@ -672,7 +672,7 @@ export function App() {
           onClick={() => openQuickCreate(todayStr)}
           title="Log session (c)"
           aria-label="Log session"
-          className="lg:hidden fixed right-4 bottom-5 z-30 w-14 h-14 rounded-2xl bg-white hover:bg-[#edf2fa] shadow-gcal-fab text-gcal-blueBright flex items-center justify-center transition-transform active:scale-95 border border-gcal-borderLight"
+          className="lg:hidden fixed right-4 bottom-5 z-30 w-14 h-14 rounded-2xl bg-gcal-elevated hover:bg-gcal-hover shadow-gcal-fab text-gcal-blueBright flex items-center justify-center transition-transform active:scale-95 border border-gcal-borderLight dark:border-gcal-border"
         >
           <Plus className="w-6 h-6" />
         </button>

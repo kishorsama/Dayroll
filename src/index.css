@@ -3,6 +3,56 @@
 @tailwind utilities;
 
 @layer base {
+  :root {
+    --gcal-shell: 248 250 253;
+    --gcal-surface: 255 255 255;
+    --gcal-elevated: 255 255 255;
+    --gcal-surface-alt: 240 244 249;
+    --gcal-hover: 232 237 245;
+    --gcal-border: 224 227 231;
+    --gcal-border-light: 236 239 243;
+    --gcal-blue: 11 87 208;
+    --gcal-blue-bright: 26 115 232;
+    --gcal-blue-tint: 211 227 253;
+    --gcal-on-blue: 255 255 255;
+    --gcal-selected-bg: 194 231 255;
+    --gcal-selected-text: 0 29 53;
+    --gcal-text: 31 31 31;
+    --gcal-text-muted: 68 71 70;
+    --gcal-text-subtle: 116 119 117;
+    --gcal-red: 234 67 53;
+    --gcal-green: 11 128 67;
+    --gcal-green-bg: 230 244 234;
+    --gcal-today-bg: 244 248 255;
+    --gcal-subtle-tint: 248 251 255;
+    color-scheme: light;
+  }
+
+  .dark {
+    --gcal-shell: 19 19 20;
+    --gcal-surface: 27 28 31;
+    --gcal-elevated: 35 37 41;
+    --gcal-surface-alt: 40 42 46;
+    --gcal-hover: 52 55 60;
+    --gcal-border: 60 64 67;
+    --gcal-border-light: 46 49 54;
+    --gcal-blue: 168 199 250;
+    --gcal-blue-bright: 138 180 248;
+    --gcal-blue-tint: 0 74 119;
+    --gcal-on-blue: 6 46 111;
+    --gcal-selected-bg: 0 74 119;
+    --gcal-selected-text: 194 231 255;
+    --gcal-text: 227 227 227;
+    --gcal-text-muted: 196 199 197;
+    --gcal-text-subtle: 142 145 143;
+    --gcal-red: 242 139 130;
+    --gcal-green: 129 201 149;
+    --gcal-green-bg: 24 51 36;
+    --gcal-today-bg: 28 40 56;
+    --gcal-subtle-tint: 24 29 37;
+    color-scheme: dark;
+  }
+
   html,
   body,
   #root {
@@ -11,8 +61,8 @@
 
   body {
     font-family: 'Google Sans', Roboto, Inter, system-ui, -apple-system, sans-serif;
-    color: #1f1f1f;
-    background-color: #f8fafd;
+    color: rgb(var(--gcal-text));
+    background-color: rgb(var(--gcal-shell));
   }
 }
 
@@ -33,6 +83,14 @@
 
 .gcal-scroll::-webkit-scrollbar-thumb:hover {
   background: #bdc1c6;
+}
+
+.dark .gcal-scroll::-webkit-scrollbar-thumb {
+  background: #46494e;
+}
+
+.dark .gcal-scroll::-webkit-scrollbar-thumb:hover {
+  background: #5f6368;
 }
 
 .no-scrollbar {

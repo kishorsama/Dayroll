@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Calendar, Check, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { Calendar, Check, Monitor, Moon, Pencil, Plus, Sun, Trash2, X } from 'lucide-react';
 import type {
   AppSettings,
   Semester,
@@ -33,6 +33,7 @@ import {
   parseLocalDate,
 } from '../utils/time';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
+import { useTheme, type ThemePreference } from '../utils/theme';
 
 export type ManageTab = 'slots' | 'statuses' | 'subjects' | 'semesters' | 'preferences';
 
@@ -92,6 +93,7 @@ export function ManageModal({
   onUpdateSettings,
 }: ManageModalProps) {
   const [tab, setTab] = useState<ManageTab>(initialTab);
+  const { preference: themePreference, setThemePreference } = useTheme();
 
   // SlotType form state
   const [editingSlotId, setEditingSlotId] = useState<string | undefined>();
@@ -235,11 +237,11 @@ export function ManageModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/30"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/30 dark:bg-black/60"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-[24px] sm:rounded-[28px] bg-white shadow-gcal-popover ring-1 ring-black/[0.04] overflow-hidden"
+        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-[24px] sm:rounded-[28px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 overflow-hidden"
         role="dialog"
         aria-modal="true"
         onClick={(e) => e.stopPropagation()}
@@ -309,7 +311,7 @@ export function ManageModal({
                     value={slotName}
                     onChange={(e) => setSlotName(e.target.value)}
                     placeholder="e.g. Lab 8:15–10:15"
-                    className="col-span-2 h-9 px-3 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue min-w-0"
+                    className="col-span-2 h-9 px-3 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue min-w-0"
                   />
                   <div className="min-w-0">
                     <label className="sm:hidden block text-[10px] font-medium text-gcal-textMuted mb-1">
@@ -320,7 +322,7 @@ export function ManageModal({
                       aria-label="Slot start time"
                       value={slotStart}
                       onChange={(e) => setSlotStart(e.target.value)}
-                      className="w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                      className="w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
                     />
                   </div>
                   <div className="min-w-0">
@@ -332,7 +334,7 @@ export function ManageModal({
                       aria-label="Slot end time"
                       value={slotEnd}
                       onChange={(e) => setSlotEnd(e.target.value)}
-                      className="w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                      className="w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
                     />
                   </div>
                 </div>
@@ -352,7 +354,7 @@ export function ManageModal({
                         className={`px-2.5 py-1.5 sm:py-1 rounded-full border text-[12px] whitespace-nowrap text-center ${
                           slotMode === 'FIXED'
                             ? 'bg-gcal-blueTint border-gcal-blue text-gcal-blue font-medium'
-                            : 'bg-white border-gcal-border text-gcal-textMuted'
+                            : 'bg-gcal-surface border-gcal-border text-gcal-textMuted'
                         }`}
                       >
                         Fixed = 1 pt (Lab)
@@ -363,7 +365,7 @@ export function ManageModal({
                         className={`px-2.5 py-1.5 sm:py-1 rounded-full border text-[12px] whitespace-nowrap text-center ${
                           slotMode === 'PER_HOUR'
                             ? 'bg-gcal-blueTint border-gcal-blue text-gcal-blue font-medium'
-                            : 'bg-white border-gcal-border text-gcal-textMuted'
+                            : 'bg-gcal-surface border-gcal-border text-gcal-textMuted'
                         }`}
                       >
                         Per hour (1 pt/hr)
@@ -376,13 +378,13 @@ export function ManageModal({
 
                   <button
                     type="submit"
-                    className="w-full sm:w-auto h-9 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium inline-flex items-center justify-center gap-1 shrink-0"
+                    className="w-full sm:w-auto h-9 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium inline-flex items-center justify-center gap-1 shrink-0"
                   >
                     <Plus className="w-4 h-4" />
                     {editingSlotId ? 'Update slot' : 'Add slot'}
                   </button>
                 </div>
-                {slotError && <p className="text-[12px] text-red-600">{slotError}</p>}
+                {slotError && <p className="text-[12px] text-red-600 dark:text-red-400">{slotError}</p>}
               </form>
 
               <div className="space-y-2">
@@ -395,7 +397,7 @@ export function ManageModal({
                   slotTypes.map((sl) => (
                     <div
                       key={sl.id}
-                      className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-gcal-borderLight bg-white"
+                      className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-gcal-borderLight bg-gcal-surface"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="text-[14px] font-medium text-gcal-text truncate">
@@ -430,7 +432,7 @@ export function ManageModal({
                         <button
                           type="button"
                           onClick={() => void onDeleteSlotType(sl.id)}
-                          className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-50 hover:text-red-600"
+                          className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400"
                           aria-label={`Delete ${sl.name}`}
                         >
                           <Trash2 className="w-4 h-4" />
@@ -471,7 +473,7 @@ export function ManageModal({
                     value={statusLabel}
                     onChange={(e) => setStatusLabel(e.target.value)}
                     placeholder="Label (e.g. Present, Absent, Off)"
-                    className="h-9 px-3 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                    className="h-9 px-3 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
                   />
                   <select
                     value={statusCategory}
@@ -480,7 +482,7 @@ export function ManageModal({
                       setStatusCategory(cat);
                       if (!editingStatusId) setStatusColor(CATEGORY_DEFAULT_COLOR[cat]);
                     }}
-                    className="h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                    className="h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
                   >
                     {STATUS_CATEGORIES.map((cat) => (
                       <option key={cat} value={cat}>
@@ -499,7 +501,7 @@ export function ManageModal({
 
                   <button
                     type="submit"
-                    className="h-9 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium inline-flex items-center gap-1"
+                    className="h-9 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium inline-flex items-center gap-1"
                   >
                     <Plus className="w-4 h-4" />
                     {editingStatusId ? 'Update status' : 'Add status'}
@@ -516,7 +518,7 @@ export function ManageModal({
                   statuses.map((st) => (
                     <div
                       key={st.id}
-                      className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-gcal-borderLight bg-white"
+                      className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-gcal-borderLight bg-gcal-surface"
                     >
                       <div className="flex items-center gap-3 min-w-0 flex-1">
                         <span
@@ -554,7 +556,7 @@ export function ManageModal({
                         <button
                           type="button"
                           onClick={() => void onDeleteStatus(st.id)}
-                          className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-50 hover:text-red-600"
+                          className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400"
                           aria-label={`Delete ${st.label}`}
                         >
                           <Trash2 className="w-4 h-4" />
@@ -603,7 +605,7 @@ export function ManageModal({
                       );
                     }}
                     placeholder="New subject name (e.g. DBMS, DBMS Lab)"
-                    className="flex-1 min-w-[180px] h-10 px-3 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                    className="flex-1 min-w-[180px] h-10 px-3 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
                   />
                   {semesters.length > 0 && (
                     <select
@@ -620,7 +622,7 @@ export function ManageModal({
                           )
                         );
                       }}
-                      className="h-10 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                      className="h-10 px-2.5 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
                     >
                       <option value="">All semesters</option>
                       {semesters.map((sem) => (
@@ -632,7 +634,7 @@ export function ManageModal({
                   )}
                   <button
                     type="submit"
-                    className="h-10 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium inline-flex items-center gap-1"
+                    className="h-10 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium inline-flex items-center gap-1"
                   >
                     <Plus className="w-4 h-4" /> Add subject
                   </button>
@@ -655,8 +657,8 @@ export function ManageModal({
                     onClick={() => setSubjFilterSemId('ALL')}
                     className={`h-7 px-2.5 rounded-full text-[11px] font-medium border ${
                       subjFilterSemId === 'ALL'
-                        ? 'bg-[#c2e7ff] border-[#747775]/40 text-[#001d35]'
-                        : 'bg-white border-gcal-border text-gcal-textMuted hover:bg-gcal-hover'
+                        ? 'bg-gcal-selectedBg border-gcal-border text-gcal-selectedText'
+                        : 'bg-gcal-surface border-gcal-border text-gcal-textMuted hover:bg-gcal-hover'
                     }`}
                   >
                     All ({subjects.length})
@@ -668,8 +670,8 @@ export function ManageModal({
                       onClick={() => setSubjFilterSemId(sem.id)}
                       className={`h-7 px-2.5 rounded-full text-[11px] font-medium border ${
                         subjFilterSemId === sem.id
-                          ? 'bg-[#c2e7ff] border-[#747775]/40 text-[#001d35]'
-                          : 'bg-white border-gcal-border text-gcal-textMuted hover:bg-gcal-hover'
+                          ? 'bg-gcal-selectedBg border-gcal-border text-gcal-selectedText'
+                          : 'bg-gcal-surface border-gcal-border text-gcal-textMuted hover:bg-gcal-hover'
                       }`}
                     >
                       {sem.name}
@@ -699,7 +701,7 @@ export function ManageModal({
                     return (
                       <div
                         key={subj.id}
-                        className="px-3.5 sm:px-4 py-2.5 rounded-xl border border-gcal-borderLight bg-white space-y-2"
+                        className="px-3.5 sm:px-4 py-2.5 rounded-xl border border-gcal-borderLight bg-gcal-surface space-y-2"
                       >
                         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3">
                           <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -712,7 +714,7 @@ export function ManageModal({
                               }
                               title="Change subject color"
                               aria-label={`Change color for ${subj.name}`}
-                              className="w-4 h-4 rounded-full shrink-0 ring-1 ring-black/10 hover:scale-110 transition-transform"
+                              className="w-4 h-4 rounded-full shrink-0 ring-1 ring-black/10 dark:ring-white/20 hover:scale-110 transition-transform"
                               style={{ backgroundColor: subjColor }}
                             />
                             <div className="min-w-0 flex-1">
@@ -732,11 +734,11 @@ export function ManageModal({
                                     autoFocus
                                     value={editingSubjName}
                                     onChange={(e) => setEditingSubjName(e.target.value)}
-                                    className="h-8 px-2.5 rounded-lg border border-gcal-blue text-[13px] flex-1 min-w-0"
+                                    className="h-8 px-2.5 rounded-lg border border-gcal-blue bg-gcal-surface text-gcal-text text-[13px] flex-1 min-w-0"
                                   />
                                   <button
                                     type="submit"
-                                    className="h-8 px-3 rounded-lg bg-gcal-blue text-white text-[12px] shrink-0"
+                                    className="h-8 px-3 rounded-lg bg-gcal-blue text-gcal-onBlue text-[12px] shrink-0"
                                   >
                                     Save
                                   </button>
@@ -812,7 +814,7 @@ export function ManageModal({
                               type="button"
                               onClick={() => void onDeleteSubject(subj.id)}
                               title="Delete subject and all its sessions"
-                              className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-50 hover:text-red-600"
+                              className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400"
                               aria-label={`Delete ${subj.name}`}
                             >
                               <Trash2 className="w-4 h-4" />
@@ -874,7 +876,7 @@ export function ManageModal({
                       value={semName}
                       onChange={(e) => setSemName(e.target.value)}
                       placeholder="e.g. Sem 8, Spring 2027"
-                      className="w-full h-9 px-3 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                      className="w-full h-9 px-3 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
                     />
                   </div>
                   <div>
@@ -885,7 +887,7 @@ export function ManageModal({
                       type="date"
                       value={semStart}
                       onChange={(e) => setSemStart(e.target.value)}
-                      className="w-full h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                      className="w-full h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
                     />
                   </div>
                   <div>
@@ -896,7 +898,7 @@ export function ManageModal({
                       type="date"
                       value={semEnd}
                       onChange={(e) => setSemEnd(e.target.value)}
-                      className="w-full h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                      className="w-full h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
                     />
                   </div>
                 </div>
@@ -914,7 +916,7 @@ export function ManageModal({
 
                   <button
                     type="submit"
-                    className="h-9 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium inline-flex items-center gap-1"
+                    className="h-9 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium inline-flex items-center gap-1"
                   >
                     <Plus className="w-4 h-4" />
                     {editingSemId ? 'Update semester' : 'Add semester'}
@@ -922,13 +924,13 @@ export function ManageModal({
                 </div>
 
                 {overlappingSem && (
-                  <p className="text-[12px] text-[#9a5200] bg-[#fef7e0] border border-[#fde293] rounded-xl px-3 py-1.5">
+                  <p className="text-[12px] text-[#9a5200] dark:text-[#fdd663] bg-[#fef7e0] dark:bg-[#352b14] border border-[#fde293] dark:border-[#59461d] rounded-xl px-3 py-1.5">
                     Note: overlaps with &ldquo;{overlappingSem.name}&rdquo; (
                     {formatShortDateLabel(overlappingSem.start_date)} –{' '}
                     {formatShortDateLabel(overlappingSem.end_date)}).
                   </p>
                 )}
-                {semError && <p className="text-[12px] text-red-600">{semError}</p>}
+                {semError && <p className="text-[12px] text-red-600 dark:text-red-400">{semError}</p>}
               </form>
 
               <div className="space-y-2">
@@ -947,7 +949,7 @@ export function ManageModal({
                         className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 px-4 py-2.5 rounded-xl border ${
                           isActive
                             ? 'border-gcal-blue bg-gcal-blueTint/20'
-                            : 'border-gcal-borderLight bg-white'
+                            : 'border-gcal-borderLight bg-gcal-surface'
                         }`}
                       >
                         <div className="min-w-0 flex-1">
@@ -957,7 +959,7 @@ export function ManageModal({
                               {sem.name}
                             </span>
                             {progress.status === 'active' && (
-                              <span className="px-2 py-0.5 rounded-full bg-[#e6f4ea] text-[#0b8043] text-[10px] font-semibold">
+                              <span className="px-2 py-0.5 rounded-full bg-gcal-greenBg text-gcal-green text-[10px] font-semibold">
                                 Current · Day {progress.elapsedDays}/{progress.totalDays}
                               </span>
                             )}
@@ -985,7 +987,7 @@ export function ManageModal({
                             }
                             className={`h-8 px-3 rounded-full text-[12px] font-medium inline-flex items-center gap-1 transition-colors ${
                               isActive
-                                ? 'bg-gcal-blue text-white'
+                                ? 'bg-gcal-blue text-gcal-onBlue'
                                 : 'border border-gcal-border text-gcal-textMuted hover:bg-gcal-surfaceAlt'
                             }`}
                           >
@@ -1011,7 +1013,7 @@ export function ManageModal({
                             type="button"
                             onClick={() => void onDeleteSemester(sem.id)}
                             title="Delete semester (keeps all logged sessions)"
-                            className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-50 hover:text-red-600"
+                            className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400"
                             aria-label={`Delete ${sem.name}`}
                           >
                             <Trash2 className="w-4 h-4" />
@@ -1028,6 +1030,47 @@ export function ManageModal({
           {/* PREFERENCES TAB */}
           {tab === 'preferences' && (
             <div className="space-y-4">
+              <div className="p-4 rounded-2xl border border-gcal-borderLight bg-gcal-shell/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-medium text-gcal-text">Appearance</div>
+                  <div className="text-[11px] text-gcal-textSubtle">
+                    Choose Light, Night, or follow your device setting
+                  </div>
+                </div>
+                <div
+                  role="radiogroup"
+                  aria-label="Theme preference"
+                  className="inline-flex items-center rounded-xl border border-gcal-border bg-gcal-surface p-0.5 gap-0.5 self-start sm:self-auto"
+                >
+                  {(
+                    [
+                      { id: 'system', label: 'Auto', Icon: Monitor },
+                      { id: 'light', label: 'Light', Icon: Sun },
+                      { id: 'dark', label: 'Night', Icon: Moon },
+                    ] as const
+                  ).map(({ id, label, Icon }) => {
+                    const selected = themePreference === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        onClick={() => setThemePreference(id as ThemePreference)}
+                        className={`h-8 px-3 rounded-[10px] text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+                          selected
+                            ? 'bg-gcal-selectedBg text-gcal-selectedText'
+                            : 'text-gcal-textMuted hover:bg-gcal-hover'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="p-4 rounded-2xl border border-gcal-borderLight bg-gcal-shell/50">
                   <label className="block text-[12px] font-medium text-gcal-textMuted mb-1.5">
@@ -1040,7 +1083,7 @@ export function ManageModal({
                         timeline_start_hour: Number(e.target.value),
                       })
                     }
-                    className="w-full h-9 px-3 rounded-xl border border-gcal-border bg-white text-[13px]"
+                    className="w-full h-9 px-3 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
                   >
                     {Array.from({ length: 14 }, (_, i) => i).map((h) => (
                       <option key={h} value={h}>
@@ -1061,7 +1104,7 @@ export function ManageModal({
                         timeline_end_hour: Number(e.target.value),
                       })
                     }
-                    className="w-full h-9 px-3 rounded-xl border border-gcal-border bg-white text-[13px]"
+                    className="w-full h-9 px-3 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
                   >
                     {Array.from({ length: 13 }, (_, i) => i + 12).map((h) => (
                       <option key={h} value={h}>
@@ -1086,7 +1129,7 @@ export function ManageModal({
                         void onUpdateSettings({ target_percentage: val });
                       }
                     }}
-                    className="w-full h-9 px-3 rounded-xl border border-gcal-border bg-white text-[13px]"
+                    className="w-full h-9 px-3 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
                   />
                 </div>
 
@@ -1101,7 +1144,7 @@ export function ManageModal({
                         week_starts_on: Number(e.target.value) as 0 | 1,
                       })
                     }
-                    className="w-full h-9 px-3 rounded-xl border border-gcal-border bg-white text-[13px]"
+                    className="w-full h-9 px-3 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
                   >
                     <option value={0}>Sunday (Google Calendar default)</option>
                     <option value={1}>Monday</option>

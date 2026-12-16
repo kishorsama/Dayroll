@@ -114,11 +114,11 @@ export function BackupModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30 dark:bg-black/60"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-[28px] bg-white shadow-gcal-popover ring-1 ring-black/[0.04] p-5"
+        className="w-full max-w-md rounded-[28px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 p-5"
         role="dialog"
         aria-modal="true"
         onClick={(e) => e.stopPropagation()}
@@ -144,9 +144,9 @@ export function BackupModal({
             <Cloud
               className={`w-4 h-4 mt-0.5 shrink-0 ${
                 fileSync.status === 'synced' || fileSync.status === 'saving'
-                  ? 'text-[#0b8043]'
+                  ? 'text-gcal-green'
                   : fileSync.status === 'error' || fileSync.status === 'conflict'
-                    ? 'text-red-600'
+                    ? 'text-red-600 dark:text-red-400'
                     : 'text-gcal-textSubtle'
               }`}
             />
@@ -154,9 +154,9 @@ export function BackupModal({
             <HardDrive
               className={`w-4 h-4 mt-0.5 shrink-0 ${
                 fileSync.status === 'synced' || fileSync.status === 'saving'
-                  ? 'text-[#0b8043]'
+                  ? 'text-gcal-green'
                   : fileSync.status === 'error'
-                    ? 'text-red-600'
+                    ? 'text-red-600 dark:text-red-400'
                     : 'text-gcal-textSubtle'
               }`}
             />
@@ -181,7 +181,9 @@ export function BackupModal({
               </>
             ) : fileSync.status === 'conflict' ? (
               <>
-                <span className="font-medium text-amber-800">Sync conflict detected</span>
+                <span className="font-medium text-amber-800 dark:text-amber-200">
+                  Sync conflict detected
+                </span>
                 <p className="mt-0.5">
                   This browser has offline edits while the cloud copy changed elsewhere.
                 </p>
@@ -220,7 +222,7 @@ export function BackupModal({
               </>
             ) : fileSync.status === 'error' ? (
               <>
-                <span className="font-medium text-red-700">
+                <span className="font-medium text-red-700 dark:text-red-400">
                   Sync error: {fileSync.error}
                 </span>
                 <p className="mt-0.5">
@@ -243,7 +245,7 @@ export function BackupModal({
           <button
             type="button"
             onClick={() => void handleExportJson()}
-            className="w-full h-11 px-4 rounded-2xl bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+            className="w-full h-11 px-4 rounded-2xl bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
           >
             <Download className="w-4 h-4" />
             Export full JSON backup ({sessions.length} sessions)
@@ -252,9 +254,9 @@ export function BackupModal({
           <button
             type="button"
             onClick={handleExportCsv}
-            className="w-full h-11 px-4 rounded-2xl border border-gcal-border bg-white hover:bg-gcal-shell text-gcal-text text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+            className="w-full h-11 px-4 rounded-2xl border border-gcal-border bg-gcal-surface hover:bg-gcal-shell text-gcal-text text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
           >
-            <FileSpreadsheet className="w-4 h-4 text-[#0b8043]" />
+            <FileSpreadsheet className="w-4 h-4 text-gcal-green" />
             Export sessions CSV (Excel)
           </button>
 
@@ -280,7 +282,7 @@ export function BackupModal({
         {message && (
           <p
             className={`mt-3 text-[12px] font-medium ${
-              message.type === 'ok' ? 'text-[#0b8043]' : 'text-red-600'
+              message.type === 'ok' ? 'text-gcal-green' : 'text-red-600 dark:text-red-400'
             }`}
           >
             {message.text}

@@ -1,5 +1,6 @@
 /** @type {import('tailwindcss').Config} */
 export default {
+  darkMode: 'class',
   content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
   theme: {
     extend: {
@@ -8,19 +9,27 @@ export default {
       },
       colors: {
         gcal: {
-          shell: '#f8fafd',
-          surface: '#ffffff',
-          surfaceAlt: '#f0f4f9',
-          hover: '#e8edf5',
-          border: '#e0e3e7',
-          borderLight: '#eceff3',
-          blue: '#0b57d0',
-          blueBright: '#1a73e8',
-          blueTint: '#d3e3fd',
-          text: '#1f1f1f',
-          textMuted: '#444746',
-          textSubtle: '#747775',
-          red: '#ea4335',
+          shell: 'rgb(var(--gcal-shell) / <alpha-value>)',
+          surface: 'rgb(var(--gcal-surface) / <alpha-value>)',
+          elevated: 'rgb(var(--gcal-elevated) / <alpha-value>)',
+          surfaceAlt: 'rgb(var(--gcal-surface-alt) / <alpha-value>)',
+          hover: 'rgb(var(--gcal-hover) / <alpha-value>)',
+          border: 'rgb(var(--gcal-border) / <alpha-value>)',
+          borderLight: 'rgb(var(--gcal-border-light) / <alpha-value>)',
+          blue: 'rgb(var(--gcal-blue) / <alpha-value>)',
+          blueBright: 'rgb(var(--gcal-blue-bright) / <alpha-value>)',
+          blueTint: 'rgb(var(--gcal-blue-tint) / <alpha-value>)',
+          onBlue: 'rgb(var(--gcal-on-blue) / <alpha-value>)',
+          selectedBg: 'rgb(var(--gcal-selected-bg) / <alpha-value>)',
+          selectedText: 'rgb(var(--gcal-selected-text) / <alpha-value>)',
+          text: 'rgb(var(--gcal-text) / <alpha-value>)',
+          textMuted: 'rgb(var(--gcal-text-muted) / <alpha-value>)',
+          textSubtle: 'rgb(var(--gcal-text-subtle) / <alpha-value>)',
+          red: 'rgb(var(--gcal-red) / <alpha-value>)',
+          green: 'rgb(var(--gcal-green) / <alpha-value>)',
+          greenBg: 'rgb(var(--gcal-green-bg) / <alpha-value>)',
+          todayBg: 'rgb(var(--gcal-today-bg) / <alpha-value>)',
+          subtleTint: 'rgb(var(--gcal-subtle-tint) / <alpha-value>)',
         },
       },
       boxShadow: {
@@ -36,4 +45,3 @@ export default {
   },
   plugins: [],
 };
-

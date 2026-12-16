@@ -11,7 +11,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30 dark:bg-black/60"
       onClick={onClose}
     >
       <div
@@ -19,7 +19,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
         aria-modal="true"
         aria-labelledby="shortcuts-modal-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-[28px] bg-white shadow-gcal-popover ring-1 ring-black/[0.04] overflow-hidden"
+        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-[28px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 overflow-hidden"
       >
         <div className="px-6 pt-5 pb-3 border-b border-gcal-border flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -76,7 +76,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
                           {keyIdx > 0 && (
                             <span className="text-[11px] text-gcal-textSubtle">or</span>
                           )}
-                          <kbd className="min-w-[24px] h-6 px-1.5 inline-flex items-center justify-center rounded-md bg-white border border-gcal-border text-[11px] font-mono font-medium text-gcal-text shadow-[0_1px_0_#dadce0]">
+                          <kbd className="min-w-[24px] h-6 px-1.5 inline-flex items-center justify-center rounded-md bg-gcal-surface border border-gcal-border text-[11px] font-mono font-medium text-gcal-text shadow-[0_1px_0_rgb(var(--gcal-border))]">
                             {keyLabel}
                           </kbd>
                         </span>
@@ -94,7 +94,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
           <button
             type="button"
             onClick={onClose}
-            className="h-8 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[12px] font-medium"
+            className="h-8 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[12px] font-medium"
           >
             Done
           </button>

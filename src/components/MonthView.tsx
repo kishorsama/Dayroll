@@ -28,6 +28,7 @@ import {
   startPointerDrag,
 } from '../utils/pointerDrag';
 import { usePeriodSwipe } from '../utils/periodSwipe';
+import { useTheme } from '../utils/theme';
 import type {
   TimelineCreateRequest,
   TimelineEditRequest,
@@ -99,6 +100,7 @@ export function MonthView({
     onPrevPeriod,
     onNextPeriod,
   });
+  const { isDark } = useTheme();
 
   const [overflowDay, setOverflowDay] = useState<{
     dateStr: string;
@@ -187,7 +189,7 @@ export function MonthView({
     };
   };
 
-  const monthGrade = getAttendanceGrade(monthSummary.percentage, targetPercentage);
+  const monthGrade = getAttendanceGrade(monthSummary.percentage, targetPercentage, isDark);
 
   const overflowSessions = useMemo(() => {
     if (!overflowDay) return [];
@@ -320,7 +322,7 @@ export function MonthView({
   return (
     <div
       ref={rootRef}
-      className="flex-1 min-w-0 min-h-0 flex flex-col bg-white rounded-[24px] border border-gcal-border/80 overflow-hidden shadow-[0_1px_2px_rgba(60,64,67,0.08)] touch-callout-none select-none relative"
+      className="flex-1 min-w-0 min-h-0 flex flex-col bg-gcal-surface rounded-[24px] border border-gcal-border/80 overflow-hidden shadow-[0_1px_2px_rgba(60,64,67,0.08)] touch-callout-none select-none relative"
     >
       {/* Compact Month Attendance Summary Strip */}
       <div
@@ -373,7 +375,7 @@ export function MonthView({
       >
         <div className="min-w-[680px] flex-1 flex flex-col overflow-x-hidden">
           {/* Weekday Headers */}
-          <div className="grid grid-cols-7 border-b border-gcal-border bg-white sticky top-0 z-10 shrink-0">
+          <div className="grid grid-cols-7 border-b border-gcal-border bg-gcal-surface sticky top-0 z-10 shrink-0">
             {weekdayHeaders.map((day) => (
               <div
                 key={day}
@@ -410,7 +412,7 @@ export function MonthView({
                 const hiddenCount = daySessions.length - visibleSessions.length;
 
                 const pct = dayStat?.percentage ?? null;
-                const dayGrade = getAttendanceGrade(pct, targetPercentage);
+                const dayGrade = getAttendanceGrade(pct, targetPercentage, isDark);
                 const hasOnlyExcluded =
                   dayStat !== undefined &&
                   dayStat.totalSessionCount > 0 &&
@@ -457,17 +459,17 @@ export function MonthView({
                     className={`group/cell relative flex flex-col p-1.5 cursor-pointer transition-colors min-h-[108px] ${
                       isDropTarget
                         ? dragState?.isDuplicate
-                          ? 'ring-2 ring-inset ring-[#0b8043] bg-[#e6f4ea]/45'
+                          ? 'ring-2 ring-inset ring-gcal-green bg-gcal-greenBg/55'
                           : 'ring-2 ring-inset ring-gcal-blue bg-gcal-blueTint/25'
                         : !inSemester
                           ? 'bg-gcal-shell/85 opacity-75 hover:opacity-100 hover:bg-gcal-hover/40'
                           : isToday
-                            ? 'bg-[#f4f8ff]/80 hover:bg-[#edf3ff]'
+                            ? 'bg-gcal-todayBg/85 hover:bg-gcal-todayBg'
                             : !cell.inMonth
                               ? 'bg-gcal-shell/55 hover:bg-gcal-hover/40'
                               : isAnchor
-                                ? 'bg-[#f8fbff] hover:bg-gcal-hover/40'
-                                : 'bg-white hover:bg-gcal-shell/70'
+                                ? 'bg-gcal-subtleTint hover:bg-gcal-hover/40'
+                                : 'bg-gcal-surface hover:bg-gcal-shell/70'
                     }`}
                   >
                     {/* Cell Top Bar: Day Number + Daily Attendance % */}
@@ -482,7 +484,7 @@ export function MonthView({
                         aria-label={`Open week timeline for ${cell.dateStr}`}
                         className={`h-6 min-w-[24px] px-1.5 rounded-full inline-flex items-center justify-center text-[12px] tabular-nums transition-colors ${
                           isToday
-                            ? 'bg-gcal-blue text-white font-semibold hover:bg-gcal-blueBright'
+                            ? 'bg-gcal-blue text-gcal-onBlue font-semibold hover:bg-gcal-blueBright'
                             : isAnchor
                               ? 'bg-gcal-blueTint text-gcal-blue font-semibold hover:bg-gcal-blueTint/80'
                               : cell.inMonth
@@ -536,7 +538,7 @@ export function MonthView({
                           }}
                           title={`Log session on ${cell.dateStr}`}
                           aria-label={`Log session on ${cell.dateStr}`}
-                          className="opacity-0 group-hover/cell:opacity-100 focus:opacity-100 w-5 h-5 rounded-full bg-white border border-gcal-border text-gcal-blue hover:bg-gcal-blueTint flex items-center justify-center transition-opacity shrink-0"
+                          className="opacity-0 group-hover/cell:opacity-100 focus:opacity-100 w-5 h-5 rounded-full bg-gcal-surface border border-gcal-border text-gcal-blue hover:bg-gcal-blueTint flex items-center justify-center transition-opacity shrink-0"
                         >
                           <Plus className="w-3 h-3" />
                         </button>
@@ -621,7 +623,7 @@ export function MonthView({
                             } — Drag to move · Ctrl+Drag to duplicate${
                               excludedBySubj ? ' [Excluded by disabled subject]' : ''
                             }${session.note ? ` — ${session.note}` : ''}`}
-                            className={`relative rounded-[5px] pl-2 pr-1.5 py-[3px] flex items-center justify-between gap-1 overflow-hidden text-left transition-all hover:brightness-[0.97] focus:outline-none focus:ring-2 focus:ring-gcal-blue cursor-grab active:cursor-grabbing ${
+                            className={`relative rounded-[5px] pl-2 pr-1.5 py-[3px] flex items-center justify-between gap-1 overflow-hidden text-left transition-all hover:brightness-[0.97] dark:hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-gcal-blue cursor-grab active:cursor-grabbing ${
                               isEditingThis ? 'ring-2 ring-gcal-blue' : ''
                             } ${
                               isBeingMoved
@@ -635,14 +637,15 @@ export function MonthView({
                             style={getPillContainerStyle(
                               subjectColor,
                               statusColor,
-                              statusCategory
+                              statusCategory,
+                              isDark
                             )}
                           >
                             <span
                               className="absolute inset-y-0 left-0 w-[4px] pointer-events-none"
                               style={{ backgroundColor: statusColor }}
                             />
-                            <span className="text-[11px] font-medium text-[#1f1f1f] truncate leading-tight">
+                            <span className="text-[11px] font-medium text-gcal-text truncate leading-tight">
                               {subject?.name ?? 'Subject'}
                             </span>
                             <div className="flex items-center gap-0.5 shrink-0">
@@ -654,7 +657,7 @@ export function MonthView({
                               )}
                               <span
                                 className="text-[9px] font-semibold px-1 py-[1px] rounded leading-tight"
-                                style={getStatusBadgeStyle(statusColor, statusCategory)}
+                                style={getStatusBadgeStyle(statusColor, statusCategory, isDark)}
                               >
                                 {status?.label ?? '?'}
                               </span>
@@ -716,7 +719,7 @@ export function MonthView({
               left: `${overflowDay.anchorRect.left}px`,
               top: `${overflowDay.anchorRect.top}px`,
             }}
-            className={`fixed z-40 w-[min(290px,calc(100vw-24px))] max-h-[340px] flex flex-col rounded-[20px] bg-white shadow-gcal-popover ring-1 ring-black/[0.06] overflow-hidden transition-opacity ${
+            className={`fixed z-40 w-[min(290px,calc(100vw-24px))] max-h-[340px] flex flex-col rounded-[20px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.06] dark:ring-white/10 overflow-hidden transition-opacity ${
               dragState ? 'opacity-0 pointer-events-none' : ''
             }`}
           >
@@ -733,7 +736,8 @@ export function MonthView({
                   {overflowStat && overflowStat.percentage !== null && (() => {
                     const overflowGrade = getAttendanceGrade(
                       overflowStat.percentage,
-                      targetPercentage
+                      targetPercentage,
+                      isDark
                     );
                     return (
                       <span
@@ -810,7 +814,7 @@ export function MonthView({
                         },
                       });
                     }}
-                    className={`w-full relative rounded-[6px] pl-3 pr-2 py-1.5 text-left transition-all hover:brightness-[0.97] ${
+                    className={`w-full relative rounded-[6px] pl-3 pr-2 py-1.5 text-left transition-all hover:brightness-[0.97] dark:hover:brightness-110 ${
                       excludedBySubj
                         ? 'opacity-50'
                         : statusCategory === 'EXCLUDED'
@@ -820,7 +824,8 @@ export function MonthView({
                     style={getPillContainerStyle(
                       subjectColor,
                       statusColor,
-                      statusCategory
+                      statusCategory,
+                      isDark
                     )}
                   >
                     <span
@@ -828,17 +833,17 @@ export function MonthView({
                       style={{ backgroundColor: statusColor }}
                     />
                     <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-[12px] font-medium text-[#1f1f1f] truncate">
+                      <span className="text-[12px] font-medium text-gcal-text truncate">
                         {subject?.name ?? 'Subject'}
                       </span>
                       <span
                         className="text-[10px] font-semibold px-1.5 py-[1px] rounded shrink-0"
-                        style={getStatusBadgeStyle(statusColor, statusCategory)}
+                        style={getStatusBadgeStyle(statusColor, statusCategory, isDark)}
                       >
                         {status?.label ?? '?'}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1 text-[10px] text-[#444746] tabular-nums mt-0.5">
+                    <div className="flex items-center gap-1 text-[10px] text-gcal-textMuted tabular-nums mt-0.5">
                       <span>
                         {session.start_time}–{session.end_time} · {formatPoints(session.points)} pt
                       </span>
@@ -889,29 +894,30 @@ export function MonthView({
             ...getPillContainerStyle(
               dragState.subjectColor,
               dragState.statusColor,
-              dragState.statusCategory
+              dragState.statusCategory,
+              isDark
             ),
           }}
           className={`fixed z-50 pointer-events-none rounded-[6px] pl-2.5 pr-1.5 py-1 flex items-center justify-between gap-1 shadow-gcal-event-active ${
-            dragState.isDuplicate ? 'ring-2 ring-[#0b8043]/80' : ''
+            dragState.isDuplicate ? 'ring-2 ring-[#0b8043]/80 dark:ring-[#81c995]/80' : ''
           }`}
         >
           <span
             className="absolute inset-y-0 left-0 w-[4px]"
             style={{ backgroundColor: dragState.statusColor }}
           />
-          <span className="text-[11px] font-medium text-[#1f1f1f] truncate leading-tight">
+          <span className="text-[11px] font-medium text-gcal-text truncate leading-tight">
             {dragState.subjectName}
           </span>
           <div className="flex items-center gap-1 shrink-0">
             <span
               className="text-[9px] font-semibold px-1 py-[1px] rounded leading-tight"
-              style={getStatusBadgeStyle(dragState.statusColor, dragState.statusCategory)}
+              style={getStatusBadgeStyle(dragState.statusColor, dragState.statusCategory, isDark)}
             >
               {dragState.statusLabel}
             </span>
             {dragState.isDuplicate && (
-              <span className="px-1.5 py-[1px] rounded-full bg-[#0b8043] text-white text-[9px] font-semibold leading-tight">
+              <span className="px-1.5 py-[1px] rounded-full bg-[#0b8043] dark:bg-[#1e8e3e] text-white text-[9px] font-semibold leading-tight">
                 + Copy
               </span>
             )}

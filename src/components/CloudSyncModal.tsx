@@ -290,11 +290,11 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30 dark:bg-black/60"
       onClick={handleBackdropClose}
     >
       <div
-        className="w-full max-w-md rounded-[28px] bg-white shadow-gcal-popover ring-1 ring-black/[0.04] p-5 max-h-[92vh] overflow-y-auto"
+        className="w-full max-w-md rounded-[28px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 p-5 max-h-[92vh] overflow-y-auto gcal-scroll"
         role="dialog"
         aria-modal="true"
         aria-labelledby="cloud-sync-title"
@@ -303,7 +303,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             {freshRecoveryCodes ? (
-              <ShieldCheck className="w-5 h-5 text-[#0b8043]" />
+              <ShieldCheck className="w-5 h-5 text-gcal-green" />
             ) : fileSync.status === 'locked' ? (
               authMode === 'reset' ? (
                 <KeyRound className="w-5 h-5 text-gcal-blue" />
@@ -311,7 +311,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                 <User className="w-5 h-5 text-gcal-blue" />
               )
             ) : fileSync.status === 'conflict' ? (
-              <AlertTriangle className="w-5 h-5 text-amber-600" />
+              <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400" />
             ) : (
               <Cloud className="w-5 h-5 text-gcal-blue" />
             )}
@@ -344,7 +344,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
 
         {freshRecoveryCodes ? (
           <div className="space-y-3.5">
-            <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-[12px] text-amber-950 leading-relaxed">
+            <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-700/60 text-[12px] text-amber-950 dark:text-amber-100 leading-relaxed">
               Save these <strong>10 single-use codes</strong> somewhere safe. If you
               forget your password, each code lets you reset it once.{' '}
               <strong>They will not be shown again.</strong>
@@ -354,7 +354,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
               {freshRecoveryCodes.codes.map((code, idx) => (
                 <div
                   key={code}
-                  className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white border border-gcal-borderLight"
+                  className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-gcal-surface border border-gcal-borderLight"
                 >
                   <span className="text-[11px] text-gcal-textSubtle w-4 text-right">
                     {idx + 1}.
@@ -365,18 +365,20 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
             </div>
 
             {displayedError && (
-              <p className="text-[12px] font-medium text-red-600">{displayedError}</p>
+              <p className="text-[12px] font-medium text-red-600 dark:text-red-400">
+                {displayedError}
+              </p>
             )}
 
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => void handleCopyCodes()}
-                className="h-10 px-3 rounded-2xl border border-gcal-border bg-white hover:bg-gcal-shell text-gcal-text text-[13px] font-medium flex items-center justify-center gap-1.5 transition-colors"
+                className="h-10 px-3 rounded-2xl border border-gcal-border bg-gcal-surface hover:bg-gcal-shell text-gcal-text text-[13px] font-medium flex items-center justify-center gap-1.5 transition-colors"
               >
                 {copiedCodes ? (
                   <>
-                    <Check className="w-4 h-4 text-[#0b8043]" />
+                    <Check className="w-4 h-4 text-gcal-green" />
                     <span>Copied!</span>
                   </>
                 ) : (
@@ -390,7 +392,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
               <button
                 type="button"
                 onClick={handleDownloadCodes}
-                className="h-10 px-3 rounded-2xl border border-gcal-border bg-white hover:bg-gcal-shell text-gcal-text text-[13px] font-medium flex items-center justify-center gap-1.5 transition-colors"
+                className="h-10 px-3 rounded-2xl border border-gcal-border bg-gcal-surface hover:bg-gcal-shell text-gcal-text text-[13px] font-medium flex items-center justify-center gap-1.5 transition-colors"
               >
                 <Download className="w-4 h-4" />
                 <span>Download .txt</span>
@@ -400,7 +402,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
             <button
               type="button"
               onClick={handleConfirmSavedCodes}
-              className="w-full h-11 px-4 rounded-2xl bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+              className="w-full h-11 px-4 rounded-2xl bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
             >
               <Check className="w-4 h-4" />
               <span>I saved them — Continue</span>
@@ -448,7 +450,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                     }}
                     className={`h-9 rounded-xl text-[13px] font-medium transition-colors ${
                       authMode === 'login'
-                        ? 'bg-white text-gcal-text shadow-xs'
+                        ? 'bg-gcal-surface text-gcal-text shadow-xs'
                         : 'text-gcal-textMuted hover:text-gcal-text'
                     }`}
                   >
@@ -464,7 +466,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                     }}
                     className={`h-9 rounded-xl text-[13px] font-medium transition-colors ${
                       authMode === 'signup'
-                        ? 'bg-white text-gcal-text shadow-xs'
+                        ? 'bg-gcal-surface text-gcal-text shadow-xs'
                         : 'text-gcal-textMuted hover:text-gcal-text'
                     }`}
                   >
@@ -476,7 +478,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                   <>
                     <a
                       href="/api/auth/google"
-                      className="w-full h-11 px-4 rounded-2xl border border-gcal-border bg-white hover:bg-gcal-shell text-gcal-text text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors"
+                      className="w-full h-11 px-4 rounded-2xl border border-gcal-border bg-gcal-surface hover:bg-gcal-shell text-gcal-text text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors"
                     >
                       <svg
                         className="w-4 h-4 shrink-0"
@@ -529,7 +531,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                     placeholder="e.g. Kishor"
                     autoComplete="name"
                     disabled={busy}
-                    className="w-full h-10 px-3.5 rounded-xl border border-gcal-border bg-white text-[14px] text-gcal-text focus:outline-none focus:border-gcal-blue focus:ring-2 focus:ring-gcal-blue/20"
+                    className="w-full h-10 px-3.5 rounded-xl border border-gcal-border bg-gcal-surface text-[14px] text-gcal-text focus:outline-none focus:border-gcal-blue focus:ring-2 focus:ring-gcal-blue/20"
                   />
                 </div>
               )}
@@ -550,7 +552,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                   placeholder="e.g. kishor or name@college.edu"
                   autoComplete="username"
                   disabled={busy}
-                  className="w-full h-10 px-3.5 rounded-xl border border-gcal-border bg-white text-[14px] text-gcal-text focus:outline-none focus:border-gcal-blue focus:ring-2 focus:ring-gcal-blue/20"
+                  className="w-full h-10 px-3.5 rounded-xl border border-gcal-border bg-gcal-surface text-[14px] text-gcal-text focus:outline-none focus:border-gcal-blue focus:ring-2 focus:ring-gcal-blue/20"
                 />
               </div>
 
@@ -570,7 +572,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                     placeholder="e.g. K7P9M-3X4WQ"
                     autoComplete="one-time-code"
                     disabled={busy}
-                    className="w-full h-10 px-3.5 rounded-xl border border-gcal-border bg-white font-mono text-[14px] uppercase text-gcal-text focus:outline-none focus:border-gcal-blue focus:ring-2 focus:ring-gcal-blue/20"
+                    className="w-full h-10 px-3.5 rounded-xl border border-gcal-border bg-gcal-surface font-mono text-[14px] uppercase text-gcal-text focus:outline-none focus:border-gcal-blue focus:ring-2 focus:ring-gcal-blue/20"
                   />
                 </div>
               )}
@@ -610,7 +612,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                       authMode === 'login' ? 'current-password' : 'new-password'
                     }
                     disabled={busy}
-                    className="w-full h-10 pl-3.5 pr-10 rounded-xl border border-gcal-border bg-white text-[14px] text-gcal-text focus:outline-none focus:border-gcal-blue focus:ring-2 focus:ring-gcal-blue/20"
+                    className="w-full h-10 pl-3.5 pr-10 rounded-xl border border-gcal-border bg-gcal-surface text-[14px] text-gcal-text focus:outline-none focus:border-gcal-blue focus:ring-2 focus:ring-gcal-blue/20"
                   />
                   <button
                     type="button"
@@ -628,14 +630,16 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
               </div>
 
               {displayedError && (
-                <p className="text-[12px] font-medium text-red-600">{displayedError}</p>
+                <p className="text-[12px] font-medium text-red-600 dark:text-red-400">
+                  {displayedError}
+                </p>
               )}
 
               <div className="flex flex-col gap-2 pt-1">
                 <button
                   type="submit"
                   disabled={busy}
-                  className="w-full h-11 px-4 rounded-2xl bg-gcal-blue hover:bg-gcal-blueBright disabled:opacity-60 text-white text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+                  className="w-full h-11 px-4 rounded-2xl bg-gcal-blue hover:bg-gcal-blueBright disabled:opacity-60 text-gcal-onBlue text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
                 >
                   {busy ? (
                     <>
@@ -670,7 +674,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                   type="button"
                   onClick={handleStayOffline}
                   disabled={busy}
-                  className="w-full h-10 px-4 rounded-2xl border border-gcal-border bg-white hover:bg-gcal-shell text-gcal-textMuted text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+                  className="w-full h-10 px-4 rounded-2xl border border-gcal-border bg-gcal-surface hover:bg-gcal-shell text-gcal-textMuted text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
                 >
                   <CloudOff className="w-4 h-4" />
                   <span>Use offline on this device</span>
@@ -680,7 +684,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
           </div>
         ) : fileSync.status === 'conflict' ? (
           <div className="space-y-3.5">
-            <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-[13px] text-amber-950 leading-relaxed">
+            <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-700/60 text-[13px] text-amber-950 dark:text-amber-100 leading-relaxed">
               This browser has unsynced local changes, and your cloud copy was updated
               elsewhere
               {fileSync.remoteUpdatedAt
@@ -690,7 +694,9 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
             </div>
 
             {displayedError && (
-              <p className="text-[12px] font-medium text-red-600">{displayedError}</p>
+              <p className="text-[12px] font-medium text-red-600 dark:text-red-400">
+                {displayedError}
+              </p>
             )}
 
             <div className="space-y-2">
@@ -698,7 +704,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                 type="button"
                 disabled={busy}
                 onClick={() => void handleResolveConflict('keep-local')}
-                className="w-full h-11 px-4 rounded-2xl bg-gcal-blue hover:bg-gcal-blueBright disabled:opacity-60 text-white text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+                className="w-full h-11 px-4 rounded-2xl bg-gcal-blue hover:bg-gcal-blueBright disabled:opacity-60 text-gcal-onBlue text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
               >
                 <Upload className="w-4 h-4" />
                 <span>Keep this device &amp; upload to cloud</span>
@@ -708,7 +714,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                 type="button"
                 disabled={busy}
                 onClick={() => void handleResolveConflict('use-remote')}
-                className="w-full h-11 px-4 rounded-2xl border border-gcal-border bg-white hover:bg-gcal-shell disabled:opacity-60 text-gcal-text text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+                className="w-full h-11 px-4 rounded-2xl border border-gcal-border bg-gcal-surface hover:bg-gcal-shell disabled:opacity-60 text-gcal-text text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
               >
                 <RefreshCw className="w-4 h-4" />
                 <span>Use cloud copy (discard offline edits)</span>
@@ -719,7 +725,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
           <div className="space-y-3.5">
             {fileSync.user && (
               <div className="px-3.5 py-2.5 rounded-2xl bg-gcal-blueTint/35 border border-gcal-blue/15 flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-full bg-gcal-blue text-white flex items-center justify-center text-[13px] font-semibold shrink-0">
+                <div className="w-8 h-8 rounded-full bg-gcal-blue text-gcal-onBlue flex items-center justify-center text-[13px] font-semibold shrink-0">
                   {fileSync.user.displayName.slice(0, 1).toUpperCase()}
                 </div>
                 <div className="min-w-0">
@@ -735,9 +741,9 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
 
             <div className="px-3.5 py-3 rounded-2xl bg-gcal-shell border border-gcal-borderLight flex items-start gap-2.5 text-[13px]">
               {fileSync.status === 'error' ? (
-                <AlertTriangle className="w-4 h-4 mt-0.5 text-red-600 shrink-0" />
+                <AlertTriangle className="w-4 h-4 mt-0.5 text-red-600 dark:text-red-400 shrink-0" />
               ) : (
-                <CheckCircle2 className="w-4 h-4 mt-0.5 text-[#0b8043] shrink-0" />
+                <CheckCircle2 className="w-4 h-4 mt-0.5 text-gcal-green shrink-0" />
               )}
               <div className="min-w-0">
                 <div className="font-medium text-gcal-text">
@@ -759,7 +765,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
             </div>
 
             {fileSync.storage === 'cloud' && fileSync.user?.hasPassword && (
-              <div className="px-3.5 py-2.5 rounded-2xl bg-white border border-gcal-borderLight flex items-center justify-between gap-2">
+              <div className="px-3.5 py-2.5 rounded-2xl bg-gcal-surface border border-gcal-borderLight flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-[12px] font-medium text-gcal-text flex items-center gap-1.5">
                     <KeyRound className="w-3.5 h-3.5 text-gcal-blue shrink-0" />
@@ -783,7 +789,9 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
             )}
 
             {displayedError && fileSync.status !== 'error' && (
-              <p className="text-[12px] font-medium text-red-600">{displayedError}</p>
+              <p className="text-[12px] font-medium text-red-600 dark:text-red-400">
+                {displayedError}
+              </p>
             )}
 
             <div className="space-y-2">
@@ -791,7 +799,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                 type="button"
                 disabled={busy}
                 onClick={() => void handleManualRefresh()}
-                className="w-full h-11 px-4 rounded-2xl bg-gcal-blue hover:bg-gcal-blueBright disabled:opacity-60 text-white text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+                className="w-full h-11 px-4 rounded-2xl bg-gcal-blue hover:bg-gcal-blueBright disabled:opacity-60 text-gcal-onBlue text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
               >
                 {busy ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -806,7 +814,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                   type="button"
                   disabled={busy}
                   onClick={() => void handleLogout()}
-                  className="w-full h-10 px-4 rounded-2xl border border-gcal-border bg-white hover:bg-gcal-shell text-gcal-textMuted text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+                  className="w-full h-10 px-4 rounded-2xl border border-gcal-border bg-gcal-surface hover:bg-gcal-shell text-gcal-textMuted text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
                 >
                   <LogOut className="w-4 h-4" />
                   <span>Sign out &amp; clear browser data</span>

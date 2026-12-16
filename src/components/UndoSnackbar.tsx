@@ -45,7 +45,7 @@ export function UndoSnackbar({ item, onDismiss }: UndoSnackbarProps) {
       aria-live="polite"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-24px)] bg-[#303134] text-[#f1f3f4] rounded-[6px] shadow-gcal-event-active pl-4 pr-2.5 py-2 flex items-center gap-3 text-[13px]"
+      className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-24px)] bg-[#303134] text-[#f1f3f4] border border-transparent dark:border-white/15 rounded-[6px] shadow-gcal-event-active pl-4 pr-2.5 py-2 flex items-center gap-3 text-[13px]"
     >
       <span className="truncate">{item.message}</span>
       <button

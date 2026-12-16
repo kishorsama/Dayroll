@@ -132,7 +132,7 @@ export function PwaUpdateBanner() {
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-24 sm:bottom-5 left-1/2 -translate-x-1/2 sm:left-auto sm:right-5 sm:translate-x-0 z-[60] w-[min(calc(100vw-24px),360px)] rounded-2xl bg-white shadow-gcal-popover ring-1 ring-black/[0.08] border border-gcal-borderLight px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+      className="fixed bottom-24 sm:bottom-5 left-1/2 -translate-x-1/2 sm:left-auto sm:right-5 sm:translate-x-0 z-[60] w-[min(calc(100vw-24px),360px)] rounded-2xl bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.08] dark:ring-white/10 border border-gcal-borderLight px-3.5 py-2.5 flex items-center justify-between gap-2.5"
     >
       <div className="flex items-center gap-2.5 min-w-0">
         <span className="w-8 h-8 rounded-full bg-gcal-blueTint text-gcal-blue flex items-center justify-center shrink-0">
@@ -153,7 +153,7 @@ export function PwaUpdateBanner() {
           type="button"
           disabled={updating}
           onClick={handleUpdate}
-          className="h-8 px-3.5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[12px] font-medium transition-colors disabled:opacity-65 whitespace-nowrap"
+          className="h-8 px-3.5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[12px] font-medium transition-colors disabled:opacity-65 whitespace-nowrap"
         >
           {updating ? 'Updating…' : 'Update now'}
         </button>

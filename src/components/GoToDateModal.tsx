@@ -36,7 +36,7 @@ export function GoToDateModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30 dark:bg-black/60"
       onClick={onClose}
     >
       <div
@@ -44,7 +44,7 @@ export function GoToDateModal({
         aria-modal="true"
         aria-labelledby="goto-date-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xs rounded-[28px] bg-white shadow-gcal-popover ring-1 ring-black/[0.04] p-5"
+        className="w-full max-w-xs rounded-[28px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 p-5"
       >
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
@@ -74,7 +74,7 @@ export function GoToDateModal({
               value={dateStr}
               onChange={(e) => setDateStr(e.target.value)}
               required
-              className="w-full h-10 px-3 rounded-xl border border-gcal-border bg-gcal-shell text-[14px] focus:outline-none focus:border-gcal-blue"
+              className="w-full h-10 px-3 rounded-xl border border-gcal-border bg-gcal-shell text-gcal-text text-[14px] focus:outline-none focus:border-gcal-blue"
             />
           </div>
 
@@ -99,7 +99,7 @@ export function GoToDateModal({
               </button>
               <button
                 type="submit"
-                className="h-9 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium"
+                className="h-9 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium"
               >
                 Go
               </button>

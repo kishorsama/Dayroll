@@ -19,6 +19,7 @@ import {
   type SemesterSummaryItem,
 } from '../utils/attendance';
 import { DEFAULT_SUBJECT_COLOR } from '../utils/colors';
+import { useTheme } from '../utils/theme';
 import { formatShortDateLabel } from '../utils/time';
 
 interface DashboardViewProps {
@@ -51,12 +52,13 @@ export function DashboardView({
   onQuickLog,
 }: DashboardViewProps) {
   const { overall, bySubject } = summary;
+  const { isDark } = useTheme();
   const overallGuidance = getTargetGuidance(
     overall.attendedPoints,
     overall.heldPoints,
     targetPercentage
   );
-  const overallGrade = getAttendanceGrade(overall.percentage, targetPercentage);
+  const overallGrade = getAttendanceGrade(overall.percentage, targetPercentage, isDark);
   const thresholds = getAttendanceGradeThresholds(targetPercentage);
   const activeSemProgress = activeSemester
     ? getSemesterProgress(activeSemester, todayStr)
@@ -89,7 +91,7 @@ export function DashboardView({
   ];
 
   return (
-    <div className="flex-1 min-w-0 min-h-0 overflow-y-auto gcal-scroll bg-white rounded-[24px] border border-gcal-border/80 shadow-[0_1px_2px_rgba(60,64,67,0.08)] p-4 sm:p-6">
+    <div className="flex-1 min-w-0 min-h-0 overflow-y-auto gcal-scroll bg-gcal-surface rounded-[24px] border border-gcal-border/80 shadow-[0_1px_2px_rgba(60,64,67,0.08)] p-4 sm:p-6">
       <div className="max-w-5xl mx-auto space-y-6">
         {/* Semester Scope Switcher Bar */}
         <div className="flex items-center justify-between flex-wrap gap-2">
@@ -102,8 +104,8 @@ export function DashboardView({
               onClick={() => void onSelectSemester(null)}
               className={`h-8 px-3 rounded-full text-[12px] font-medium transition-colors border ${
                 !activeSemester
-                  ? 'bg-[#c2e7ff] border-[#747775]/40 text-[#001d35]'
-                  : 'bg-white border-gcal-border text-gcal-textMuted hover:bg-gcal-hover'
+                  ? 'bg-gcal-selectedBg border-gcal-border text-gcal-selectedText'
+                  : 'bg-gcal-surface border-gcal-border text-gcal-textMuted hover:bg-gcal-hover'
               }`}
             >
               All time
@@ -118,8 +120,8 @@ export function DashboardView({
                   title={`${sem.start_date} – ${sem.end_date}`}
                   className={`h-8 px-3 rounded-full text-[12px] font-medium transition-colors border ${
                     isSelected
-                      ? 'bg-[#c2e7ff] border-[#747775]/40 text-[#001d35]'
-                      : 'bg-white border-gcal-border text-gcal-textMuted hover:bg-gcal-hover'
+                      ? 'bg-gcal-selectedBg border-gcal-border text-gcal-selectedText'
+                      : 'bg-gcal-surface border-gcal-border text-gcal-textMuted hover:bg-gcal-hover'
                   }`}
                 >
                   {sem.name}
@@ -139,7 +141,7 @@ export function DashboardView({
         </div>
 
         {/* Overall Attendance Hero Card */}
-        <div className="rounded-3xl bg-[#f0f4f9] border border-gcal-borderLight p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+        <div className="rounded-3xl bg-gcal-surfaceAlt border border-gcal-borderLight p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2 flex-wrap text-[12px] font-medium uppercase tracking-wider text-gcal-textMuted">
               <span>
@@ -151,7 +153,7 @@ export function DashboardView({
                 · Target {targetPercentage}%
               </span>
               {activeSemProgress && (
-                <span className="normal-case tracking-normal px-2 py-0.5 rounded-full bg-white text-[11px] font-medium text-gcal-text border border-gcal-borderLight">
+                <span className="normal-case tracking-normal px-2 py-0.5 rounded-full bg-gcal-surface text-[11px] font-medium text-gcal-text border border-gcal-borderLight">
                   {activeSemProgress.status === 'active'
                     ? `Day ${activeSemProgress.elapsedDays} of ${activeSemProgress.totalDays}`
                     : activeSemProgress.status === 'upcoming'
@@ -205,7 +207,7 @@ export function DashboardView({
                 </span>
               )}
               {overall.excludedPoints > 0 && (
-                <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-white text-gcal-textMuted text-[12px] border border-gcal-borderLight">
+                <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-gcal-surface text-gcal-textMuted text-[12px] border border-gcal-borderLight">
                   {formatPoints(overall.excludedPoints)} pts excluded
                 </span>
               )}
@@ -216,12 +218,12 @@ export function DashboardView({
             <button
               type="button"
               onClick={onQuickLog}
-              className="h-10 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium inline-flex items-center justify-center gap-1.5"
+              className="h-10 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium inline-flex items-center justify-center gap-1.5"
             >
               <Plus className="w-4 h-4" /> Log session
             </button>
             <div className="w-full sm:w-56">
-              <div className="h-2.5 rounded-full bg-white overflow-hidden relative border border-gcal-borderLight">
+              <div className="h-2.5 rounded-full bg-gcal-surface overflow-hidden relative border border-gcal-borderLight">
                 <div
                   className="h-full rounded-full transition-all"
                   style={{
@@ -231,13 +233,13 @@ export function DashboardView({
                 />
                 {thresholds.good > 0 && (
                   <div
-                    className="absolute top-0 bottom-0 w-px bg-[#9a5200]/45"
+                    className="absolute top-0 bottom-0 w-px bg-[#9a5200]/45 dark:bg-[#fdd663]/55"
                     style={{ left: `${thresholds.good}%` }}
                     title={`Good (${thresholds.good}%)`}
                   />
                 )}
                 <div
-                  className="absolute top-0 bottom-0 w-0.5 bg-[#1f1f1f]/60"
+                  className="absolute top-0 bottom-0 w-0.5 bg-gcal-text/60"
                   style={{ left: `${targetPercentage}%` }}
                   title={`Target ${targetPercentage}%`}
                 />
@@ -265,7 +267,7 @@ export function DashboardView({
               {semesterSummaries.map((item) => {
                 const { semester } = item;
                 const isSelected = activeSemester?.id === semester.id;
-                const semGrade = getAttendanceGrade(item.percentage, targetPercentage);
+                const semGrade = getAttendanceGrade(item.percentage, targetPercentage, isDark);
                 const semProgress = getSemesterProgress(semester, todayStr);
 
                 return (
@@ -278,7 +280,7 @@ export function DashboardView({
                     className={`text-left rounded-2xl border p-4 transition-all ${
                       isSelected
                         ? 'border-gcal-blue bg-gcal-blueTint/20 ring-1 ring-gcal-blue'
-                        : 'border-gcal-border bg-white hover:bg-gcal-shell/60'
+                        : 'border-gcal-border bg-gcal-surface hover:bg-gcal-shell/60'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -288,7 +290,7 @@ export function DashboardView({
                             {semester.name}
                           </span>
                           {semProgress.status === 'active' && (
-                            <span className="px-1.5 py-[1px] rounded-full bg-[#e6f4ea] text-[#0b8043] text-[10px] font-semibold">
+                            <span className="px-1.5 py-[1px] rounded-full bg-gcal-greenBg text-gcal-green text-[10px] font-semibold">
                               Current
                             </span>
                           )}
@@ -370,7 +372,7 @@ export function DashboardView({
               <button
                 type="button"
                 onClick={onOpenManageSubjects}
-                className="h-9 px-4 rounded-full bg-gcal-blue text-white text-[13px] font-medium"
+                className="h-9 px-4 rounded-full bg-gcal-blue text-gcal-onBlue text-[13px] font-medium"
               >
                 Add subject
               </button>
@@ -380,7 +382,7 @@ export function DashboardView({
               {bySubject.map((stat) => {
                 const { subject } = stat;
                 const isDisabled = subject.disabled_mode !== 'none';
-                const grade = getAttendanceGrade(stat.percentage, targetPercentage);
+                const grade = getAttendanceGrade(stat.percentage, targetPercentage, isDark);
                 const guidance = getTargetGuidance(
                   stat.attendedPoints,
                   stat.heldPoints,
@@ -393,7 +395,7 @@ export function DashboardView({
                     className={`rounded-2xl border p-4 transition-colors ${
                       isDisabled
                         ? 'bg-gcal-shell/80 border-gcal-borderLight'
-                        : 'bg-white border-gcal-border'
+                        : 'bg-gcal-surface border-gcal-border'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-3">
@@ -418,7 +420,7 @@ export function DashboardView({
                             </span>
                           )}
                           {subject.disabled_mode === 'from_date' && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[11px]">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-700/60 text-[11px]">
                               <CalendarOff className="w-3 h-3" /> Off ≥ {subject.disabled_from}
                             </span>
                           )}
@@ -455,13 +457,13 @@ export function DashboardView({
                       />
                       {thresholds.good > 0 && (
                         <div
-                          className="absolute top-0 bottom-0 w-px bg-[#9a5200]/35"
+                          className="absolute top-0 bottom-0 w-px bg-[#9a5200]/35 dark:bg-[#fdd663]/45"
                           style={{ left: `${thresholds.good}%` }}
                           title={`Good (${thresholds.good}%)`}
                         />
                       )}
                       <div
-                        className="absolute top-0 bottom-0 w-0.5 bg-[#1f1f1f]/45"
+                        className="absolute top-0 bottom-0 w-0.5 bg-gcal-text/45"
                         style={{ left: `${targetPercentage}%` }}
                         title={`Target ${targetPercentage}%`}
                       />

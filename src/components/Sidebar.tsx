@@ -7,10 +7,12 @@ import {
   Cloud,
   DatabaseBackup,
   HelpCircle,
+  Moon,
   MoreVertical,
   Plus,
   Settings,
   SlidersHorizontal,
+  Sun,
 } from 'lucide-react';
 import type { FileSyncState } from '../db/fileSync';
 import type { Semester, Status, Subject } from '../types';
@@ -21,6 +23,7 @@ import {
   getReadableTextColor,
   SUBJECT_SWATCHES,
 } from '../utils/colors';
+import { useTheme } from '../utils/theme';
 import { formatShortDateLabel } from '../utils/time';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { MiniCalendar } from './MiniCalendar';
@@ -84,11 +87,12 @@ export function Sidebar({
   const [addingSubject, setAddingSubject] = useState(false);
   const [newSubjectName, setNewSubjectName] = useState('');
   const [colorMenuSubjectId, setColorMenuSubjectId] = useState<string | null>(null);
+  const { isDark, toggleTheme } = useTheme();
 
   if (!open) return null;
 
   const overallPct = summary.overall.percentage;
-  const overallGrade = getAttendanceGrade(overallPct, targetPercentage);
+  const overallGrade = getAttendanceGrade(overallPct, targetPercentage, isDark);
 
   const handleCreateSubject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -110,7 +114,7 @@ export function Sidebar({
             onCloseMobile();
           }}
           title="Log session (c)"
-          className="h-14 pl-4 pr-6 rounded-2xl bg-white hover:bg-[#edf2fa] shadow-gcal-fab text-[14px] font-medium text-gcal-text inline-flex items-center gap-3 transition-all active:scale-[0.98]"
+          className="h-14 pl-4 pr-6 rounded-2xl bg-gcal-elevated hover:bg-gcal-hover shadow-gcal-fab border border-gcal-borderLight/60 dark:border-gcal-border text-[14px] font-medium text-gcal-text inline-flex items-center gap-3 transition-all active:scale-[0.98]"
         >
           <Plus className="w-6 h-6 text-gcal-blueBright" />
           <span>Log session</span>
@@ -131,7 +135,7 @@ export function Sidebar({
       </div>
 
       {/* Compact Overall Summary + Semester Scope */}
-      <div className="mx-1 mb-4 px-3 py-2.5 rounded-xl bg-white border border-gcal-borderLight space-y-2">
+      <div className="mx-1 mb-4 px-3 py-2.5 rounded-xl bg-gcal-surface border border-gcal-borderLight space-y-2">
         {semesters.length > 0 ? (
           <div className="space-y-1 pb-1.5 border-b border-gcal-borderLight">
             <div className="flex items-center gap-1.5">
@@ -246,11 +250,11 @@ export function Sidebar({
                   value={newSubjectName}
                   onChange={(e) => setNewSubjectName(e.target.value)}
                   placeholder="Subject name..."
-                  className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                  className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
                 />
                 <button
                   type="submit"
-                  className="h-8 px-2.5 rounded-lg bg-gcal-blue text-white text-[12px] font-medium hover:bg-gcal-blueBright"
+                  className="h-8 px-2.5 rounded-lg bg-gcal-blue text-gcal-onBlue text-[12px] font-medium hover:bg-gcal-blueBright"
                 >
                   Add
                 </button>
@@ -330,7 +334,9 @@ export function Sidebar({
                     <div className="flex items-center gap-1 shrink-0">
                       <span
                         className="text-[11px] font-medium tabular-nums"
-                        style={{ color: getAttendanceGrade(pct, targetPercentage).textHex }}
+                        style={{
+                          color: getAttendanceGrade(pct, targetPercentage, isDark).textHex,
+                        }}
                       >
                         {formatPercentage(pct)}
                       </span>
@@ -355,7 +361,7 @@ export function Sidebar({
                   </div>
 
                   {isColorMenuOpen && (
-                    <div className="mx-2 mb-1.5 mt-0.5 p-2 rounded-xl bg-white border border-gcal-borderLight shadow-sm">
+                    <div className="mx-2 mb-1.5 mt-0.5 p-2 rounded-xl bg-gcal-elevated border border-gcal-borderLight shadow-sm">
                       <ColorSwatchPicker
                         swatches={SUBJECT_SWATCHES}
                         value={subjColor}
@@ -413,7 +419,7 @@ export function Sidebar({
                   type="button"
                   onClick={() => onOpenManageTab('statuses')}
                   title={`${st.label} (${st.category})`}
-                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white border border-gcal-borderLight text-[11px] font-medium text-gcal-text hover:bg-gcal-surfaceAlt"
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-gcal-surface border border-gcal-borderLight text-[11px] font-medium text-gcal-text hover:bg-gcal-surfaceAlt"
                 >
                   <span
                     className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -429,6 +435,31 @@ export function Sidebar({
 
       {/* Mobile-only settings & account actions (moved out of top bar on < 640px) */}
       <div className="sm:hidden mt-2 pt-3 border-t border-gcal-borderLight space-y-0.5">
+        <button
+          type="button"
+          onClick={() => toggleTheme()}
+          role="switch"
+          aria-checked={isDark}
+          className="w-full px-2 py-2 rounded-lg flex items-center justify-between gap-2 text-left text-[13px] text-gcal-text hover:bg-gcal-hover/70 transition-colors"
+        >
+          <span className="flex items-center gap-2.5 min-w-0">
+            {isDark ? (
+              <Sun className="w-4 h-4 text-gcal-blue shrink-0" />
+            ) : (
+              <Moon className="w-4 h-4 text-gcal-textMuted shrink-0" />
+            )}
+            <span>Night mode</span>
+          </span>
+          <span
+            className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors ${
+              isDark
+                ? 'bg-gcal-selectedBg text-gcal-selectedText'
+                : 'bg-gcal-surfaceAlt text-gcal-textSubtle'
+            }`}
+          >
+            {isDark ? 'On' : 'Off'}
+          </span>
+        </button>
         {[
           { label: 'Settings & Slots', Icon: Settings, onClick: onOpenSettings },
           { label: 'Backup & Restore', Icon: DatabaseBackup, onClick: onOpenBackup },
@@ -481,7 +512,7 @@ export function Sidebar({
       {/* Mobile overlay drawer */}
       <div className="lg:hidden fixed inset-0 z-40 flex">
         <div
-          className="fixed inset-0 bg-black/25"
+          className="fixed inset-0 bg-black/25 dark:bg-black/60"
           onClick={onCloseMobile}
           aria-hidden="true"
         />

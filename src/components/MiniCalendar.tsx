@@ -101,7 +101,7 @@ export function MiniCalendar({
                   onClick={() => onSelectDate(cell.date)}
                   className={`mx-auto w-6 h-6 rounded-full text-[11px] flex items-center justify-center transition-colors tabular-nums ${
                     isToday
-                      ? 'bg-gcal-blue text-white font-semibold'
+                      ? 'bg-gcal-blue text-gcal-onBlue font-semibold'
                       : isAnchor
                         ? 'bg-gcal-blueTint text-gcal-blue font-semibold'
                         : cell.inMonth
