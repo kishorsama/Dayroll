@@ -431,6 +431,37 @@ export function isDateInSemester(
   return dateStr >= semester.start_date && dateStr <= semester.end_date;
 }
 
+/**
+ * Resolves the subject_id after a session popover date change.
+ * Existing or duplicated sessions preserve their original subject across date edits.
+ */
+export function resolveSubjectIdOnDateChange({
+  nextDate,
+  currentSubjectId,
+  preserveExistingSubject,
+  subjects,
+  semesters,
+  activeSemester,
+}: {
+  nextDate: string;
+  currentSubjectId: string;
+  preserveExistingSubject: boolean;
+  subjects: Subject[];
+  semesters: Semester[];
+  activeSemester: Semester | null;
+}): string {
+  if (preserveExistingSubject || !/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+    return currentSubjectId;
+  }
+  const nextSem = semesters.find((sem) => isDateInSemester(nextDate, sem)) ?? activeSemester;
+  const nextPool = filterSubjectsBySemester(subjects, nextSem?.id ?? null);
+  if (currentSubjectId && nextPool.some((s) => s.id === currentSubjectId)) {
+    return currentSubjectId;
+  }
+  const fallback = nextPool.find((s) => s.disabled_mode === 'none') ?? nextPool[0];
+  return fallback?.id ?? '';
+}
+
 export function filterSessionsBySemester(
   sessions: Session[],
   semester?: Pick<Semester, 'start_date' | 'end_date'> | null

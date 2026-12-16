@@ -681,14 +681,20 @@ export function App() {
         }}
         onDraftChange={handleDraftChange}
         onSave={async (payload) => {
+          const { isDuplicate, ...sessionInput } = payload;
           const existing =
-            payload.id !== undefined
-              ? sessions.find((s) => s.id === payload.id)
+            sessionInput.id !== undefined
+              ? sessions.find((s) => s.id === sessionInput.id)
               : undefined;
-          const saved = await saveSession(payload);
+          const saved = await saveSession(sessionInput);
           if (existing) {
             const snapshot = { ...existing };
             showUndo('Session updated', () => restoreSession(snapshot));
+          } else if (isDuplicate) {
+            showUndo(
+              `Session duplicated to ${formatShortDateLabel(saved.date)}, ${saved.start_time}`,
+              () => deleteSession(saved.id)
+            );
           } else {
             showUndo('Session logged', () => deleteSession(saved.id));
           }

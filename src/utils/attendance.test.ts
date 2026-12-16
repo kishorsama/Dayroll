@@ -15,6 +15,7 @@ import {
   isDateInSemester,
   isSessionExcludedBySubject,
   isSubjectInSemester,
+  resolveSubjectIdOnDateChange,
   sortSubjectsAlphabetically,
 } from './attendance';
 import {
@@ -485,6 +486,59 @@ describe('attendance calculation engine', () => {
     const summaries = calculateSemesterSummaries(sessions, scopedSubjects, statuses, semesters);
     expect(summaries[0]).toMatchObject({ attendedPoints: 2, heldPoints: 2, percentage: 100 });
     expect(summaries[1]).toMatchObject({ attendedPoints: 1, heldPoints: 2, percentage: 50 });
+  });
+
+  it('preserves existing/duplicated subject on date edits and recovers from empty-semester intermediate dates', () => {
+    const semesters: Semester[] = [
+      { id: 'sem-7', name: 'Sem 7', start_date: '2026-06-15', end_date: '2026-12-01', created_at: 1 },
+      { id: 'sem-8', name: 'Sem 8', start_date: '2026-12-07', end_date: '2027-04-30', created_at: 2 },
+    ];
+    const sem8Subjects: Subject[] = [
+      { id: 'aai', name: 'AAI', color: '#fb8c00', semester_id: 'sem-8', disabled_mode: 'none', disabled_from: null, created_at: 1 },
+      { id: 'dl-lab', name: 'DL Lab', color: '#3949ab', semester_id: 'sem-8', disabled_mode: 'none', disabled_from: null, created_at: 2 },
+    ];
+
+    // Edit/duplicate flow preserves DL Lab even if date passes through empty Sem 7 (2026-12-01)
+    const step1 = resolveSubjectIdOnDateChange({
+      nextDate: '2026-12-01',
+      currentSubjectId: 'dl-lab',
+      preserveExistingSubject: true,
+      subjects: sem8Subjects,
+      semesters,
+      activeSemester: semesters[1],
+    });
+    expect(step1).toBe('dl-lab');
+
+    const step2 = resolveSubjectIdOnDateChange({
+      nextDate: '2026-12-10',
+      currentSubjectId: step1,
+      preserveExistingSubject: true,
+      subjects: sem8Subjects,
+      semesters,
+      activeSemester: semesters[1],
+    });
+    expect(step2).toBe('dl-lab');
+
+    // Create flow clears on empty Sem 7 and recovers to Sem 8 fallback when valid date returns
+    const createEmptySem = resolveSubjectIdOnDateChange({
+      nextDate: '2026-12-01',
+      currentSubjectId: 'dl-lab',
+      preserveExistingSubject: false,
+      subjects: sem8Subjects,
+      semesters,
+      activeSemester: semesters[1],
+    });
+    expect(createEmptySem).toBe('');
+
+    const createRecovered = resolveSubjectIdOnDateChange({
+      nextDate: '2026-12-10',
+      currentSubjectId: createEmptySem,
+      preserveExistingSubject: false,
+      subjects: sem8Subjects,
+      semesters,
+      activeSemester: semesters[1],
+    });
+    expect(createRecovered).toBe('aai');
   });
 });
 

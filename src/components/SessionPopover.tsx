@@ -8,7 +8,7 @@ import {
   useFloating,
   useInteractions,
 } from '@floating-ui/react';
-import { Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { Copy, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import type {
   Semester,
   Session,
@@ -18,7 +18,11 @@ import type {
   Subject,
   WeightingMode,
 } from '../types';
-import { filterSubjectsBySemester, isDateInSemester } from '../utils/attendance';
+import {
+  filterSubjectsBySemester,
+  isDateInSemester,
+  resolveSubjectIdOnDateChange,
+} from '../utils/attendance';
 import {
   CATEGORY_DEFAULT_COLOR,
   CATEGORY_META,
@@ -74,6 +78,7 @@ interface SessionPopoverProps {
     status_id: string;
     points: number;
     note?: string;
+    isDuplicate?: boolean;
   }) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onQuickCreateSubject: (
@@ -160,6 +165,7 @@ function SessionPopoverContent({
   const [pointsOverridden, setPointsOverridden] = useState(isEdit);
   const [hasManualPointsEdit, setHasManualPointsEdit] = useState(isInitialCustomPoints);
   const [note, setNote] = useState(() => (isEdit ? editSession?.note ?? '' : ''));
+  const [isDuplicating, setIsDuplicating] = useState(false);
   const [error, setError] = useState('');
 
   const popoverSemester = useMemo(
@@ -275,6 +281,7 @@ function SessionPopoverContent({
   const { getFloatingProps } = useInteractions([dismiss]);
 
   const handleSubjectChange = (nextSubjectId: string, nextSubjectObj?: Subject) => {
+    setError('');
     setSubjectId(nextSubjectId);
     const subj = nextSubjectObj ?? subjects.find((s) => s.id === nextSubjectId);
     const nextMode = getDefaultWeightModeForSubject(subj?.name);
@@ -305,18 +312,22 @@ function SessionPopoverContent({
   };
 
   const handleDateChange = (nextDate: string) => {
+    setError('');
     setDate(nextDate);
-    if (isEdit) return;
-    const nextSem = semesters.find((sem) => isDateInSemester(nextDate, sem)) ?? activeSemester;
-    const nextPool = filterSubjectsBySemester(subjects, nextSem?.id ?? null);
-    if (subjectId && !nextPool.some((s) => s.id === subjectId)) {
-      const fallback =
-        nextPool.find((s) => s.disabled_mode === 'none') ?? nextPool[0];
-      if (fallback) {
-        handleSubjectChange(fallback.id, fallback);
-      } else {
-        setSubjectId('');
-      }
+    const resolvedId = resolveSubjectIdOnDateChange({
+      nextDate,
+      currentSubjectId: subjectId,
+      preserveExistingSubject: isEdit,
+      subjects,
+      semesters,
+      activeSemester,
+    });
+    if (resolvedId === subjectId) return;
+    if (resolvedId) {
+      const found = subjects.find((s) => s.id === resolvedId);
+      handleSubjectChange(resolvedId, found);
+    } else {
+      setSubjectId('');
     }
   };
 
@@ -363,7 +374,7 @@ function SessionPopoverContent({
     }
 
     await onSave({
-      id: state.mode === 'edit' ? state.session?.id : undefined,
+      id: isEdit && !isDuplicating ? state.session?.id : undefined,
       date,
       start_time: startTime,
       end_time: endTime,
@@ -372,6 +383,7 @@ function SessionPopoverContent({
       status_id: statusId,
       points: parsedPts,
       note,
+      isDuplicate: isDuplicating,
     });
     onClose();
   };
@@ -401,12 +413,23 @@ function SessionPopoverContent({
         className="z-50 w-[min(94vw,410px)] max-h-[88vh] overflow-y-auto gcal-scroll rounded-[28px] bg-[#f0f4f9] shadow-gcal-popover ring-1 ring-black/[0.04] p-4 max-sm:fixed max-sm:!left-1/2 max-sm:!top-1/2 max-sm:!-translate-x-1/2 max-sm:!-translate-y-1/2 max-sm:!transform"
       >
         {/* Header */}
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="text-[15px] font-medium text-gcal-text">
-            {state.mode === 'edit' ? 'Edit session' : 'Log session'}
-          </h2>
-          <div className="flex items-center gap-1">
-            {state.mode === 'edit' && state.session && (
+        <div className="flex items-start justify-between gap-2 mb-3">
+          <div>
+            <h2 className="text-[15px] font-medium text-gcal-text leading-tight">
+              {isDuplicating
+                ? 'Duplicate session'
+                : state.mode === 'edit'
+                  ? 'Edit session'
+                  : 'Log session'}
+            </h2>
+            {isDuplicating && (
+              <p className="text-[11px] font-medium text-[#0b8043] mt-0.5">
+                Creating a copy — original stays unchanged
+              </p>
+            )}
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            {state.mode === 'edit' && state.session && !isDuplicating && (
               <button
                 type="button"
                 onClick={async () => {
@@ -529,12 +552,14 @@ function SessionPopoverContent({
                 onChange={(e) => handleSubjectChange(e.target.value)}
                 className="flex-1 h-9 px-2.5 rounded-lg border border-gcal-border bg-gcal-shell text-[13px] focus:outline-none focus:border-gcal-blue"
               >
-                {selectableSubjects.length === 0 && (
+                {selectableSubjects.length === 0 ? (
                   <option value="">
                     {popoverSemester
                       ? `No subjects in ${popoverSemester.name} yet`
                       : 'No subjects yet'}
                   </option>
+                ) : (
+                  !subjectId && <option value="">Select a subject...</option>
                 )}
                 {selectableSubjects.map((s) => {
                   const semLabel =
@@ -777,20 +802,50 @@ function SessionPopoverContent({
 
           {error && <p className="text-[12px] text-red-600 font-medium">{error}</p>}
 
-          <div className="flex justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-9 px-4 rounded-full text-[13px] font-medium text-gcal-textMuted hover:bg-gcal-hover"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="h-9 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium transition-colors"
-            >
-              Save
-            </button>
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <div>
+              {isEdit && !isDuplicating && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError('');
+                    setIsDuplicating(true);
+                  }}
+                  title="Duplicate this session"
+                  className="h-9 px-3 rounded-full border border-gcal-border bg-white hover:bg-gcal-hover text-[13px] font-medium text-gcal-text inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Copy className="w-3.5 h-3.5 text-gcal-textMuted" />
+                  <span>Duplicate</span>
+                </button>
+              )}
+              {isEdit && isDuplicating && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError('');
+                    setIsDuplicating(false);
+                  }}
+                  className="h-9 px-3 rounded-full text-[13px] font-medium text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+                >
+                  Back
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="h-9 px-4 rounded-full text-[13px] font-medium text-gcal-textMuted hover:bg-gcal-hover"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="h-9 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium transition-colors"
+              >
+                {isDuplicating ? 'Save copy' : 'Save'}
+              </button>
+            </div>
           </div>
         </form>
       </div>
