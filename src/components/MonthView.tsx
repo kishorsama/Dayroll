@@ -27,6 +27,7 @@ import {
   consumeSuppressedClick,
   startPointerDrag,
 } from '../utils/pointerDrag';
+import { usePeriodSwipe } from '../utils/periodSwipe';
 import type {
   TimelineCreateRequest,
   TimelineEditRequest,
@@ -50,6 +51,8 @@ interface MonthViewProps {
   onRequestEdit: (req: TimelineEditRequest) => void;
   onUpdateSessionDate: (req: TimelineSessionUpdateRequest) => void | Promise<void>;
   onOpenWeekForDate: (date: Date) => void;
+  onPrevPeriod?: () => void;
+  onNextPeriod?: () => void;
 }
 
 const MONTH_SHORT = [
@@ -84,12 +87,18 @@ export function MonthView({
   onRequestEdit,
   onUpdateSessionDate,
   onOpenWeekForDate,
+  onPrevPeriod,
+  onNextPeriod,
 }: MonthViewProps) {
   const year = anchorDate.getFullYear();
   const month = anchorDate.getMonth();
   const anchorStr = formatLocalDate(anchorDate);
   const monthKey = `${year}-${String(month + 1).padStart(2, '0')}`;
   const monthTransition = usePeriodTransition(monthKey);
+  const summarySwipeHandlers = usePeriodSwipe({
+    onPrevPeriod,
+    onNextPeriod,
+  });
 
   const [overflowDay, setOverflowDay] = useState<{
     dateStr: string;
@@ -314,7 +323,10 @@ export function MonthView({
       className="flex-1 min-w-0 min-h-0 flex flex-col bg-white rounded-[24px] border border-gcal-border/80 overflow-hidden shadow-[0_1px_2px_rgba(60,64,67,0.08)] touch-callout-none select-none relative"
     >
       {/* Compact Month Attendance Summary Strip */}
-      <div className="px-4 py-2 border-b border-gcal-borderLight bg-gcal-shell/60 flex items-center justify-between gap-3 flex-wrap shrink-0">
+      <div
+        {...summarySwipeHandlers}
+        className="px-4 py-2 border-b border-gcal-borderLight bg-gcal-shell/60 flex items-center justify-between gap-3 flex-wrap shrink-0 touch-pan-y"
+      >
         <div className="flex items-center gap-3 flex-wrap text-[12px]">
           <div className="flex items-center gap-2">
             <span className="text-gcal-textMuted font-medium">Month attendance:</span>

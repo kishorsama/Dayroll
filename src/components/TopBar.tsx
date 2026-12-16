@@ -18,6 +18,7 @@ import {
 import type { FileSyncState } from '../db/fileSync';
 import { usePeriodTransition } from '../hooks/usePeriodTransition';
 import type { ViewMode } from '../types';
+import { usePeriodSwipe } from '../utils/periodSwipe';
 import {
   formatLocalDate,
   formatMonthYear,
@@ -104,6 +105,10 @@ export function TopBar({
   const compactTitleText = formatCompactTitle(isMonth, anchorDate, weekDates);
   const prevLabel = isMonth ? 'Previous month' : 'Previous week';
   const nextLabel = isMonth ? 'Next month' : 'Next week';
+  const titleSwipeHandlers = usePeriodSwipe({
+    onPrevPeriod,
+    onNextPeriod,
+  });
 
   return (
     <header className="h-14 sm:h-16 px-2 sm:px-4 flex items-center justify-between gap-2 bg-gcal-shell shrink-0 select-none">
@@ -142,42 +147,58 @@ export function TopBar({
           Today
         </button>
 
-        <div className="flex items-center shrink-0">
+        <div
+          {...titleSwipeHandlers}
+          className="flex items-center sm:gap-0.5 min-w-0 touch-pan-y"
+        >
           <button
             type="button"
             onClick={onPrevPeriod}
             aria-label={prevLabel}
             title={`${prevLabel} (k or p)`}
-            className="w-7 h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+            className="w-7 h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover active:bg-gcal-surfaceAlt transition-colors shrink-0"
           >
             <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
+
+          {/* Desktop: keep Prev/Next paired to the left of the title */}
           <button
             type="button"
             onClick={onNextPeriod}
             aria-label={nextLabel}
             title={`${nextLabel} (j or n)`}
-            className="w-7 h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+            className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors shrink-0"
           >
-            <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" />
+            <ChevronRight className="w-5 h-5" />
           </button>
-        </div>
 
-        <div className="flex items-center gap-2 min-w-0">
-          <h1
-            key={titleTransition.transitionKey}
-            className={`text-[15px] sm:text-[19px] lg:text-[21px] font-normal text-[#3c4043] truncate ${
-              titleTransition.transitionKey > 0 ? 'animate-gcal-title-fade' : ''
-            }`}
+          <div className="flex items-center gap-2 min-w-0 sm:ml-1.5 px-0.5 sm:px-0">
+            <h1
+              key={titleTransition.transitionKey}
+              className={`text-[15px] sm:text-[19px] lg:text-[21px] font-normal text-[#3c4043] truncate ${
+                titleTransition.transitionKey > 0 ? 'animate-gcal-title-fade' : ''
+              }`}
+            >
+              <span className="sm:hidden">{compactTitleText}</span>
+              <span className="hidden sm:inline">{titleText}</span>
+            </h1>
+            {!isMonth && (
+              <span className="hidden xl:inline-flex items-center px-2 py-0.5 rounded bg-gcal-surfaceAlt text-gcal-textMuted text-[11px] font-medium tabular-nums shrink-0">
+                Week {weekNum}
+              </span>
+            )}
+          </div>
+
+          {/* Mobile: place Next on the right side of the month/period name */}
+          <button
+            type="button"
+            onClick={onNextPeriod}
+            aria-label={nextLabel}
+            title={`${nextLabel} (j or n)`}
+            className="sm:hidden w-7 h-7 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover active:bg-gcal-surfaceAlt transition-colors shrink-0"
           >
-            <span className="sm:hidden">{compactTitleText}</span>
-            <span className="hidden sm:inline">{titleText}</span>
-          </h1>
-          {!isMonth && (
-            <span className="hidden xl:inline-flex items-center px-2 py-0.5 rounded bg-gcal-surfaceAlt text-gcal-textMuted text-[11px] font-medium shrink-0">
-              Week {weekNum}
-            </span>
-          )}
+            <ChevronRight className="w-4 h-4" />
+          </button>
         </div>
       </div>
 

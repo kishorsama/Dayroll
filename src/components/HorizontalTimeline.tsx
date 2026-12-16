@@ -20,6 +20,7 @@ import {
   formatDurationCompact,
   formatLocalDate,
   formatWeekdayShort,
+  getISOWeekNumber,
   minutesToTime,
   packDaySessions,
   parseTimeToMinutes,
@@ -30,6 +31,7 @@ import {
   consumeSuppressedClick,
   startPointerDrag,
 } from '../utils/pointerDrag';
+import { usePeriodSwipe } from '../utils/periodSwipe';
 
 export interface TimelineDraftSelection {
   date: string;
@@ -140,6 +142,8 @@ interface HorizontalTimelineProps {
   onRequestEdit: (req: TimelineEditRequest) => void;
   onUpdateSessionTime: (req: TimelineSessionUpdateRequest) => void | Promise<void>;
   onDragStartDismiss?: () => void;
+  onPrevPeriod?: () => void;
+  onNextPeriod?: () => void;
 }
 
 export function HorizontalTimeline({
@@ -158,9 +162,18 @@ export function HorizontalTimeline({
   onRequestEdit,
   onUpdateSessionTime,
   onDragStartDismiss,
+  onPrevPeriod,
+  onNextPeriod,
 }: HorizontalTimelineProps) {
   const weekKey = weekDates[0] ? formatLocalDate(weekDates[0]) : '';
   const weekTransition = usePeriodTransition(weekKey);
+  const weekNumSource = weekDates[3] ?? weekDates[0];
+  const weekNum = weekNumSource ? getISOWeekNumber(weekNumSource) : 0;
+  const dateRailSwipeHandlers = usePeriodSwipe({
+    onPrevPeriod,
+    onNextPeriod,
+    ignoreSelector: 'button',
+  });
   const [now, setNow] = useState(() => new Date());
   const [dragPreview, setDragPreview] = useState<{
     dateStr: string;
@@ -601,8 +614,21 @@ export function HorizontalTimeline({
           {/* Sticky Top Time Ruler (matches Google Calendar hour labels) */}
           <div className="sticky top-0 z-30 bg-white border-b border-gcal-border flex">
             {/* Sticky Top-Left Corner ("IST" / Timezone label like GCal) */}
-            <div className="w-[72px] sm:w-[88px] shrink-0 sticky left-0 z-40 bg-white border-r border-gcal-border flex flex-col justify-end items-center pb-1.5 px-1">
-              <span className="text-[10px] font-medium text-gcal-textSubtle tracking-wider uppercase">
+            <div
+              {...dateRailSwipeHandlers}
+              className="w-[72px] sm:w-[88px] shrink-0 sticky left-0 z-40 bg-white border-r border-gcal-border flex flex-col justify-end items-center px-1 touch-pan-y"
+            >
+              {weekNum > 0 && (
+                <div className="xl:hidden flex-1 flex items-center justify-center w-full">
+                  <span
+                    className="inline-flex items-center px-1.5 py-0.5 rounded bg-gcal-surfaceAlt text-gcal-textMuted text-[10px] font-medium tabular-nums leading-none"
+                    title={`Week ${weekNum}`}
+                  >
+                    Week {weekNum}
+                  </span>
+                </div>
+              )}
+              <span className="pb-1.5 text-[10px] font-medium text-gcal-textSubtle tracking-wider uppercase leading-none">
                 {Intl.DateTimeFormat().resolvedOptions().timeZone.includes('Calcutta') ||
                 Intl.DateTimeFormat().resolvedOptions().timeZone.includes('Kolkata')
                   ? 'IST'
@@ -693,12 +719,13 @@ export function HorizontalTimeline({
                 >
                   {/* Left Sticky Date Cell (SUN 13, MON 14, WED 16...) */}
                   <div
+                    {...dateRailSwipeHandlers}
                     title={
                       !inSemester && activeSemester
                         ? `Outside ${activeSemester.name} (${activeSemester.start_date} – ${activeSemester.end_date})`
                         : undefined
                     }
-                    className={`group/day w-[72px] sm:w-[88px] shrink-0 sticky left-0 z-20 border-r border-gcal-border flex flex-col items-center justify-center py-2 px-1 relative overflow-hidden ${
+                    className={`group/day w-[72px] sm:w-[88px] shrink-0 sticky left-0 z-20 border-r border-gcal-border flex flex-col items-center justify-center py-2 px-1 relative overflow-hidden touch-pan-y ${
                       !inSemester
                         ? 'bg-[#f1f3f4]'
                         : isToday

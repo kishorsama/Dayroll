@@ -613,6 +613,8 @@ export function App() {
                 setDraftSelection(null);
               }}
               onUpdateSessionTime={handleSessionDragUpdate}
+              onPrevPeriod={handlePrevPeriod}
+              onNextPeriod={handleNextPeriod}
             />
           ) : viewMode === 'month' ? (
             <MonthView
@@ -637,6 +639,8 @@ export function App() {
                 setAnchorDate(d);
                 handleChangeView('grid');
               }}
+              onPrevPeriod={handlePrevPeriod}
+              onNextPeriod={handleNextPeriod}
             />
           ) : (
             <DashboardView
