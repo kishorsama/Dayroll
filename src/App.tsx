@@ -13,6 +13,7 @@ import {
 } from './components/HorizontalTimeline';
 import { ManageModal, type ManageTab } from './components/ManageModal';
 import { MonthView } from './components/MonthView';
+import { PwaUpdateBanner } from './components/PwaUpdateBanner';
 import { SessionPopover, type SessionPopoverState } from './components/SessionPopover';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar } from './components/Sidebar';
@@ -781,6 +782,9 @@ export function App() {
 
       {/* Google Calendar-style bottom Undo snackbar */}
       <UndoSnackbar item={undoToast} onDismiss={dismissUndo} />
+
+      {/* PWA new-version prompt ("Update available -> Update now") */}
+      <PwaUpdateBanner />
     </div>
   );
 }

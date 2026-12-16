@@ -35,7 +35,7 @@ export default defineConfig({
     react(),
     localJsonStoragePlugin(),
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
       includeAssets: ['icon.svg', 'pwa-192x192.png', 'pwa-512x512.png'],
       manifest: {
         name: 'Attendance Tracker',

@@ -67,4 +67,25 @@ describe('Cloudflare Worker entrypoint', () => {
     expect(await res.text()).toBe('<html>SPA</html>');
     expect(assetsFetch).toHaveBeenCalledWith(req);
   });
+
+  it('serves /sw.js and /registerSW.js with no-cache headers so PWA updates propagate fast', async () => {
+    const assetsFetch = vi.fn(
+      async () =>
+        new Response('self.__WB_MANIFEST = [];', {
+          status: 200,
+          headers: { 'Content-Type': 'application/javascript; charset=utf-8' },
+        })
+    );
+
+    const swRes = await worker.fetch(new Request('https://example.workers.dev/sw.js'), {
+      ASSETS: { fetch: assetsFetch },
+    });
+    expect(swRes.headers.get('cache-control')).toBe('no-cache, no-store, must-revalidate');
+
+    const regRes = await worker.fetch(
+      new Request('https://example.workers.dev/registerSW.js'),
+      { ASSETS: { fetch: assetsFetch } }
+    );
+    expect(regRes.headers.get('cache-control')).toBe('no-cache, no-store, must-revalidate');
+  });
 });

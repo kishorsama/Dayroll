@@ -54,12 +54,20 @@ function isSameOriginStateChange(request: Request): boolean {
   return true;
 }
 
-function withSecurityHeaders(response: Response, isApi: boolean): Response {
+function withSecurityHeaders(
+  response: Response,
+  isApi: boolean,
+  noCache = false
+): Response {
   const headers = new Headers(response.headers);
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('X-Frame-Options', 'DENY');
   headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+
+  if (noCache) {
+    headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+  }
 
   if (isApi) {
     headers.set('Cross-Origin-Resource-Policy', 'same-origin');
@@ -93,7 +101,9 @@ export default {
       return withSecurityHeaders(await handleAuthRequest(request, env), true);
     }
     if (env.ASSETS) {
-      return withSecurityHeaders(await env.ASSETS.fetch(request), false);
+      const isSwScript =
+        url.pathname === '/sw.js' || url.pathname === '/registerSW.js';
+      return withSecurityHeaders(await env.ASSETS.fetch(request), false, isSwScript);
     }
     return withSecurityHeaders(new Response('Not Found', { status: 404 }), false);
   },
