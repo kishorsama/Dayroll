@@ -1034,7 +1034,7 @@ export function ManageModal({
                 <div>
                   <div className="text-[13px] font-medium text-gcal-text">Appearance</div>
                   <div className="text-[11px] text-gcal-textSubtle">
-                    Choose Light, Night, or follow your device setting
+                    Choose System, Light, or Dark appearance
                   </div>
                 </div>
                 <div
@@ -1044,9 +1044,9 @@ export function ManageModal({
                 >
                   {(
                     [
-                      { id: 'system', label: 'Auto', Icon: Monitor },
+                      { id: 'system', label: 'System', Icon: Monitor },
                       { id: 'light', label: 'Light', Icon: Sun },
-                      { id: 'dark', label: 'Night', Icon: Moon },
+                      { id: 'dark', label: 'Dark', Icon: Moon },
                     ] as const
                   ).map(({ id, label, Icon }) => {
                     const selected = themePreference === id;

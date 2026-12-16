@@ -7,6 +7,7 @@ import {
   Cloud,
   DatabaseBackup,
   HelpCircle,
+  Monitor,
   Moon,
   MoreVertical,
   Plus,
@@ -23,7 +24,7 @@ import {
   getReadableTextColor,
   SUBJECT_SWATCHES,
 } from '../utils/colors';
-import { useTheme } from '../utils/theme';
+import { useTheme, type ThemePreference } from '../utils/theme';
 import { formatShortDateLabel } from '../utils/time';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { MiniCalendar } from './MiniCalendar';
@@ -87,7 +88,7 @@ export function Sidebar({
   const [addingSubject, setAddingSubject] = useState(false);
   const [newSubjectName, setNewSubjectName] = useState('');
   const [colorMenuSubjectId, setColorMenuSubjectId] = useState<string | null>(null);
-  const { isDark, toggleTheme } = useTheme();
+  const { preference, isDark, setThemePreference } = useTheme();
 
   if (!open) return null;
 
@@ -435,31 +436,48 @@ export function Sidebar({
 
       {/* Mobile-only settings & account actions (moved out of top bar on < 640px) */}
       <div className="sm:hidden mt-2 pt-3 border-t border-gcal-borderLight space-y-0.5">
-        <button
-          type="button"
-          onClick={() => toggleTheme()}
-          role="switch"
-          aria-checked={isDark}
-          className="w-full px-2 py-2 rounded-lg flex items-center justify-between gap-2 text-left text-[13px] text-gcal-text hover:bg-gcal-hover/70 transition-colors"
-        >
-          <span className="flex items-center gap-2.5 min-w-0">
-            {isDark ? (
-              <Sun className="w-4 h-4 text-gcal-blue shrink-0" />
-            ) : (
-              <Moon className="w-4 h-4 text-gcal-textMuted shrink-0" />
-            )}
-            <span>Night mode</span>
-          </span>
-          <span
-            className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors ${
-              isDark
-                ? 'bg-gcal-selectedBg text-gcal-selectedText'
-                : 'bg-gcal-surfaceAlt text-gcal-textSubtle'
-            }`}
+        <div className="px-2 pt-1 pb-2 space-y-1.5">
+          <div className="flex items-center justify-between text-[12px] font-medium text-gcal-textMuted">
+            <span>Theme</span>
+            <span className="text-[11px] font-normal text-gcal-textSubtle capitalize">
+              {preference === 'system'
+                ? `System (${isDark ? 'Dark' : 'Light'})`
+                : preference}
+            </span>
+          </div>
+          <div
+            role="radiogroup"
+            aria-label="Theme preference"
+            className="grid grid-cols-3 rounded-xl border border-gcal-border bg-gcal-surface p-0.5 gap-0.5"
           >
-            {isDark ? 'On' : 'Off'}
-          </span>
-        </button>
+            {(
+              [
+                { id: 'system', label: 'System', Icon: Monitor },
+                { id: 'light', label: 'Light', Icon: Sun },
+                { id: 'dark', label: 'Dark', Icon: Moon },
+              ] as const
+            ).map(({ id, label, Icon }) => {
+              const active = preference === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => setThemePreference(id as ThemePreference)}
+                  className={`h-7 px-1.5 rounded-[10px] text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-colors ${
+                    active
+                      ? 'bg-gcal-selectedBg text-gcal-selectedText'
+                      : 'text-gcal-textMuted hover:bg-gcal-hover'
+                  }`}
+                >
+                  <Icon className="w-3 h-3 shrink-0" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
         {[
           { label: 'Settings & Slots', Icon: Settings, onClick: onOpenSettings },
           { label: 'Backup & Restore', Icon: DatabaseBackup, onClick: onOpenBackup },

@@ -521,7 +521,7 @@ export function App() {
   ]);
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-gcal-shell text-gcal-text">
+    <div className="h-full min-h-0 w-screen overflow-hidden flex flex-col bg-gcal-shell text-gcal-text pt-[env(safe-area-inset-top)]">
       <TopBar
         todayDate={todayDate}
         anchorDate={anchorDate}
@@ -549,7 +549,7 @@ export function App() {
         onOpenSyncModal={() => setCloudSyncOpen(true)}
       />
 
-      <div className="flex-1 min-h-0 flex gap-0 lg:gap-2 px-2 sm:px-3 pb-3">
+      <div className="flex-1 min-h-0 flex gap-0 lg:gap-2 px-2 sm:px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         <Sidebar
           open={sidebarOpen}
           anchorDate={anchorDate}
@@ -672,7 +672,7 @@ export function App() {
           onClick={() => openQuickCreate(todayStr)}
           title="Log session (c)"
           aria-label="Log session"
-          className="lg:hidden fixed right-4 bottom-5 z-30 w-14 h-14 rounded-2xl bg-gcal-elevated hover:bg-gcal-hover shadow-gcal-fab text-gcal-blueBright flex items-center justify-center transition-transform active:scale-95 border border-gcal-borderLight dark:border-gcal-border"
+          className="lg:hidden fixed right-4 bottom-[max(1.25rem,calc(env(safe-area-inset-bottom)+0.75rem))] z-30 w-14 h-14 rounded-2xl bg-gcal-elevated hover:bg-gcal-hover shadow-gcal-fab text-gcal-blueBright flex items-center justify-center transition-transform active:scale-95 border border-gcal-borderLight dark:border-gcal-border"
         >
           <Plus className="w-6 h-6" />
         </button>

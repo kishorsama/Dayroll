@@ -13,6 +13,7 @@ import {
   Loader2,
   LogIn,
   Menu,
+  Monitor,
   Moon,
   Settings,
   Sun,
@@ -21,7 +22,7 @@ import type { FileSyncState } from '../db/fileSync';
 import { usePeriodTransition } from '../hooks/usePeriodTransition';
 import type { ViewMode } from '../types';
 import { usePeriodSwipe } from '../utils/periodSwipe';
-import { useTheme } from '../utils/theme';
+import { useTheme, type ThemePreference } from '../utils/theme';
 import {
   formatLocalDate,
   formatMonthYear,
@@ -112,7 +113,7 @@ export function TopBar({
     onPrevPeriod,
     onNextPeriod,
   });
-  const { isDark, toggleTheme } = useTheme();
+  const { preference, isDark, setThemePreference, toggleTheme } = useTheme();
 
   return (
     <header className="h-14 sm:h-16 px-2 sm:px-4 flex items-center justify-between gap-2 bg-gcal-shell shrink-0 select-none">
@@ -285,12 +286,46 @@ export function TopBar({
           )
         ) : null}
 
+        <div
+          role="radiogroup"
+          aria-label="Theme preference"
+          className="hidden md:inline-flex items-center rounded-full border border-gcal-border dark:border-[#5f6368]/70 p-0.5 bg-gcal-surface/70 shrink-0"
+        >
+          {(
+            [
+              { id: 'system', label: 'As per system', Icon: Monitor },
+              { id: 'light', label: 'Light mode', Icon: Sun },
+              { id: 'dark', label: 'Dark mode', Icon: Moon },
+            ] as const
+          ).map(({ id, label, Icon }) => {
+            const active = preference === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                title={label}
+                aria-label={label}
+                onClick={() => setThemePreference(id as ThemePreference)}
+                className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
+                  active
+                    ? 'bg-gcal-selectedBg text-gcal-selectedText'
+                    : 'text-gcal-textMuted hover:bg-gcal-hover'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+              </button>
+            );
+          })}
+        </div>
+
         <button
           type="button"
           onClick={() => toggleTheme()}
           title={isDark ? 'Switch to light mode' : 'Switch to night mode'}
           aria-label={isDark ? 'Switch to light mode' : 'Switch to night mode'}
-          className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+          className="hidden sm:flex md:hidden w-9 h-9 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
         >
           {isDark ? <Sun className="w-[18px] h-[18px]" /> : <Moon className="w-[18px] h-[18px]" />}
         </button>

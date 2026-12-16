@@ -2,10 +2,33 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f8fafd" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <title>Attendance Calendar</title>
+    <style>
+      html,
+      body {
+        background-color: #f8fafd;
+        color: #1f1f1f;
+      }
+      @media (prefers-color-scheme: dark) {
+        html:not(.light),
+        html:not(.light) body {
+          background-color: #131314;
+          color: #e3e3e3;
+        }
+      }
+      html.dark,
+      html.dark body {
+        background-color: #131314;
+        color: #e3e3e3;
+      }
+    </style>
     <script>
       (function () {
         try {
@@ -17,9 +40,13 @@
               window.matchMedia('(prefers-color-scheme: dark)').matches);
           var root = document.documentElement;
           root.classList.toggle('dark', dark);
+          root.classList.toggle('light', !dark);
           root.style.colorScheme = dark ? 'dark' : 'light';
-          var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute('content', dark ? '#131314' : '#f8fafd');
+          root.style.backgroundColor = dark ? '#131314' : '#f8fafd';
+          var themeMeta = document.querySelector('meta[name="theme-color"]');
+          if (themeMeta) themeMeta.setAttribute('content', dark ? '#131314' : '#f8fafd');
+          var schemeMeta = document.querySelector('meta[name="color-scheme"]');
+          if (schemeMeta) schemeMeta.setAttribute('content', dark ? 'dark' : 'light');
         } catch (_) {}
       })();
     </script>
@@ -29,4 +56,3 @@
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

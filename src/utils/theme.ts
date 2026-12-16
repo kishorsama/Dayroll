@@ -48,13 +48,20 @@ export function applyThemeToDocument(resolved: ResolvedTheme): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   root.classList.toggle('dark', resolved === 'dark');
+  root.classList.toggle('light', resolved === 'light');
   root.style.colorScheme = resolved;
+  root.style.backgroundColor =
+    resolved === 'dark' ? DARK_THEME_COLOR : LIGHT_THEME_COLOR;
   const themeMeta = document.querySelector('meta[name="theme-color"]');
   if (themeMeta) {
     themeMeta.setAttribute(
       'content',
       resolved === 'dark' ? DARK_THEME_COLOR : LIGHT_THEME_COLOR
     );
+  }
+  const schemeMeta = document.querySelector('meta[name="color-scheme"]');
+  if (schemeMeta) {
+    schemeMeta.setAttribute('content', resolved);
   }
 }
 
