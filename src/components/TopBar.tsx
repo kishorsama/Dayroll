@@ -149,7 +149,7 @@ export function TopBar({
 
         <div
           {...titleSwipeHandlers}
-          className="flex items-center sm:gap-0.5 min-w-0 touch-pan-y"
+          className="flex-1 sm:flex-initial flex items-center sm:gap-0.5 min-w-0 touch-pan-y"
         >
           <button
             type="button"
@@ -172,7 +172,7 @@ export function TopBar({
             <ChevronRight className="w-5 h-5" />
           </button>
 
-          <div className="flex items-center gap-2 min-w-0 sm:ml-1.5 px-0.5 sm:px-0">
+          <div className="flex-1 sm:flex-initial flex items-center justify-center sm:justify-start gap-2 min-w-0 sm:ml-1.5 px-1 sm:px-0">
             <h1
               key={titleTransition.transitionKey}
               className={`text-[15px] sm:text-[19px] lg:text-[21px] font-normal text-[#3c4043] truncate ${
@@ -189,7 +189,7 @@ export function TopBar({
             )}
           </div>
 
-          {/* Mobile: place Next on the right side of the month/period name */}
+          {/* Mobile: keep Next anchored right before the view switcher */}
           <button
             type="button"
             onClick={onNextPeriod}
