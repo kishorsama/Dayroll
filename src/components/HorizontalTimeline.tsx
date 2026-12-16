@@ -5,6 +5,8 @@ import { formatPoints, isSessionExcludedBySubject } from '../utils/attendance';
 import { getReadableTextColor } from '../utils/colors';
 import {
   computeDragRange,
+  computeMovedSessionTimes,
+  computeResizedSessionTimes,
   findMatchingSlotType,
   formatDurationCompact,
   formatLocalDate,
@@ -37,6 +39,14 @@ export interface TimelineEditRequest {
   anchorRect: { left: number; top: number; width: number; height: number };
 }
 
+export interface TimelineSessionUpdateRequest {
+  session: Session;
+  date: string;
+  start_time: string;
+  end_time: string;
+  mode: 'move' | 'resize';
+}
+
 interface HorizontalTimelineProps {
   weekDates: Date[];
   todayStr: string;
@@ -50,6 +60,8 @@ interface HorizontalTimelineProps {
   editingSessionId?: string | null;
   onRequestCreate: (req: TimelineCreateRequest) => void;
   onRequestEdit: (req: TimelineEditRequest) => void;
+  onUpdateSessionTime: (req: TimelineSessionUpdateRequest) => void | Promise<void>;
+  onDragStartDismiss?: () => void;
 }
 
 export function HorizontalTimeline({
@@ -65,6 +77,8 @@ export function HorizontalTimeline({
   editingSessionId,
   onRequestCreate,
   onRequestEdit,
+  onUpdateSessionTime,
+  onDragStartDismiss,
 }: HorizontalTimelineProps) {
   const [now, setNow] = useState(() => new Date());
   const [dragPreview, setDragPreview] = useState<{
@@ -72,8 +86,18 @@ export function HorizontalTimeline({
     startMin: number;
     endMin: number;
   } | null>(null);
+  const [sessionDragPreview, setSessionDragPreview] = useState<{
+    sessionId: string;
+    dateStr: string;
+    startMin: number;
+    endMin: number;
+    subjectName: string;
+    statusLabel: string;
+    color: string;
+  } | null>(null);
   const suppressNextClickRef = useRef(false);
   const cleanupDragRef = useRef<(() => void) | null>(null);
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 60000);
@@ -165,6 +189,172 @@ export function HorizontalTimeline({
     };
   };
 
+  const attachWindowDrag = (handlers: {
+    onMove: (ev: PointerEvent) => void;
+    onUp: (ev: PointerEvent) => void;
+    onCancel: () => void;
+  }) => {
+    cleanupDragRef.current?.();
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      cleanupDragRef.current = null;
+    };
+    const onPointerMove = (ev: PointerEvent) => handlers.onMove(ev);
+    const onPointerUp = (ev: PointerEvent) => {
+      cleanup();
+      suppressNextClickRef.current = true;
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 0);
+      handlers.onUp(ev);
+    };
+    const onPointerCancel = () => {
+      cleanup();
+      handlers.onCancel();
+    };
+    cleanupDragRef.current = cleanup;
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+  };
+
+  const resolveDateFromClientY = (clientY: number, fallbackDateStr: string): string => {
+    if (weekDates.length === 0) return fallbackDateStr;
+    const firstDateStr = formatLocalDate(weekDates[0]);
+    const lastDateStr = formatLocalDate(weekDates[weekDates.length - 1]);
+    const firstRect = rowRefs.current.get(firstDateStr)?.getBoundingClientRect();
+    const lastRect = rowRefs.current.get(lastDateStr)?.getBoundingClientRect();
+
+    if (firstRect && clientY < firstRect.top) return firstDateStr;
+    if (lastRect && clientY > lastRect.bottom) return lastDateStr;
+
+    for (const d of weekDates) {
+      const dStr = formatLocalDate(d);
+      const r = rowRefs.current.get(dStr)?.getBoundingClientRect();
+      if (r && clientY >= r.top && clientY <= r.bottom) {
+        return dStr;
+      }
+    }
+    return fallbackDateStr;
+  };
+
+  const handleSessionPointerDown = (
+    e: React.PointerEvent<HTMLElement>,
+    session: Session,
+    pillEl: HTMLElement | null,
+    dragMode: 'move' | 'resize-start' | 'resize-end'
+  ) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+
+    const rowEl = rowRefs.current.get(session.date);
+    if (!rowEl || !pillEl) return;
+
+    const rowRect = rowEl.getBoundingClientRect();
+    const pillRect = pillEl.getBoundingClientRect();
+    const origStartMin = parseTimeToMinutes(session.start_time);
+    const rawOrigEnd = parseTimeToMinutes(session.end_time);
+    const origEndMin = rawOrigEnd > origStartMin ? rawOrigEnd : origStartMin + 30;
+
+    const rawMouseStartMin = clientXToRawMinutes(e.clientX, rowRect);
+    const grabOffsetMin = rawMouseStartMin - origStartMin;
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+
+    const subjectName = subjectMap.get(session.subject_id)?.name ?? 'Subject';
+    const status = statusMap.get(session.status_id);
+    const statusLabel = status?.label ?? '?';
+    const color = status?.color ?? '#039be5';
+
+    let hasDragged = false;
+    let targetDate = session.date;
+    let currentRange = { startMinutes: origStartMin, endMinutes: origEndMin };
+
+    attachWindowDrag({
+      onMove: (moveEvent) => {
+        if (
+          !hasDragged &&
+          Math.hypot(moveEvent.clientX - startClientX, moveEvent.clientY - startClientY) >= 5
+        ) {
+          hasDragged = true;
+          onDragStartDismiss?.();
+        }
+        if (!hasDragged) return;
+
+        const rawMoveMin = clientXToRawMinutes(moveEvent.clientX, rowRect);
+        if (dragMode === 'move') {
+          targetDate = resolveDateFromClientY(moveEvent.clientY, session.date);
+          currentRange = computeMovedSessionTimes(
+            origStartMin,
+            origEndMin,
+            rawMoveMin - grabOffsetMin,
+            startTotalMin,
+            endTotalMin,
+            15
+          );
+        } else {
+          targetDate = session.date;
+          currentRange = computeResizedSessionTimes(
+            dragMode === 'resize-start' ? 'start' : 'end',
+            origStartMin,
+            origEndMin,
+            rawMoveMin,
+            startTotalMin,
+            endTotalMin,
+            15
+          );
+        }
+
+        setSessionDragPreview({
+          sessionId: session.id,
+          dateStr: targetDate,
+          startMin: currentRange.startMinutes,
+          endMin: currentRange.endMinutes,
+          subjectName,
+          statusLabel,
+          color,
+        });
+      },
+      onCancel: () => {
+        setSessionDragPreview(null);
+      },
+      onUp: () => {
+        setSessionDragPreview(null);
+        if (!hasDragged) {
+          onRequestEdit({
+            session,
+            anchorRect: {
+              left: pillRect.left,
+              top: pillRect.top,
+              width: pillRect.width,
+              height: pillRect.height,
+            },
+          });
+          return;
+        }
+
+        const newStart = minutesToTime(currentRange.startMinutes);
+        const newEnd = minutesToTime(currentRange.endMinutes);
+        if (
+          targetDate !== session.date ||
+          newStart !== session.start_time ||
+          newEnd !== session.end_time
+        ) {
+          void onUpdateSessionTime({
+            session,
+            date: targetDate,
+            start_time: newStart,
+            end_time: newEnd,
+            mode: dragMode === 'move' ? 'move' : 'resize',
+          });
+        }
+      },
+    });
+  };
+
   const handleCanvasPointerDown = (
     e: React.PointerEvent<HTMLDivElement>,
     dateStr: string
@@ -172,7 +362,6 @@ export function HorizontalTimeline({
     // Only drag-select with primary mouse button; touch screens keep native horizontal scroll + tap onClick
     if (e.pointerType !== 'mouse' || e.button !== 0) return;
     e.preventDefault();
-    cleanupDragRef.current?.();
 
     const rect = e.currentTarget.getBoundingClientRect();
     const startClientX = e.clientX;
@@ -188,82 +377,64 @@ export function HorizontalTimeline({
       endMinutes: Math.min(endTotalMin, anchorMin + 60),
     };
 
-    const onPointerMove = (moveEvent: PointerEvent) => {
-      if (!hasDragged && Math.abs(moveEvent.clientX - startClientX) >= 5) {
-        hasDragged = true;
-      }
-      if (!hasDragged) return;
+    attachWindowDrag({
+      onMove: (moveEvent) => {
+        if (!hasDragged && Math.abs(moveEvent.clientX - startClientX) >= 5) {
+          hasDragged = true;
+        }
+        if (!hasDragged) return;
 
-      const rawMoveMin = clientXToRawMinutes(moveEvent.clientX, rect);
-      const snappedMoveMin = snapMinutes(rawMoveMin, 15, 'round');
-      currentRange = computeDragRange(
-        anchorMin,
-        snappedMoveMin,
-        startTotalMin,
-        endTotalMin,
-        15
-      );
-      setDragPreview({
-        dateStr,
-        startMin: currentRange.startMinutes,
-        endMin: currentRange.endMinutes,
-      });
-    };
-
-    const cleanup = () => {
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerCancel);
-      cleanupDragRef.current = null;
-    };
-
-    const onPointerCancel = () => {
-      cleanup();
-      setDragPreview(null);
-    };
-
-    const onPointerUp = (upEvent: PointerEvent) => {
-      cleanup();
-      setDragPreview(null);
-      suppressNextClickRef.current = true;
-      window.setTimeout(() => {
-        suppressNextClickRef.current = false;
-      }, 0);
-
-      if (hasDragged) {
-        const startStr = minutesToTime(currentRange.startMinutes);
-        const endStr = minutesToTime(currentRange.endMinutes);
-        const exactSlot = slotTypes.find(
-          (sl) => sl.start_time === startStr && sl.end_time === endStr
+        const rawMoveMin = clientXToRawMinutes(moveEvent.clientX, rect);
+        const snappedMoveMin = snapMinutes(rawMoveMin, 15, 'round');
+        currentRange = computeDragRange(
+          anchorMin,
+          snappedMoveMin,
+          startTotalMin,
+          endTotalMin,
+          15
         );
+        setDragPreview({
+          dateStr,
+          startMin: currentRange.startMinutes,
+          endMin: currentRange.endMinutes,
+        });
+      },
+      onCancel: () => {
+        setDragPreview(null);
+      },
+      onUp: (upEvent) => {
+        setDragPreview(null);
+
+        if (hasDragged) {
+          const startStr = minutesToTime(currentRange.startMinutes);
+          const endStr = minutesToTime(currentRange.endMinutes);
+          const exactSlot = slotTypes.find(
+            (sl) => sl.start_time === startStr && sl.end_time === endStr
+          );
+          onRequestCreate({
+            date: dateStr,
+            start_time: startStr,
+            end_time: endStr,
+            slot_type_id: exactSlot?.id ?? null,
+            anchorRect: makeSelectionRect(
+              rect,
+              currentRange.startMinutes,
+              currentRange.endMinutes
+            ),
+          });
+          return;
+        }
+
+        const win = computeClickWindow(upEvent.clientX, rect);
         onRequestCreate({
           date: dateStr,
-          start_time: startStr,
-          end_time: endStr,
-          slot_type_id: exactSlot?.id ?? null,
-          anchorRect: makeSelectionRect(
-            rect,
-            currentRange.startMinutes,
-            currentRange.endMinutes
-          ),
+          start_time: minutesToTime(win.startMin),
+          end_time: minutesToTime(win.endMin),
+          slot_type_id: win.slot?.id ?? null,
+          anchorRect: makeSelectionRect(rect, win.startMin, win.endMin),
         });
-        return;
-      }
-
-      const win = computeClickWindow(upEvent.clientX, rect);
-      onRequestCreate({
-        date: dateStr,
-        start_time: minutesToTime(win.startMin),
-        end_time: minutesToTime(win.endMin),
-        slot_type_id: win.slot?.id ?? null,
-        anchorRect: makeSelectionRect(rect, win.startMin, win.endMin),
-      });
-    };
-
-    cleanupDragRef.current = cleanup;
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerCancel);
+      },
+    });
   };
 
   return (
@@ -411,6 +582,14 @@ export function HorizontalTimeline({
 
                   {/* Proportional Timeline Canvas for this Day */}
                   <div
+                    ref={(el) => {
+                      if (el) {
+                        rowRefs.current.set(dateStr, el);
+                      } else {
+                        rowRefs.current.delete(dateStr);
+                      }
+                    }}
+                    data-date={dateStr}
                     className="flex-1 relative cursor-pointer select-none"
                     onPointerDown={(e) => handleCanvasPointerDown(e, dateStr)}
                     onClick={(e) => {
@@ -556,14 +735,37 @@ export function HorizontalTimeline({
                       const heightPct = 100 / laneCount;
 
                       const isEditingThis = editingSessionId === session.id;
+                      const isBeingDragged = sessionDragPreview?.sessionId === session.id;
 
                       return (
-                        <button
+                        <div
                           key={session.id}
-                          type="button"
-                          onPointerDown={(e) => e.stopPropagation()}
+                          role="button"
+                          tabIndex={0}
+                          onPointerDown={(e) =>
+                            handleSessionPointerDown(e, session, e.currentTarget, 'move')
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              onRequestEdit({
+                                session,
+                                anchorRect: {
+                                  left: rect.left,
+                                  top: rect.top,
+                                  width: rect.width,
+                                  height: rect.height,
+                                },
+                              });
+                            }
+                          }}
                           onClick={(e) => {
                             e.stopPropagation();
+                            if (suppressNextClickRef.current) {
+                              suppressNextClickRef.current = false;
+                              return;
+                            }
                             const rect = e.currentTarget.getBoundingClientRect();
                             onRequestEdit({
                               session,
@@ -575,15 +777,19 @@ export function HorizontalTimeline({
                               },
                             });
                           }}
-                          title={`${subject?.name ?? 'Unknown'} • ${status?.label ?? 'Status'} (${session.start_time}–${session.end_time}, ${formatPoints(session.points)} pt)${
+                          title={`${subject?.name ?? 'Unknown'} • ${status?.label ?? 'Status'} (${session.start_time}–${session.end_time}, ${formatPoints(session.points)} pt) — Drag to move or resize edges${
                             excludedBySubj ? ' [Excluded by disabled subject]' : ''
                           }${session.note ? ` — ${session.note}` : ''}`}
-                          className={`absolute text-left rounded-[6px] px-2 py-1 transition-all hover:brightness-95 hover:shadow-gcal-event focus:outline-none flex flex-col justify-center overflow-hidden ${
+                          className={`group/pill absolute text-left rounded-[6px] px-2.5 py-1 transition-all hover:brightness-95 focus:outline-none flex flex-col justify-center overflow-hidden cursor-grab active:cursor-grabbing ${
                             isEditingThis
                               ? 'z-20 shadow-gcal-event-active'
                               : 'z-10 shadow-gcal-event'
                           } ${
-                            excludedBySubj ? 'opacity-50 border border-dashed border-white/70' : ''
+                            isBeingDragged
+                              ? 'opacity-30'
+                              : excludedBySubj
+                                ? 'opacity-50 border border-dashed border-white/70'
+                                : ''
                           }`}
                           style={{
                             left: `calc(${leftPct}% + 2px)`,
@@ -594,6 +800,36 @@ export function HorizontalTimeline({
                             color: textColor,
                           }}
                         >
+                          {/* Left edge resize handle */}
+                          <div
+                            onPointerDown={(e) =>
+                              handleSessionPointerDown(
+                                e,
+                                session,
+                                e.currentTarget.parentElement,
+                                'resize-start'
+                              )
+                            }
+                            onClick={(e) => e.stopPropagation()}
+                            title="Drag to adjust start time"
+                            className="absolute inset-y-0 left-0 w-2 cursor-ew-resize opacity-0 group-hover/pill:opacity-100 hover:bg-white/25 transition-opacity"
+                          />
+
+                          {/* Right edge resize handle */}
+                          <div
+                            onPointerDown={(e) =>
+                              handleSessionPointerDown(
+                                e,
+                                session,
+                                e.currentTarget.parentElement,
+                                'resize-end'
+                              )
+                            }
+                            onClick={(e) => e.stopPropagation()}
+                            title="Drag to adjust end time"
+                            className="absolute inset-y-0 right-0 w-2 cursor-ew-resize opacity-0 group-hover/pill:opacity-100 hover:bg-white/25 transition-opacity"
+                          />
+
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span className="text-[12px] font-medium leading-tight truncate">
                               {subject?.name ?? 'Subject'}
@@ -617,9 +853,57 @@ export function HorizontalTimeline({
                               {excludedBySubj ? ' · off' : ''}
                             </div>
                           )}
-                        </button>
+                        </div>
                       );
                     })}
+
+                    {/* Floating Drag/Resize Ghost for Existing Session */}
+                    {sessionDragPreview &&
+                      sessionDragPreview.dateStr === dateStr &&
+                      (() => {
+                        const sMin = Math.max(startTotalMin, sessionDragPreview.startMin);
+                        const eMin = Math.min(endTotalMin, sessionDragPreview.endMin);
+                        if (eMin <= sMin) return null;
+                        const leftPct = ((sMin - startTotalMin) / totalMinutes) * 100;
+                        const widthPct = Math.max(
+                          ((eMin - sMin) / totalMinutes) * 100,
+                          3.5
+                        );
+                        const textCol = getReadableTextColor(sessionDragPreview.color);
+
+                        return (
+                          <div
+                            className="absolute top-1.5 bottom-1.5 z-30 rounded-[6px] shadow-gcal-event-active pointer-events-none px-2.5 py-1 flex flex-col justify-center overflow-hidden"
+                            style={{
+                              left: `calc(${leftPct}% + 2px)`,
+                              width: `calc(${widthPct}% - 4px)`,
+                              backgroundColor: sessionDragPreview.color,
+                              color: textCol,
+                            }}
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-[12px] font-medium leading-tight truncate">
+                                {sessionDragPreview.subjectName}
+                              </span>
+                              <span
+                                className="text-[10px] font-semibold px-1.5 py-[1px] rounded shrink-0 leading-tight"
+                                style={{
+                                  backgroundColor:
+                                    textCol === '#ffffff'
+                                      ? 'rgba(255,255,255,0.22)'
+                                      : 'rgba(0,0,0,0.12)',
+                                }}
+                              >
+                                {sessionDragPreview.statusLabel}
+                              </span>
+                            </div>
+                            <div className="text-[10px] opacity-95 truncate leading-tight mt-0.5 tabular-nums">
+                              {minutesToTime(sMin)} – {minutesToTime(eMin)} ·{' '}
+                              {formatDurationCompact(sMin, eMin)}
+                            </div>
+                          </div>
+                        );
+                      })()}
                   </div>
                 </div>
               );

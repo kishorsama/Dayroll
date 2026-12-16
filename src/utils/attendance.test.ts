@@ -8,8 +8,12 @@ import {
 import {
   computeDefaultPoints,
   computeDragRange,
+  computeMovedSessionTimes,
+  computePointsAfterSessionUpdate,
+  computeResizedSessionTimes,
   formatDurationCompact,
   formatLocalDate,
+  formatShortDateLabel,
   packDaySessions,
   parseLocalDate,
   snapMinutes,
@@ -166,6 +170,58 @@ describe('attendance calculation engine', () => {
     expect(formatDurationCompact(495, 615)).toBe('2h');
     expect(formatDurationCompact(540, 630)).toBe('1h 30m');
     expect(formatDurationCompact(540, 585)).toBe('45m');
+  });
+
+  it('computes moved, resized session times and updates PER_HOUR points cleanly', () => {
+    // Move 2-hour block (08:15-10:15 -> 495..615) to ~10:30 (630)
+    expect(computeMovedSessionTimes(495, 615, 628, 420, 1200)).toEqual({
+      startMinutes: 630,
+      endMinutes: 750,
+    });
+    // Clamp move at end boundary
+    expect(computeMovedSessionTimes(495, 615, 1180, 420, 1200)).toEqual({
+      startMinutes: 1080,
+      endMinutes: 1200,
+    });
+
+    // Resize right edge of 10:30-11:30 (630..690) to 12:30 (750)
+    expect(computeResizedSessionTimes('end', 630, 690, 748, 420, 1200)).toEqual({
+      startMinutes: 630,
+      endMinutes: 750,
+    });
+    // Resize left edge enforces min 15-min duration
+    expect(computeResizedSessionTimes('start', 630, 690, 700, 420, 1200)).toEqual({
+      startMinutes: 675,
+      endMinutes: 690,
+    });
+
+    // Move preserves points
+    const lecSession = { start_time: '10:30', end_time: '11:30', points: 1 };
+    expect(computePointsAfterSessionUpdate(lecSession, '13:00', '14:00', 'move')).toBe(1);
+
+    // Resize updates auto PER_HOUR points (1h -> 2h => 2 pts)
+    expect(computePointsAfterSessionUpdate(lecSession, '10:30', '12:30', 'resize')).toBe(2);
+
+    // Resize preserves manually overridden points (2h slot with manual 1.5 pts -> keep 1.5)
+    const customSession = { start_time: '10:30', end_time: '12:30', points: 1.5 };
+    expect(computePointsAfterSessionUpdate(customSession, '10:30', '13:30', 'resize')).toBe(1.5);
+
+    // Resize preserves FIXED lab slot points (1 pt)
+    const fixedSlot = {
+      id: 'lab',
+      name: 'Lab',
+      start_time: '08:15',
+      end_time: '10:15',
+      weighting_mode: 'FIXED' as const,
+      default_duration_hours: 2,
+      created_at: 1,
+    };
+    const labSession = { start_time: '08:15', end_time: '10:15', points: 1 };
+    expect(
+      computePointsAfterSessionUpdate(labSession, '08:15', '11:15', 'resize', fixedSlot)
+    ).toBe(1);
+
+    expect(formatShortDateLabel('2026-12-10')).toBe('10 Dec');
   });
 });
 

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "exported_at": "2026-12-16T08:53:56.109Z",
+  "exported_at": "2026-12-16T10:02:51.565Z",
   "subjects": [
     {
       "id": "084ede75-4b12-430a-96dd-a9cf88588e61",
@@ -15,6 +15,34 @@
       "disabled_mode": "none",
       "disabled_from": null,
       "created_at": 1797408138235
+    },
+    {
+      "id": "be160e82-408a-44a4-80b8-b6c4ad904bff",
+      "name": "SSMA Lab",
+      "disabled_mode": "none",
+      "disabled_from": null,
+      "created_at": 1797415012408
+    },
+    {
+      "id": "da12ccdf-1dea-4693-a789-8f4493b55516",
+      "name": "AAI",
+      "disabled_mode": "none",
+      "disabled_from": null,
+      "created_at": 1797415077453
+    },
+    {
+      "id": "41b58e19-a731-442d-9b55-be1aa1f98647",
+      "name": "SSMA",
+      "disabled_mode": "none",
+      "disabled_from": null,
+      "created_at": 1797415139450
+    },
+    {
+      "id": "52d3ab81-7469-4356-be80-2f3d1ceb0439",
+      "name": "AAI Lab",
+      "disabled_mode": "none",
+      "disabled_from": null,
+      "created_at": 1797415163534
     }
   ],
   "statuses": [
@@ -43,6 +71,55 @@
   "slotTypes": [],
   "sessions": [
     {
+      "id": "373ae590-4c2a-40de-b2dd-99e362d60d11",
+      "date": "2026-12-15",
+      "start_time": "11:30",
+      "end_time": "12:30",
+      "slot_type_id": null,
+      "subject_id": "e07f3c14-3171-4458-b979-cfc194465988",
+      "status_id": "d087629a-6736-4cd3-8296-bc5892e572dc",
+      "points": 1,
+      "created_at": 1797415033813,
+      "updated_at": 1797415033813
+    },
+    {
+      "id": "81c6efeb-e57e-4df9-90ca-079837fe75e9",
+      "date": "2026-12-14",
+      "start_time": "11:30",
+      "end_time": "12:30",
+      "slot_type_id": null,
+      "subject_id": "e07f3c14-3171-4458-b979-cfc194465988",
+      "status_id": "d087629a-6736-4cd3-8296-bc5892e572dc",
+      "points": 1,
+      "created_at": 1797415091409,
+      "updated_at": 1797415091409
+    },
+    {
+      "id": "9d7b9e68-19ed-46fa-b7f5-74ec880ea769",
+      "date": "2026-12-14",
+      "start_time": "10:30",
+      "end_time": "11:30",
+      "slot_type_id": null,
+      "subject_id": "da12ccdf-1dea-4693-a789-8f4493b55516",
+      "status_id": "d087629a-6736-4cd3-8296-bc5892e572dc",
+      "points": 1,
+      "note": "random sir",
+      "created_at": 1797415082122,
+      "updated_at": 1797415099075
+    },
+    {
+      "id": "aaf3db97-7709-41e7-87bb-586451cf0353",
+      "date": "2026-12-15",
+      "start_time": "08:15",
+      "end_time": "10:15",
+      "slot_type_id": null,
+      "subject_id": "be160e82-408a-44a4-80b8-b6c4ad904bff",
+      "status_id": "a2df365c-d82b-4851-b4f1-ba5f3bfe732a",
+      "points": 1,
+      "created_at": 1797415016444,
+      "updated_at": 1797415039781
+    },
+    {
       "id": "adff84c3-471d-4387-80e1-1daae902a4ab",
       "date": "2026-12-16",
       "start_time": "10:30",
@@ -53,7 +130,7 @@
       "points": 2,
       "note": "took extra lecture of SSMA",
       "created_at": 1797408124506,
-      "updated_at": 1797408220387
+      "updated_at": 1797414927036
     },
     {
       "id": "afd91873-6c07-4cda-82e2-9781015cd4df",
@@ -66,6 +143,30 @@
       "points": 1,
       "created_at": 1797408039913,
       "updated_at": 1797408110069
+    },
+    {
+      "id": "b6bc6e7a-2711-425b-bbc0-8330028c52d8",
+      "date": "2026-12-14",
+      "start_time": "08:15",
+      "end_time": "10:15",
+      "slot_type_id": null,
+      "subject_id": "52d3ab81-7469-4356-be80-2f3d1ceb0439",
+      "status_id": "d087629a-6736-4cd3-8296-bc5892e572dc",
+      "points": 1,
+      "created_at": 1797415060671,
+      "updated_at": 1797415169765
+    },
+    {
+      "id": "f118a570-d932-4fdd-af40-675dfd583371",
+      "date": "2026-12-14",
+      "start_time": "13:45",
+      "end_time": "14:45",
+      "slot_type_id": null,
+      "subject_id": "41b58e19-a731-442d-9b55-be1aa1f98647",
+      "status_id": "2bd9a226-4ae8-42e5-80a0-82e4187fe819",
+      "points": 1,
+      "created_at": 1797415151285,
+      "updated_at": 1797415177533
     }
   ],
   "settings": {

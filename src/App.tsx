@@ -10,6 +10,7 @@ import { ManageModal, type ManageTab } from './components/ManageModal';
 import { SessionPopover, type SessionPopoverState } from './components/SessionPopover';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
+import { UndoSnackbar, type UndoToastItem } from './components/UndoSnackbar';
 import { initFileSync, retryFileSync, useFileSyncState } from './db/fileSync';
 import {
   addSubject,
@@ -18,6 +19,7 @@ import {
   deleteStatus,
   deleteSubjectAndSessions,
   renameSubject,
+  restoreSession,
   saveSession,
   saveSlotType,
   saveStatus,
@@ -25,8 +27,14 @@ import {
   updateAppSettings,
   useAttendanceData,
 } from './hooks/useAttendanceData';
-import type { Subject, ViewMode } from './types';
-import { addDays, formatLocalDate, getWeekDates } from './utils/time';
+import type { DisabledMode, Subject, ViewMode } from './types';
+import {
+  addDays,
+  computePointsAfterSessionUpdate,
+  formatLocalDate,
+  formatShortDateLabel,
+  getWeekDates,
+} from './utils/time';
 
 export function App() {
   const {
@@ -39,6 +47,7 @@ export function App() {
     sessionsByDate,
     subjectMap,
     statusMap,
+    slotTypeMap,
   } = useAttendanceData();
 
   const [todayDate] = useState(() => new Date());
@@ -63,6 +72,51 @@ export function App() {
     tab: 'slots',
   });
   const [backupOpen, setBackupOpen] = useState(false);
+  const [undoToast, setUndoToast] = useState<UndoToastItem | null>(null);
+
+  const showUndo = useCallback((message: string, onUndo: () => Promise<void>) => {
+    setUndoToast({ id: Date.now() + Math.random(), message, onUndo });
+  }, []);
+
+  const dismissUndo = useCallback(() => setUndoToast(null), []);
+
+  useEffect(() => {
+    if (!undoToast) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.key.toLowerCase() !== 'z') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      e.preventDefault();
+      const action = undoToast.onUndo;
+      setUndoToast(null);
+      void action();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [undoToast]);
+
+  const handleEnableSubject = async (subj: Subject) => {
+    const prevMode = subj.disabled_mode;
+    const prevFrom = subj.disabled_from;
+    await setSubjectDisable(subj.id, 'none', null);
+    showUndo(`Enabled ${subj.name}`, () =>
+      setSubjectDisable(subj.id, prevMode, prevFrom)
+    );
+  };
+
+  const handleDisableSubjectConfirm = async (
+    subjectId: string,
+    mode: DisabledMode,
+    fromDate: string | null
+  ) => {
+    const subj = subjectMap.get(subjectId);
+    const prevMode = subj?.disabled_mode ?? 'none';
+    const prevFrom = subj?.disabled_from ?? null;
+    await setSubjectDisable(subjectId, mode, fromDate);
+    showUndo(`Disabled ${subj?.name ?? 'subject'}`, () =>
+      setSubjectDisable(subjectId, prevMode, prevFrom)
+    );
+  };
 
   const weekDates = useMemo(
     () => getWeekDates(anchorDate, settings.week_starts_on),
@@ -145,9 +199,7 @@ export function App() {
             await addSubject(name);
           }}
           onRequestDisableSubject={(subj) => setDisablingSubject(subj)}
-          onEnableSubject={async (subj) => {
-            await setSubjectDisable(subj.id, 'none', null);
-          }}
+          onEnableSubject={handleEnableSubject}
           onOpenManageTab={(tab) => setManageState({ open: true, tab })}
         />
 
@@ -193,15 +245,58 @@ export function App() {
                   anchorRect: req.anchorRect,
                 });
               }}
+              onDragStartDismiss={() => {
+                setPopoverState(null);
+                setDraftSelection(null);
+              }}
+              onUpdateSessionTime={async ({
+                session,
+                date,
+                start_time,
+                end_time,
+                mode,
+              }) => {
+                const previousSnapshot = { ...session };
+                const previousSlot = session.slot_type_id
+                  ? slotTypeMap.get(session.slot_type_id)
+                  : undefined;
+                const matchedSlot = slotTypes.find(
+                  (sl) => sl.start_time === start_time && sl.end_time === end_time
+                );
+                const nextPoints = computePointsAfterSessionUpdate(
+                  session,
+                  start_time,
+                  end_time,
+                  mode,
+                  previousSlot,
+                  matchedSlot
+                );
+                await saveSession({
+                  id: session.id,
+                  date,
+                  start_time,
+                  end_time,
+                  slot_type_id:
+                    matchedSlot?.id ??
+                    (mode === 'resize' && previousSlot ? previousSlot.id : null),
+                  subject_id: session.subject_id,
+                  status_id: session.status_id,
+                  points: nextPoints,
+                  note: session.note,
+                });
+                const label =
+                  mode === 'move'
+                    ? `Session rescheduled to ${formatShortDateLabel(date)}, ${start_time}`
+                    : `Session updated to ${start_time}–${end_time}`;
+                showUndo(label, () => restoreSession(previousSnapshot));
+              }}
             />
           ) : (
             <DashboardView
               summary={summary}
               targetPercentage={settings.target_percentage}
               onRequestDisableSubject={(subj) => setDisablingSubject(subj)}
-              onEnableSubject={async (subj) => {
-                await setSubjectDisable(subj.id, 'none', null);
-              }}
+              onEnableSubject={handleEnableSubject}
               onOpenManageSubjects={() =>
                 setManageState({ open: true, tab: 'subjects' })
               }
@@ -223,9 +318,26 @@ export function App() {
         }}
         onDraftChange={handleDraftChange}
         onSave={async (payload) => {
-          await saveSession(payload);
+          const existing =
+            payload.id !== undefined
+              ? sessions.find((s) => s.id === payload.id)
+              : undefined;
+          const saved = await saveSession(payload);
+          if (existing) {
+            const snapshot = { ...existing };
+            showUndo('Session updated', () => restoreSession(snapshot));
+          } else {
+            showUndo('Session logged', () => deleteSession(saved.id));
+          }
         }}
-        onDelete={deleteSession}
+        onDelete={async (id) => {
+          const existing = sessions.find((s) => s.id === id);
+          await deleteSession(id);
+          if (existing) {
+            const snapshot = { ...existing };
+            showUndo('Session deleted', () => restoreSession(snapshot));
+          }
+        }}
         onQuickCreateSubject={addSubject}
         onQuickCreateStatus={saveStatus}
       />
@@ -235,7 +347,7 @@ export function App() {
         subject={disablingSubject}
         todayStr={todayStr}
         onClose={() => setDisablingSubject(null)}
-        onConfirm={setSubjectDisable}
+        onConfirm={handleDisableSubjectConfirm}
       />
 
       {/* Slot Types, Statuses, Subjects & Preferences Modal */}
@@ -255,9 +367,7 @@ export function App() {
         onRenameSubject={renameSubject}
         onDeleteSubject={deleteSubjectAndSessions}
         onRequestDisableSubject={(subj) => setDisablingSubject(subj)}
-        onEnableSubject={async (subj) => {
-          await setSubjectDisable(subj.id, 'none', null);
-        }}
+        onEnableSubject={handleEnableSubject}
         onUpdateSettings={updateAppSettings}
       />
 
@@ -271,6 +381,9 @@ export function App() {
         slotTypes={slotTypes}
         onClose={() => setBackupOpen(false)}
       />
+
+      {/* Google Calendar-style bottom Undo snackbar */}
+      <UndoSnackbar item={undoToast} onDismiss={dismissUndo} />
     </div>
   );
 }

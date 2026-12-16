@@ -154,6 +154,75 @@ export function formatDurationCompact(startMinutes: number, endMinutes: number):
   return `${mins}m`;
 }
 
+export function computeMovedSessionTimes(
+  origStartMin: number,
+  origEndMin: number,
+  newStartRawMin: number,
+  minBoundMinutes: number,
+  maxBoundMinutes: number,
+  step = 15
+): { startMinutes: number; endMinutes: number } {
+  const duration = Math.max(step, origEndMin - origStartMin);
+  const snapped = snapMinutes(newStartRawMin, step, 'round');
+  const maxStart = Math.max(minBoundMinutes, maxBoundMinutes - duration);
+  const startMinutes = Math.max(minBoundMinutes, Math.min(maxStart, snapped));
+  const endMinutes = Math.min(maxBoundMinutes, startMinutes + duration);
+  return { startMinutes, endMinutes };
+}
+
+export function computeResizedSessionTimes(
+  edge: 'start' | 'end',
+  origStartMin: number,
+  origEndMin: number,
+  newEdgeRawMin: number,
+  minBoundMinutes: number,
+  maxBoundMinutes: number,
+  step = 15
+): { startMinutes: number; endMinutes: number } {
+  const snapped = snapMinutes(newEdgeRawMin, step, 'round');
+  if (edge === 'start') {
+    const startMinutes = Math.max(
+      minBoundMinutes,
+      Math.min(origEndMin - step, snapped)
+    );
+    return { startMinutes, endMinutes: origEndMin };
+  }
+  const endMinutes = Math.min(
+    maxBoundMinutes,
+    Math.max(origStartMin + step, snapped)
+  );
+  return { startMinutes: origStartMin, endMinutes };
+}
+
+export function computePointsAfterSessionUpdate(
+  session: Pick<Session, 'start_time' | 'end_time' | 'points'>,
+  newStartTime: string,
+  newEndTime: string,
+  mode: 'move' | 'resize',
+  previousSlotType?: SlotType,
+  matchedSlotType?: SlotType
+): number {
+  if (mode === 'move') {
+    return session.points;
+  }
+
+  // On resize: keep fixed 1pt slots fixed, and keep manually-overridden points untouched
+  if (
+    previousSlotType?.weighting_mode === 'FIXED' ||
+    matchedSlotType?.weighting_mode === 'FIXED'
+  ) {
+    return session.points;
+  }
+
+  const oldHours = computeDurationHours(session.start_time, session.end_time);
+  if (Math.abs(session.points - oldHours) < 0.01) {
+    const newHours = computeDurationHours(newStartTime, newEndTime);
+    return newHours > 0 ? newHours : session.points;
+  }
+
+  return session.points;
+}
+
 export function computeDurationHours(startTime: string, endTime: string): number {
   const start = parseTimeToMinutes(startTime);
   const end = parseTimeToMinutes(endTime);
@@ -276,6 +345,11 @@ export function formatWeekdayShort(date: Date): string {
 
 export function formatMonthYear(date: Date): string {
   return `${MONTH_NAMES[date.getMonth()]} ${date.getFullYear()}`;
+}
+
+export function formatShortDateLabel(dateStr: string): string {
+  const date = parseLocalDate(dateStr);
+  return `${date.getDate()} ${MONTH_NAMES[date.getMonth()].slice(0, 3)}`;
 }
 
 export function formatWeekRangeTitle(weekDates: Date[]): string {

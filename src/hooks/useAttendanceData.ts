@@ -222,6 +222,11 @@ export async function deleteSession(id: string): Promise<void> {
   scheduleFileSync();
 }
 
+export async function restoreSession(session: Session): Promise<void> {
+  await db.sessions.put(session);
+  scheduleFileSync();
+}
+
 export async function updateAppSettings(patch: Partial<AppSettings>): Promise<void> {
   const current = (await db.settings.get('default')) ?? DEFAULT_SETTINGS;
   await db.settings.put({ ...current, ...patch, id: 'default' });
