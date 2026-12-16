@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
+import { usePeriodTransition } from '../hooks/usePeriodTransition';
 import type { Session, SlotType, Status, StatusCategory, Subject } from '../types';
 import { formatPoints, isSessionExcludedBySubject } from '../utils/attendance';
 import {
@@ -139,6 +140,8 @@ export function HorizontalTimeline({
   onUpdateSessionTime,
   onDragStartDismiss,
 }: HorizontalTimelineProps) {
+  const weekKey = weekDates[0] ? formatLocalDate(weekDates[0]) : '';
+  const weekTransition = usePeriodTransition(weekKey);
   const [now, setNow] = useState(() => new Date());
   const [dragPreview, setDragPreview] = useState<{
     dateStr: string;
@@ -641,25 +644,30 @@ export function HorizontalTimeline({
                 >
                   {/* Left Sticky Date Cell (SUN 13, MON 14, WED 16...) */}
                   <div
-                    className={`group/day w-[72px] sm:w-[88px] shrink-0 sticky left-0 z-20 border-r border-gcal-border flex flex-col items-center justify-center py-2 px-1 relative ${
+                    className={`group/day w-[72px] sm:w-[88px] shrink-0 sticky left-0 z-20 border-r border-gcal-border flex flex-col items-center justify-center py-2 px-1 relative overflow-hidden ${
                       isToday ? 'bg-[#f4f8ff]' : 'bg-white'
                     }`}
                   >
-                    <span
-                      className={`text-[11px] font-medium tracking-wide ${
-                        isToday ? 'text-gcal-blue' : 'text-gcal-textSubtle'
-                      }`}
-                    >
-                      {formatWeekdayShort(dateObj)}
-                    </span>
                     <div
-                      className={`mt-0.5 w-10 h-10 rounded-full flex items-center justify-center text-[21px] font-normal tabular-nums leading-none ${
-                        isToday
-                          ? 'bg-gcal-blue text-white font-medium'
-                          : 'text-[#3c4043]'
-                      }`}
+                      key={weekTransition.transitionKey}
+                      className={`flex flex-col items-center ${weekTransition.slideClass}`}
                     >
-                      {dateObj.getDate()}
+                      <span
+                        className={`text-[11px] font-medium tracking-wide ${
+                          isToday ? 'text-gcal-blue' : 'text-gcal-textSubtle'
+                        }`}
+                      >
+                        {formatWeekdayShort(dateObj)}
+                      </span>
+                      <div
+                        className={`mt-0.5 w-10 h-10 rounded-full flex items-center justify-center text-[21px] font-normal tabular-nums leading-none ${
+                          isToday
+                            ? 'bg-gcal-blue text-white font-medium'
+                            : 'text-[#3c4043]'
+                        }`}
+                      >
+                        {dateObj.getDate()}
+                      </div>
                     </div>
                     <button
                       type="button"
@@ -697,7 +705,7 @@ export function HorizontalTimeline({
                       }
                     }}
                     data-date={dateStr}
-                    className="flex-1 relative cursor-pointer select-none"
+                    className="flex-1 relative cursor-pointer select-none overflow-hidden"
                     onPointerDown={(e) => handleCanvasPointerDown(e, dateStr)}
                     onClick={(e) => {
                       if (suppressNextClickRef.current) {
@@ -755,6 +763,10 @@ export function HorizontalTimeline({
                       );
                     })}
 
+                    <div
+                      key={weekTransition.transitionKey}
+                      className={`absolute inset-0 ${weekTransition.slideClass}`}
+                    >
                     {/* Active Drag Selection or Open Create Draft Block (Option 1 pastel + left stripe) */}
                     {(() => {
                       const activeSelection =
@@ -1004,6 +1016,7 @@ export function HorizontalTimeline({
                           </div>
                         );
                       })()}
+                    </div>
                   </div>
                 </div>
               );

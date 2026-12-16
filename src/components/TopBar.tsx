@@ -16,8 +16,14 @@ import {
   Settings,
 } from 'lucide-react';
 import type { FileSyncState } from '../db/fileSync';
+import { usePeriodTransition } from '../hooks/usePeriodTransition';
 import type { ViewMode } from '../types';
-import { formatMonthYear, formatWeekRangeTitle, getISOWeekNumber } from '../utils/time';
+import {
+  formatLocalDate,
+  formatMonthYear,
+  formatWeekRangeTitle,
+  getISOWeekNumber,
+} from '../utils/time';
 
 interface TopBarProps {
   todayDate: Date;
@@ -97,6 +103,12 @@ export function TopBar({
 
   const weekNum = weekDates[3] ? getISOWeekNumber(weekDates[3]) : getISOWeekNumber(todayDate);
   const isMonth = viewMode === 'month';
+  const periodKey = isMonth
+    ? `${anchorDate.getFullYear()}-${String(anchorDate.getMonth() + 1).padStart(2, '0')}`
+    : weekDates[0]
+      ? formatLocalDate(weekDates[0])
+      : '';
+  const titleTransition = usePeriodTransition(periodKey);
   const titleText = isMonth ? formatMonthYear(anchorDate) : formatWeekRangeTitle(weekDates);
   const compactTitleText = formatCompactTitle(isMonth, anchorDate, weekDates);
   const prevLabel = isMonth ? 'Previous month' : 'Previous week';
@@ -161,7 +173,12 @@ export function TopBar({
         </div>
 
         <div className="flex items-center gap-2 min-w-0">
-          <h1 className="text-[15px] sm:text-[19px] lg:text-[21px] font-normal text-[#3c4043] truncate">
+          <h1
+            key={titleTransition.transitionKey}
+            className={`text-[15px] sm:text-[19px] lg:text-[21px] font-normal text-[#3c4043] truncate ${
+              titleTransition.transitionKey > 0 ? 'animate-gcal-title-fade' : ''
+            }`}
+          >
             <span className="sm:hidden">{compactTitleText}</span>
             <span className="hidden sm:inline">{titleText}</span>
           </h1>

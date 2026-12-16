@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarRange, Plus, X } from 'lucide-react';
+import { usePeriodTransition } from '../hooks/usePeriodTransition';
 import type { Session, SlotType, Status, StatusCategory, Subject } from '../types';
 import {
   calculateMonthAttendanceSummary,
@@ -79,6 +80,8 @@ export function MonthView({
   const year = anchorDate.getFullYear();
   const month = anchorDate.getMonth();
   const anchorStr = formatLocalDate(anchorDate);
+  const monthKey = `${year}-${String(month + 1).padStart(2, '0')}`;
+  const monthTransition = usePeriodTransition(monthKey);
 
   const [overflowDay, setOverflowDay] = useState<{
     dateStr: string;
@@ -361,7 +364,7 @@ export function MonthView({
 
       {/* Scrollable wrapper for narrow screens */}
       <div className="flex-1 min-h-0 overflow-auto gcal-scroll flex flex-col">
-        <div className="min-w-[680px] flex-1 flex flex-col">
+        <div className="min-w-[680px] flex-1 flex flex-col overflow-x-hidden">
           {/* Weekday Headers */}
           <div className="grid grid-cols-7 border-b border-gcal-border bg-white sticky top-0 z-10 shrink-0">
             {weekdayHeaders.map((day) => (
@@ -376,7 +379,8 @@ export function MonthView({
 
           {/* Month Calendar Grid */}
           <div
-            className="flex-1 grid grid-cols-7 divide-x divide-y divide-gcal-borderLight border-b border-gcal-borderLight"
+            key={monthTransition.transitionKey}
+            className={`flex-1 grid grid-cols-7 divide-x divide-y divide-gcal-borderLight border-b border-gcal-borderLight ${monthTransition.slideClass}`}
             style={{
               gridTemplateRows: `repeat(${weeks.length}, minmax(108px, 1fr))`,
             }}
