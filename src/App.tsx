@@ -74,7 +74,10 @@ export function App() {
       prev &&
       prev.date === draft.date &&
       prev.start_time === draft.start_time &&
-      prev.end_time === draft.end_time
+      prev.end_time === draft.end_time &&
+      prev.subjectName === draft.subjectName &&
+      prev.statusLabel === draft.statusLabel &&
+      prev.color === draft.color
         ? prev
         : draft
     );
@@ -160,6 +163,9 @@ export function App() {
               statusMap={statusMap}
               slotTypes={slotTypes}
               draftSelection={popoverState?.mode === 'create' ? draftSelection : null}
+              editingSessionId={
+                popoverState?.mode === 'edit' ? popoverState.session?.id ?? null : null
+              }
               onRequestCreate={(req) => {
                 setDraftSelection({
                   date: req.date,

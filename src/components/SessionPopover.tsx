@@ -34,7 +34,14 @@ interface SessionPopoverProps {
   statuses: Status[];
   slotTypes: SlotType[];
   onClose: () => void;
-  onDraftChange?: (draft: { date: string; start_time: string; end_time: string }) => void;
+  onDraftChange?: (draft: {
+    date: string;
+    start_time: string;
+    end_time: string;
+    subjectName?: string;
+    statusLabel?: string;
+    color?: string;
+  }) => void;
   onSave: (payload: {
     id?: string;
     date: string;
@@ -144,9 +151,18 @@ function SessionPopoverContent({
   // Keep timeline draft preview synced while create popover is open
   useEffect(() => {
     if (state.mode === 'create' && onDraftChange && date) {
-      onDraftChange({ date, start_time: startTime, end_time: endTime });
+      const subj = subjects.find((s) => s.id === subjectId);
+      const st = statuses.find((s) => s.id === statusId);
+      onDraftChange({
+        date,
+        start_time: startTime,
+        end_time: endTime,
+        subjectName: subj?.name,
+        statusLabel: st?.label,
+        color: st?.color,
+      });
     }
-  }, [state.mode, date, startTime, endTime, onDraftChange]);
+  }, [state.mode, date, startTime, endTime, subjectId, statusId, subjects, statuses, onDraftChange]);
 
   const virtualReference = useMemo(() => {
     const { left, top, width, height } = state.anchorRect;
@@ -170,11 +186,11 @@ function SessionPopoverContent({
       if (!open) onClose();
     },
     strategy: 'fixed',
-    placement: 'bottom-start',
+    placement: 'right-start',
     middleware: [
-      offset(8),
+      offset(12),
       flip({
-        fallbackPlacements: ['top-start', 'right-start', 'left-start', 'bottom-end', 'top-end'],
+        fallbackPlacements: ['left-start', 'bottom-start', 'top-start', 'bottom-end', 'top-end'],
         padding: 16,
       }),
       shift({ padding: 16, crossAxis: true }),
@@ -266,7 +282,7 @@ function SessionPopoverContent({
           visibility: isPositioned ? 'visible' : 'hidden',
         }}
         {...getFloatingProps()}
-        className="z-50 w-[min(94vw,410px)] max-h-[88vh] overflow-y-auto gcal-scroll rounded-[24px] bg-[#f0f4f9] shadow-gcal-popover border border-gcal-border p-4 max-sm:fixed max-sm:!left-1/2 max-sm:!top-1/2 max-sm:!-translate-x-1/2 max-sm:!-translate-y-1/2 max-sm:!transform"
+        className="z-50 w-[min(94vw,410px)] max-h-[88vh] overflow-y-auto gcal-scroll rounded-[28px] bg-[#f0f4f9] shadow-gcal-popover ring-1 ring-black/[0.04] p-4 max-sm:fixed max-sm:!left-1/2 max-sm:!top-1/2 max-sm:!-translate-x-1/2 max-sm:!-translate-y-1/2 max-sm:!transform"
       >
         {/* Header */}
         <div className="flex items-center justify-between mb-3">

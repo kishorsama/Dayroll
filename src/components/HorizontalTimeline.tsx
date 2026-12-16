@@ -19,6 +19,9 @@ export interface TimelineDraftSelection {
   date: string;
   start_time: string;
   end_time: string;
+  subjectName?: string;
+  statusLabel?: string;
+  color?: string;
 }
 
 export interface TimelineCreateRequest {
@@ -44,6 +47,7 @@ interface HorizontalTimelineProps {
   statusMap: Map<string, Status>;
   slotTypes: SlotType[];
   draftSelection?: TimelineDraftSelection | null;
+  editingSessionId?: string | null;
   onRequestCreate: (req: TimelineCreateRequest) => void;
   onRequestEdit: (req: TimelineEditRequest) => void;
 }
@@ -58,6 +62,7 @@ export function HorizontalTimeline({
   statusMap,
   slotTypes,
   draftSelection,
+  editingSessionId,
   onRequestCreate,
   onRequestEdit,
 }: HorizontalTimelineProps) {
@@ -468,12 +473,22 @@ export function HorizontalTimeline({
                     {(() => {
                       const activeSelection =
                         dragPreview && dragPreview.dateStr === dateStr
-                          ? dragPreview
+                          ? {
+                              startMin: dragPreview.startMin,
+                              endMin: dragPreview.endMin,
+                              title: '(No title)',
+                              color: '#5f6368',
+                            }
                           : !dragPreview && draftSelection && draftSelection.date === dateStr
                             ? {
-                                dateStr,
                                 startMin: parseTimeToMinutes(draftSelection.start_time),
                                 endMin: parseTimeToMinutes(draftSelection.end_time),
+                                title: draftSelection.subjectName
+                                  ? draftSelection.statusLabel
+                                    ? `${draftSelection.subjectName} · ${draftSelection.statusLabel}`
+                                    : draftSelection.subjectName
+                                  : '(No title)',
+                                color: draftSelection.color || '#5f6368',
                               }
                             : null;
                       if (!activeSelection) return null;
@@ -486,20 +501,23 @@ export function HorizontalTimeline({
                         ((selEnd - selStart) / totalMinutes) * 100,
                         2
                       );
+                      const textCol = getReadableTextColor(activeSelection.color);
 
                       return (
                         <div
-                          className="absolute top-1.5 bottom-1.5 z-20 rounded-[6px] bg-[#039be5]/90 text-white shadow-md ring-2 ring-[#0b57d0]/30 pointer-events-none px-2 py-1 flex flex-col justify-center overflow-hidden"
+                          className="absolute top-1.5 bottom-1.5 z-20 rounded-[6px] shadow-gcal-event-active pointer-events-none px-2 py-1 flex flex-col justify-center overflow-hidden transition-colors"
                           style={{
                             left: `calc(${leftPct}% + 2px)`,
                             width: `calc(${widthPct}% - 4px)`,
+                            backgroundColor: activeSelection.color,
+                            color: textCol,
                           }}
                         >
                           <div className="text-[12px] font-medium leading-tight truncate">
-                            (New session)
+                            {activeSelection.title}
                           </div>
                           <div className="text-[10px] opacity-95 truncate leading-tight mt-0.5 tabular-nums">
-                            {minutesToTime(selStart)}–{minutesToTime(selEnd)} ·{' '}
+                            {minutesToTime(selStart)} – {minutesToTime(selEnd)} ·{' '}
                             {formatDurationCompact(selStart, selEnd)}
                           </div>
                         </div>
@@ -537,6 +555,8 @@ export function HorizontalTimeline({
                       const topPct = (lane / laneCount) * 100;
                       const heightPct = 100 / laneCount;
 
+                      const isEditingThis = editingSessionId === session.id;
+
                       return (
                         <button
                           key={session.id}
@@ -558,7 +578,11 @@ export function HorizontalTimeline({
                           title={`${subject?.name ?? 'Unknown'} • ${status?.label ?? 'Status'} (${session.start_time}–${session.end_time}, ${formatPoints(session.points)} pt)${
                             excludedBySubj ? ' [Excluded by disabled subject]' : ''
                           }${session.note ? ` — ${session.note}` : ''}`}
-                          className={`absolute z-10 text-left rounded-[6px] px-2 py-1 shadow-sm ring-1 ring-black/10 transition-all hover:brightness-95 hover:shadow focus:outline-none focus:ring-2 focus:ring-gcal-blue flex flex-col justify-center overflow-hidden ${
+                          className={`absolute text-left rounded-[6px] px-2 py-1 transition-all hover:brightness-95 hover:shadow-gcal-event focus:outline-none flex flex-col justify-center overflow-hidden ${
+                            isEditingThis
+                              ? 'z-20 shadow-gcal-event-active'
+                              : 'z-10 shadow-gcal-event'
+                          } ${
                             excludedBySubj ? 'opacity-50 border border-dashed border-white/70' : ''
                           }`}
                           style={{

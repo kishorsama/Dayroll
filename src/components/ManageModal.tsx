@@ -142,7 +142,7 @@ export function ManageModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30">
       <div
-        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-[24px] bg-white shadow-gcal-popover border border-gcal-border overflow-hidden"
+        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-[28px] bg-white shadow-gcal-popover ring-1 ring-black/[0.04] overflow-hidden"
         role="dialog"
         aria-modal="true"
       >
