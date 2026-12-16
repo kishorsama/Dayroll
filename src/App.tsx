@@ -17,24 +17,29 @@ import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { UndoSnackbar, type UndoToastItem } from './components/UndoSnackbar';
+import { db } from './db/database';
 import { initFileSync, retryFileSync, useFileSyncState } from './db/fileSync';
 import {
   addSubject,
+  deleteSemester,
   deleteSession,
   deleteSlotType,
   deleteStatus,
   deleteSubjectAndSessions,
   renameSubject,
   restoreSession,
+  saveSemester,
   saveSession,
   saveSlotType,
   saveStatus,
   setSubjectDisable,
   updateAppSettings,
   updateSubjectColor,
+  updateSubjectSemester,
   useAttendanceData,
 } from './hooks/useAttendanceData';
 import type { Subject, ViewMode } from './types';
+import { isDateInSemester } from './utils/attendance';
 import { isEditableEventTarget, resolveGlobalShortcut } from './utils/shortcuts';
 import {
   addDays,
@@ -42,17 +47,22 @@ import {
   formatLocalDate,
   formatShortDateLabel,
   getWeekDates,
+  parseLocalDate,
   shiftMonths,
 } from './utils/time';
 
 export function App() {
   const {
     subjects,
+    visibleSubjects,
     statuses,
     slotTypes,
     sessions,
+    semesters,
+    activeSemester,
     settings,
     summary,
+    semesterSummaries,
     dailyStatsMap,
     sessionsByDate,
     subjectMap,
@@ -133,6 +143,23 @@ export function App() {
     setDraftSelection(null);
     setAnchorDate((d) => (viewMode === 'month' ? shiftMonths(d, 1) : addDays(d, 7)));
   }, [viewMode]);
+
+  const handleSelectSemester = useCallback(
+    async (semesterId: string | null) => {
+      await updateAppSettings({ active_semester_id: semesterId });
+      if (!semesterId) return;
+      const sem =
+        semesters.find((s) => s.id === semesterId) ?? (await db.semesters.get(semesterId));
+      if (!sem) return;
+      const currentAnchorStr = formatLocalDate(anchorDate);
+      if (!isDateInSemester(currentAnchorStr, sem)) {
+        setAnchorDate(
+          isDateInSemester(todayStr, sem) ? new Date() : parseLocalDate(sem.start_date)
+        );
+      }
+    },
+    [anchorDate, semesters, todayStr]
+  );
 
   const handleEnableSubject = useCallback(
     async (subj: Subject) => {
@@ -499,8 +526,10 @@ export function App() {
           todayStr={todayStr}
           weekStartsOn={settings.week_starts_on}
           targetPercentage={settings.target_percentage}
-          subjects={subjects}
+          subjects={visibleSubjects}
           statuses={statuses}
+          semesters={semesters}
+          activeSemester={activeSemester}
           summary={summary}
           onCloseMobile={() => {
             if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -517,11 +546,12 @@ export function App() {
           }}
           onQuickCreate={() => openQuickCreate(todayStr)}
           onAddSubject={async (name) => {
-            await addSubject(name);
+            await addSubject(name, undefined, activeSemester?.id ?? null);
           }}
           onUpdateSubjectColor={updateSubjectColor}
           onRequestDisableSubject={(subj) => void handleDisableSubject(subj)}
           onEnableSubject={handleEnableSubject}
+          onSelectSemester={handleSelectSemester}
           onOpenManageTab={(tab) => setManageState({ open: true, tab })}
         />
 
@@ -536,6 +566,7 @@ export function App() {
               subjectMap={subjectMap}
               statusMap={statusMap}
               slotTypes={slotTypes}
+              activeSemester={activeSemester}
               draftSelection={popoverState?.mode === 'create' ? draftSelection : null}
               editingSessionId={
                 popoverState?.mode === 'edit' ? popoverState.session?.id ?? null : null
@@ -559,6 +590,7 @@ export function App() {
               subjectMap={subjectMap}
               statusMap={statusMap}
               slotTypes={slotTypes}
+              activeSemester={activeSemester}
               editingSessionId={
                 popoverState?.mode === 'edit' ? popoverState.session?.id ?? null : null
               }
@@ -574,7 +606,15 @@ export function App() {
           ) : (
             <DashboardView
               summary={summary}
+              todayStr={todayStr}
               targetPercentage={settings.target_percentage}
+              semesters={semesters}
+              activeSemester={activeSemester}
+              semesterSummaries={semesterSummaries}
+              onSelectSemester={handleSelectSemester}
+              onOpenManageSemesters={() =>
+                setManageState({ open: true, tab: 'semesters' })
+              }
               onRequestDisableSubject={(subj) => void handleDisableSubject(subj)}
               onEnableSubject={handleEnableSubject}
               onOpenManageSubjects={() =>
@@ -605,6 +645,8 @@ export function App() {
         subjects={subjects}
         statuses={statuses}
         slotTypes={slotTypes}
+        semesters={semesters}
+        activeSemester={activeSemester}
         onClose={() => {
           setPopoverState(null);
           setDraftSelection(null);
@@ -635,13 +677,16 @@ export function App() {
         onQuickCreateStatus={saveStatus}
       />
 
-      {/* Slot Types, Statuses, Subjects & Preferences Modal */}
+      {/* Slot Types, Statuses, Subjects, Semesters & Preferences Modal */}
       <ManageModal
         open={manageState.open}
         initialTab={manageState.tab}
+        todayStr={todayStr}
         subjects={subjects}
         statuses={statuses}
         slotTypes={slotTypes}
+        semesters={semesters}
+        activeSemesterId={activeSemester?.id ?? null}
         settings={settings}
         onClose={() => setManageState((s) => ({ ...s, open: false }))}
         onSaveSlotType={saveSlotType}
@@ -651,9 +696,13 @@ export function App() {
         onAddSubject={addSubject}
         onRenameSubject={renameSubject}
         onUpdateSubjectColor={updateSubjectColor}
+        onUpdateSubjectSemester={updateSubjectSemester}
         onDeleteSubject={deleteSubjectAndSessions}
         onRequestDisableSubject={(subj) => void handleDisableSubject(subj)}
         onEnableSubject={handleEnableSubject}
+        onSaveSemester={saveSemester}
+        onDeleteSemester={deleteSemester}
+        onSelectSemester={handleSelectSemester}
         onUpdateSettings={updateAppSettings}
       />
 

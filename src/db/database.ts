@@ -1,5 +1,13 @@
 import Dexie, { type Table } from 'dexie';
-import type { AppSettings, BackupPayloadV1, Session, SlotType, Status, Subject } from '../types';
+import type {
+  AppSettings,
+  BackupPayloadV1,
+  Semester,
+  Session,
+  SlotType,
+  Status,
+  Subject,
+} from '../types';
 import { normalizeSubjectColors, type MaybeColoredSubject } from '../utils/colors';
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -8,6 +16,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   timeline_end_hour: 20,
   target_percentage: 75,
   week_starts_on: 0,
+  active_semester_id: null,
 };
 
 export class AttendanceDatabase extends Dexie {
@@ -15,6 +24,7 @@ export class AttendanceDatabase extends Dexie {
   statuses!: Table<Status, string>;
   slotTypes!: Table<SlotType, string>;
   sessions!: Table<Session, string>;
+  semesters!: Table<Semester, string>;
   settings!: Table<AppSettings, string>;
 
   constructor() {
@@ -47,6 +57,22 @@ export class AttendanceDatabase extends Dexie {
           await tx.table('subjects').bulkPut(normalized);
         }
       });
+    this.version(3).stores({
+      subjects: 'id, name, disabled_mode, created_at',
+      statuses: 'id, label, category, created_at',
+      slotTypes: 'id, start_time, weighting_mode, created_at',
+      sessions: 'id, date, subject_id, status_id, slot_type_id, [date+start_time]',
+      semesters: 'id, start_date, end_date, created_at',
+      settings: 'id',
+    });
+    this.version(4).stores({
+      subjects: 'id, name, disabled_mode, semester_id, created_at',
+      statuses: 'id, label, category, created_at',
+      slotTypes: 'id, start_time, weighting_mode, created_at',
+      sessions: 'id, date, subject_id, status_id, slot_type_id, [date+start_time]',
+      semesters: 'id, start_date, end_date, created_at',
+      settings: 'id',
+    });
   }
 }
 
@@ -60,11 +86,12 @@ export function createId(): string {
 }
 
 export async function exportBackupData(): Promise<BackupPayloadV1> {
-  const [subjects, statuses, slotTypes, sessions, settings] = await Promise.all([
+  const [subjects, statuses, slotTypes, sessions, semesters, settings] = await Promise.all([
     db.subjects.orderBy('created_at').toArray(),
     db.statuses.orderBy('created_at').toArray(),
     db.slotTypes.orderBy('created_at').toArray(),
     db.sessions.toArray(),
+    db.semesters.orderBy('start_date').toArray(),
     db.settings.get('default'),
   ]);
 
@@ -75,6 +102,7 @@ export async function exportBackupData(): Promise<BackupPayloadV1> {
     statuses,
     slotTypes,
     sessions,
+    semesters,
     settings: settings ?? DEFAULT_SETTINGS,
   };
 }
@@ -84,6 +112,7 @@ export async function importBackupData(raw: unknown): Promise<{
   statuses: number;
   slotTypes: number;
   sessions: number;
+  semesters: number;
   subjectsColorMigrated: boolean;
 }> {
   if (!raw || typeof raw !== 'object') {
@@ -101,25 +130,28 @@ export async function importBackupData(raw: unknown): Promise<{
   ) {
     throw new Error('Backup file is missing required collections.');
   }
+  const semesters = Array.isArray(data.semesters) ? data.semesters : [];
 
   const { subjects: normalizedSubjects, changed: subjectsColorMigrated } =
     normalizeSubjectColors(data.subjects as MaybeColoredSubject[], data.statuses as Status[]);
 
   await db.transaction(
     'rw',
-    [db.subjects, db.statuses, db.slotTypes, db.sessions, db.settings],
+    [db.subjects, db.statuses, db.slotTypes, db.sessions, db.semesters, db.settings],
     async () => {
       await Promise.all([
         db.subjects.clear(),
         db.statuses.clear(),
         db.slotTypes.clear(),
         db.sessions.clear(),
+        db.semesters.clear(),
       ]);
 
       if (normalizedSubjects.length > 0) await db.subjects.bulkAdd(normalizedSubjects);
       if (data.statuses!.length > 0) await db.statuses.bulkAdd(data.statuses!);
       if (data.slotTypes!.length > 0) await db.slotTypes.bulkAdd(data.slotTypes!);
       if (data.sessions!.length > 0) await db.sessions.bulkAdd(data.sessions!);
+      if (semesters.length > 0) await db.semesters.bulkAdd(semesters);
       if (data.settings) {
         await db.settings.put({ ...DEFAULT_SETTINGS, ...data.settings, id: 'default' });
       }
@@ -131,6 +163,7 @@ export async function importBackupData(raw: unknown): Promise<{
     statuses: data.statuses.length,
     slotTypes: data.slotTypes.length,
     sessions: data.sessions.length,
+    semesters: semesters.length,
     subjectsColorMigrated,
   };
 }

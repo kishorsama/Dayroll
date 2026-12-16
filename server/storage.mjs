@@ -11,7 +11,8 @@ function isValidPayload(data) {
     Array.isArray(data.subjects) &&
     Array.isArray(data.statuses) &&
     Array.isArray(data.slotTypes) &&
-    Array.isArray(data.sessions)
+    Array.isArray(data.sessions) &&
+    (data.semesters === undefined || Array.isArray(data.semesters))
   );
 }
 

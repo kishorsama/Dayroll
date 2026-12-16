@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarRange, Plus, X } from 'lucide-react';
 import { usePeriodTransition } from '../hooks/usePeriodTransition';
-import type { Session, SlotType, Status, StatusCategory, Subject } from '../types';
+import type { Semester, Session, SlotType, Status, StatusCategory, Subject } from '../types';
 import {
   calculateMonthAttendanceSummary,
   formatPercentage,
   formatPoints,
   getAttendanceGrade,
+  isDateInSemester,
   isSessionExcludedBySubject,
   type DailyAttendanceStats,
 } from '../utils/attendance';
@@ -37,6 +38,7 @@ interface MonthViewProps {
   subjectMap: Map<string, Subject>;
   statusMap: Map<string, Status>;
   slotTypes: SlotType[];
+  activeSemester?: Semester | null;
   editingSessionId?: string | null;
   popoverOpen?: boolean;
   onRequestCreate: (req: TimelineCreateRequest) => void;
@@ -70,6 +72,7 @@ export function MonthView({
   subjectMap,
   statusMap,
   slotTypes,
+  activeSemester,
   editingSessionId,
   popoverOpen,
   onRequestCreate,
@@ -358,6 +361,9 @@ export function MonthView({
         </div>
 
         <span className="hidden md:inline text-[11px] text-gcal-textSubtle">
+          {activeSemester
+            ? `${activeSemester.name} (${activeSemester.start_date} – ${activeSemester.end_date}) · `
+            : ''}
           Click date to log · Drag to move · Ctrl+Drag to duplicate
         </span>
       </div>
@@ -389,6 +395,7 @@ export function MonthView({
               week.days.map((cell) => {
                 const isToday = cell.dateStr === todayStr;
                 const isAnchor = cell.dateStr === anchorStr;
+                const inSemester = isDateInSemester(cell.dateStr, activeSemester);
                 const dayStat = dailyStatsMap.get(cell.dateStr);
                 const daySessions = (sessionsByDate.get(cell.dateStr) ?? [])
                   .slice()
@@ -442,19 +449,25 @@ export function MonthView({
                         })
                       );
                     }}
-                    title={`Click to log session on ${cell.dateStr}`}
+                    title={
+                      !inSemester && activeSemester
+                        ? `Outside ${activeSemester.name} (${activeSemester.start_date} – ${activeSemester.end_date}) — Click to log`
+                        : `Click to log session on ${cell.dateStr}`
+                    }
                     className={`group/cell relative flex flex-col p-1.5 cursor-pointer transition-colors min-h-[108px] ${
                       isDropTarget
                         ? dragState?.isDuplicate
                           ? 'ring-2 ring-inset ring-[#0b8043] bg-[#e6f4ea]/45'
                           : 'ring-2 ring-inset ring-gcal-blue bg-gcal-blueTint/25'
-                        : isToday
-                          ? 'bg-[#f4f8ff]/80 hover:bg-[#edf3ff]'
-                          : !cell.inMonth
-                            ? 'bg-gcal-shell/55 hover:bg-gcal-hover/40'
-                            : isAnchor
-                              ? 'bg-[#f8fbff] hover:bg-gcal-hover/40'
-                              : 'bg-white hover:bg-gcal-shell/70'
+                        : !inSemester
+                          ? 'bg-gcal-shell/85 opacity-75 hover:opacity-100 hover:bg-gcal-hover/40'
+                          : isToday
+                            ? 'bg-[#f4f8ff]/80 hover:bg-[#edf3ff]'
+                            : !cell.inMonth
+                              ? 'bg-gcal-shell/55 hover:bg-gcal-hover/40'
+                              : isAnchor
+                                ? 'bg-[#f8fbff] hover:bg-gcal-hover/40'
+                                : 'bg-white hover:bg-gcal-shell/70'
                     }`}
                   >
                     {/* Cell Top Bar: Day Number + Daily Attendance % */}

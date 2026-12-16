@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import type { Session, Status, Subject } from '../types';
+import type { Semester, Session, Status, Subject } from '../types';
 import {
   calculateAttendanceSummary,
   calculateDailyAttendanceMap,
   calculateMonthAttendanceSummary,
+  calculateSemesterSummaries,
+  filterSessionsBySemester,
+  filterSubjectsBySemester,
+  findOverlappingSemester,
   getAttendanceGrade,
   getAttendanceGradeThresholds,
+  getSemesterProgress,
   getTargetGuidance,
+  isDateInSemester,
   isSessionExcludedBySubject,
+  isSubjectInSemester,
   sortSubjectsAlphabetically,
 } from './attendance';
 import {
@@ -381,6 +388,103 @@ describe('attendance calculation engine', () => {
     // Edge case: low target (10%) does not treat 0% as 'good'
     expect(getAttendanceGrade(0, 10).tier).toBe('critical');
     expect(getAttendanceGrade(10, 10).tier).toBe('target');
+  });
+
+  it('filters sessions by semester date windows and computes semester summaries', () => {
+    const semesters: Semester[] = [
+      {
+        id: 'sem-7',
+        name: 'Sem 7',
+        start_date: '2026-07-01',
+        end_date: '2026-11-30',
+        created_at: 1,
+      },
+      {
+        id: 'sem-8',
+        name: 'Sem 8',
+        start_date: '2026-12-14',
+        end_date: '2027-04-30',
+        created_at: 2,
+      },
+    ];
+
+    const sessions: Session[] = [
+      makeSession({ id: 's7-1', date: '2026-07-01', subject_id: 's1', status_id: 'st-p', points: 2 }),
+      makeSession({ id: 's7-2', date: '2026-11-30', subject_id: 's1', status_id: 'st-ab', points: 2 }),
+      makeSession({ id: 'gap', date: '2026-12-05', subject_id: 's1', status_id: 'st-ab', points: 5 }),
+      makeSession({ id: 's8-1', date: '2026-12-14', subject_id: 's1', status_id: 'st-p', points: 3 }),
+      makeSession({ id: 's8-2', date: '2026-12-16', subject_id: 's2', status_id: 'st-ab', points: 1 }),
+    ];
+
+    expect(isDateInSemester('2026-07-01', semesters[0])).toBe(true);
+    expect(isDateInSemester('2026-12-05', semesters[0])).toBe(false);
+    expect(filterSessionsBySemester(sessions, semesters[1]).map((s) => s.id)).toEqual([
+      's8-1',
+      's8-2',
+    ]);
+
+    expect(
+      findOverlappingSemester(
+        { start_date: '2026-11-15', end_date: '2026-12-10' },
+        semesters
+      )?.id
+    ).toBe('sem-7');
+    expect(
+      findOverlappingSemester(
+        { id: 'sem-7', start_date: '2026-07-01', end_date: '2026-11-30' },
+        semesters
+      )
+    ).toBeUndefined();
+
+    expect(getSemesterProgress(semesters[0], '2026-12-16').status).toBe('completed');
+    expect(getSemesterProgress(semesters[1], '2026-12-16')).toMatchObject({
+      status: 'active',
+      elapsedDays: 3,
+    });
+
+    const semSummaries = calculateSemesterSummaries(sessions, subjects, statuses, semesters);
+    expect(semSummaries[0]).toMatchObject({
+      attendedPoints: 2,
+      heldPoints: 4,
+      percentage: 50,
+      loggedDayCount: 2,
+    });
+    expect(semSummaries[1]).toMatchObject({
+      attendedPoints: 3,
+      heldPoints: 4,
+      percentage: 75,
+      loggedDayCount: 2,
+    });
+  });
+
+  it('scopes subjects by semester_id while keeping shared subjects visible across semesters', () => {
+    const semesters: Semester[] = [
+      { id: 'sem-7', name: 'Sem 7', start_date: '2026-07-01', end_date: '2026-11-30', created_at: 1 },
+      { id: 'sem-8', name: 'Sem 8', start_date: '2026-12-14', end_date: '2027-04-30', created_at: 2 },
+    ];
+    const scopedSubjects: Subject[] = [
+      { id: 'os', name: 'OS', color: '#1a73e8', semester_id: 'sem-7', disabled_mode: 'none', disabled_from: null, created_at: 1 },
+      { id: 'aai', name: 'AAI', color: '#fb8c00', semester_id: 'sem-8', disabled_mode: 'none', disabled_from: null, created_at: 2 },
+      { id: 'shared', name: 'Project', color: '#0097a7', semester_id: null, disabled_mode: 'none', disabled_from: null, created_at: 3 },
+    ];
+
+    expect(isSubjectInSemester(scopedSubjects[0], 'sem-7')).toBe(true);
+    expect(isSubjectInSemester(scopedSubjects[0], 'sem-8')).toBe(false);
+    expect(isSubjectInSemester(scopedSubjects[2], 'sem-8')).toBe(true);
+
+    expect(filterSubjectsBySemester(scopedSubjects, 'sem-7').map((s) => s.id)).toEqual(['os', 'shared']);
+    expect(filterSubjectsBySemester(scopedSubjects, 'sem-8').map((s) => s.id)).toEqual(['aai', 'shared']);
+    expect(filterSubjectsBySemester(scopedSubjects, null).map((s) => s.id)).toEqual(['os', 'aai', 'shared']);
+
+    const sessions: Session[] = [
+      makeSession({ id: '1', date: '2026-08-10', subject_id: 'os', status_id: 'st-p', points: 2 }),
+      makeSession({ id: '2', date: '2026-12-15', subject_id: 'aai', status_id: 'st-p', points: 1 }),
+      makeSession({ id: '3', date: '2026-12-16', subject_id: 'shared', status_id: 'st-ab', points: 1 }),
+    ];
+
+    const summaries = calculateSemesterSummaries(sessions, scopedSubjects, statuses, semesters);
+    expect(summaries[0]).toMatchObject({ attendedPoints: 2, heldPoints: 2, percentage: 100 });
+    expect(summaries[1]).toMatchObject({ attendedPoints: 1, heldPoints: 2, percentage: 50 });
   });
 });
 

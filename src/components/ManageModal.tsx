@@ -1,13 +1,19 @@
 import { useEffect, useState } from 'react';
-import { Pencil, Plus, Trash2, X } from 'lucide-react';
+import { Calendar, Check, Pencil, Plus, Trash2, X } from 'lucide-react';
 import type {
   AppSettings,
+  Semester,
   SlotType,
   Status,
   StatusCategory,
   Subject,
   WeightingMode,
 } from '../types';
+import {
+  filterSubjectsBySemester,
+  findOverlappingSemester,
+  getSemesterProgress,
+} from '../utils/attendance';
 import {
   CATEGORY_DEFAULT_COLOR,
   CATEGORY_META,
@@ -17,38 +23,55 @@ import {
   STATUS_SWATCHES,
   SUBJECT_SWATCHES,
 } from '../utils/colors';
-import { computeDefaultPoints, computeDurationHours } from '../utils/time';
+import {
+  addDays,
+  computeDefaultPoints,
+  computeDurationHours,
+  formatLocalDate,
+  formatShortDateLabel,
+  parseLocalDate,
+} from '../utils/time';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 
-export type ManageTab = 'slots' | 'statuses' | 'subjects' | 'preferences';
+export type ManageTab = 'slots' | 'statuses' | 'subjects' | 'semesters' | 'preferences';
 
 interface ManageModalProps {
   open: boolean;
   initialTab: ManageTab;
+  todayStr: string;
   subjects: Subject[];
   statuses: Status[];
   slotTypes: SlotType[];
+  semesters: Semester[];
+  activeSemesterId: string | null;
   settings: AppSettings;
   onClose: () => void;
   onSaveSlotType: (input: Omit<SlotType, 'id' | 'created_at'> & { id?: string }) => Promise<unknown>;
   onDeleteSlotType: (id: string) => Promise<void>;
   onSaveStatus: (input: Omit<Status, 'id' | 'created_at'> & { id?: string }) => Promise<unknown>;
   onDeleteStatus: (id: string) => Promise<void>;
-  onAddSubject: (name: string, color?: string) => Promise<unknown>;
+  onAddSubject: (name: string, color?: string, semesterId?: string | null) => Promise<unknown>;
   onRenameSubject: (id: string, name: string) => Promise<void>;
   onUpdateSubjectColor: (id: string, color: string) => Promise<void>;
+  onUpdateSubjectSemester: (id: string, semesterId: string | null) => Promise<void>;
   onDeleteSubject: (id: string) => Promise<void>;
   onRequestDisableSubject: (subject: Subject) => void;
   onEnableSubject: (subject: Subject) => Promise<void>;
+  onSaveSemester: (input: Omit<Semester, 'id' | 'created_at'> & { id?: string }) => Promise<Semester>;
+  onDeleteSemester: (id: string) => Promise<void>;
+  onSelectSemester: (semesterId: string | null) => void | Promise<void>;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
 }
 
 export function ManageModal({
   open,
   initialTab,
+  todayStr,
   subjects,
   statuses,
   slotTypes,
+  semesters,
+  activeSemesterId,
   settings,
   onClose,
   onSaveSlotType,
@@ -58,9 +81,13 @@ export function ManageModal({
   onAddSubject,
   onRenameSubject,
   onUpdateSubjectColor,
+  onUpdateSubjectSemester,
   onDeleteSubject,
   onRequestDisableSubject,
   onEnableSubject,
+  onSaveSemester,
+  onDeleteSemester,
+  onSelectSemester,
   onUpdateSettings,
 }: ManageModalProps) {
   const [tab, setTab] = useState<ManageTab>(initialTab);
@@ -81,6 +108,8 @@ export function ManageModal({
 
   // Subject form state
   const [newSubj, setNewSubj] = useState('');
+  const [newSubjSemesterId, setNewSubjSemesterId] = useState<string>(activeSemesterId ?? '');
+  const [subjFilterSemId, setSubjFilterSemId] = useState<string>(activeSemesterId ?? 'ALL');
   const [newSubjColor, setNewSubjColor] = useState<string>(() =>
     pickNextSubjectColor(subjects, '', statuses)
   );
@@ -88,9 +117,22 @@ export function ManageModal({
   const [editingSubjName, setEditingSubjName] = useState('');
   const [colorPickerSubjId, setColorPickerSubjId] = useState<string | null>(null);
 
+  // Semester form state
+  const defaultSemEnd = formatLocalDate(addDays(parseLocalDate(todayStr), 120));
+  const [editingSemId, setEditingSemId] = useState<string | undefined>();
+  const [semName, setSemName] = useState('');
+  const [semStart, setSemStart] = useState(todayStr);
+  const [semEnd, setSemEnd] = useState(defaultSemEnd);
+  const [activateSemOnSave, setActivateSemOnSave] = useState(true);
+  const [semError, setSemError] = useState('');
+
   useEffect(() => {
-    if (open) setTab(initialTab);
-  }, [open, initialTab]);
+    if (open) {
+      setTab(initialTab);
+      setNewSubjSemesterId(activeSemesterId ?? '');
+      setSubjFilterSemId(activeSemesterId ?? 'ALL');
+    }
+  }, [open, initialTab, activeSemesterId]);
 
   if (!open) return null;
 
@@ -142,10 +184,51 @@ export function ManageModal({
     resetStatusForm();
   };
 
+  const resetSemForm = () => {
+    setEditingSemId(undefined);
+    setSemName('');
+    setSemStart(todayStr);
+    setSemEnd(defaultSemEnd);
+    setActivateSemOnSave(true);
+    setSemError('');
+  };
+
+  const handleSaveSemesterSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSemError('');
+    if (!semName.trim()) {
+      setSemError('Please enter a semester name.');
+      return;
+    }
+    if (!semStart || !semEnd || semEnd < semStart) {
+      setSemError('End date must be on or after start date.');
+      return;
+    }
+    const saved = await onSaveSemester({
+      id: editingSemId,
+      name: semName.trim(),
+      start_date: semStart,
+      end_date: semEnd,
+    });
+    if (activateSemOnSave) {
+      await onSelectSemester(saved.id);
+    }
+    resetSemForm();
+  };
+
+  const overlappingSem =
+    semStart && semEnd && semEnd >= semStart
+      ? findOverlappingSemester(
+          { id: editingSemId, start_date: semStart, end_date: semEnd },
+          semesters
+        )
+      : undefined;
+
   const tabs: { id: ManageTab; label: string }[] = [
     { id: 'slots', label: 'Slot Types' },
     { id: 'statuses', label: 'Statuses' },
     { id: 'subjects', label: 'Subjects' },
+    { id: 'semesters', label: 'Semesters' },
     { id: 'preferences', label: 'Timeline & Target' },
   ];
 
@@ -467,24 +550,62 @@ export function ManageModal({
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (!newSubj.trim()) return;
-                  await onAddSubject(newSubj.trim(), newSubjColor);
+                  const targetSem = newSubjSemesterId || null;
+                  await onAddSubject(newSubj.trim(), newSubjColor, targetSem);
                   setNewSubj('');
-                  setNewSubjColor(pickNextSubjectColor(subjects, '', statuses));
+                  setNewSubjColor(
+                    pickNextSubjectColor(
+                      filterSubjectsBySemester(subjects, targetSem),
+                      '',
+                      statuses
+                    )
+                  );
                 }}
                 className="p-4 rounded-2xl bg-gcal-surfaceAlt/70 border border-gcal-borderLight space-y-2.5"
               >
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <input
                     type="text"
                     value={newSubj}
                     onChange={(e) => {
                       const val = e.target.value;
                       setNewSubj(val);
-                      setNewSubjColor(pickNextSubjectColor(subjects, val, statuses));
+                      setNewSubjColor(
+                        pickNextSubjectColor(
+                          filterSubjectsBySemester(subjects, newSubjSemesterId || null),
+                          val,
+                          statuses
+                        )
+                      );
                     }}
                     placeholder="New subject name (e.g. DBMS, DBMS Lab)"
-                    className="flex-1 h-10 px-3 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                    className="flex-1 min-w-[180px] h-10 px-3 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
                   />
+                  {semesters.length > 0 && (
+                    <select
+                      aria-label="Semester for new subject"
+                      value={newSubjSemesterId}
+                      onChange={(e) => {
+                        const semVal = e.target.value;
+                        setNewSubjSemesterId(semVal);
+                        setNewSubjColor(
+                          pickNextSubjectColor(
+                            filterSubjectsBySemester(subjects, semVal || null),
+                            newSubj,
+                            statuses
+                          )
+                        );
+                      }}
+                      className="h-10 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                    >
+                      <option value="">All semesters</option>
+                      {semesters.map((sem) => (
+                        <option key={sem.id} value={sem.id}>
+                          {sem.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <button
                     type="submit"
                     className="h-10 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium inline-flex items-center gap-1"
@@ -500,13 +621,55 @@ export function ManageModal({
                 />
               </form>
 
+              {semesters.length > 0 && subjects.length > 0 && (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[11px] font-medium text-gcal-textSubtle mr-1">
+                    Filter:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSubjFilterSemId('ALL')}
+                    className={`h-7 px-2.5 rounded-full text-[11px] font-medium border ${
+                      subjFilterSemId === 'ALL'
+                        ? 'bg-[#c2e7ff] border-[#747775]/40 text-[#001d35]'
+                        : 'bg-white border-gcal-border text-gcal-textMuted hover:bg-gcal-hover'
+                    }`}
+                  >
+                    All ({subjects.length})
+                  </button>
+                  {semesters.map((sem) => (
+                    <button
+                      key={sem.id}
+                      type="button"
+                      onClick={() => setSubjFilterSemId(sem.id)}
+                      className={`h-7 px-2.5 rounded-full text-[11px] font-medium border ${
+                        subjFilterSemId === sem.id
+                          ? 'bg-[#c2e7ff] border-[#747775]/40 text-[#001d35]'
+                          : 'bg-white border-gcal-border text-gcal-textMuted hover:bg-gcal-hover'
+                      }`}
+                    >
+                      {sem.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               <div className="space-y-2">
-                {subjects.length === 0 ? (
-                  <p className="text-[13px] text-gcal-textSubtle text-center py-6">
-                    No subjects created yet.
-                  </p>
-                ) : (
-                  subjects.map((subj) => {
+                {(() => {
+                  const displayedSubjects =
+                    subjFilterSemId === 'ALL'
+                      ? subjects
+                      : filterSubjectsBySemester(subjects, subjFilterSemId);
+                  if (displayedSubjects.length === 0) {
+                    return (
+                      <p className="text-[13px] text-gcal-textSubtle text-center py-6">
+                        {subjects.length === 0
+                          ? 'No subjects created yet.'
+                          : 'No subjects in this semester filter yet.'}
+                      </p>
+                    );
+                  }
+                  return displayedSubjects.map((subj) => {
                     const subjColor = subj.color || DEFAULT_SUBJECT_COLOR;
                     const showPalette = colorPickerSubjId === subj.id;
                     return (
@@ -514,7 +677,7 @@ export function ManageModal({
                         key={subj.id}
                         className="px-4 py-2.5 rounded-xl border border-gcal-borderLight bg-white space-y-2"
                       >
-                        <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center justify-between gap-3 flex-wrap sm:flex-nowrap">
                           <button
                             type="button"
                             onClick={() =>
@@ -570,6 +733,27 @@ export function ManageModal({
                           </div>
 
                           <div className="flex items-center gap-1.5 shrink-0">
+                            {semesters.length > 0 && (
+                              <select
+                                aria-label={`Semester for ${subj.name}`}
+                                value={subj.semester_id ?? ''}
+                                onChange={(e) =>
+                                  void onUpdateSubjectSemester(
+                                    subj.id,
+                                    e.target.value || null
+                                  )
+                                }
+                                title="Assign subject to a semester or keep shared across all semesters"
+                                className="h-8 max-w-[130px] px-2 rounded-full border border-gcal-border bg-gcal-shell text-[11px] text-gcal-text focus:outline-none focus:border-gcal-blue"
+                              >
+                                <option value="">All sems</option>
+                                {semesters.map((sem) => (
+                                  <option key={sem.id} value={sem.id}>
+                                    {sem.name}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                             {subj.disabled_mode === 'none' ? (
                               <button
                                 type="button"
@@ -623,6 +807,190 @@ export function ManageModal({
                             />
                           </div>
                         )}
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            </>
+          )}
+
+          {/* SEMESTERS TAB */}
+          {tab === 'semesters' && (
+            <>
+              <form
+                onSubmit={handleSaveSemesterSubmit}
+                className="p-4 rounded-2xl bg-gcal-surfaceAlt/70 border border-gcal-borderLight space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-medium text-gcal-text">
+                    {editingSemId ? 'Edit semester' : 'Add semester date window'}
+                  </span>
+                  {editingSemId && (
+                    <button
+                      type="button"
+                      onClick={resetSemForm}
+                      className="text-[12px] text-gcal-blue hover:underline"
+                    >
+                      Cancel edit
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-medium text-gcal-textMuted mb-1">
+                      Semester name
+                    </label>
+                    <input
+                      type="text"
+                      autoFocus={tab === 'semesters'}
+                      value={semName}
+                      onChange={(e) => setSemName(e.target.value)}
+                      placeholder="e.g. Sem 8, Spring 2027"
+                      className="w-full h-9 px-3 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-gcal-textMuted mb-1">
+                      Start date
+                    </label>
+                    <input
+                      type="date"
+                      value={semStart}
+                      onChange={(e) => setSemStart(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-gcal-textMuted mb-1">
+                      End date
+                    </label>
+                    <input
+                      type="date"
+                      value={semEnd}
+                      onChange={(e) => setSemEnd(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 text-[12px] text-gcal-textMuted cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={activateSemOnSave}
+                      onChange={(e) => setActivateSemOnSave(e.target.checked)}
+                      className="accent-gcal-blue rounded"
+                    />
+                    <span>Switch active view to this semester after saving</span>
+                  </label>
+
+                  <button
+                    type="submit"
+                    className="h-9 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium inline-flex items-center gap-1"
+                  >
+                    <Plus className="w-4 h-4" />
+                    {editingSemId ? 'Update semester' : 'Add semester'}
+                  </button>
+                </div>
+
+                {overlappingSem && (
+                  <p className="text-[12px] text-[#9a5200] bg-[#fef7e0] border border-[#fde293] rounded-xl px-3 py-1.5">
+                    Note: overlaps with &ldquo;{overlappingSem.name}&rdquo; (
+                    {formatShortDateLabel(overlappingSem.start_date)} –{' '}
+                    {formatShortDateLabel(overlappingSem.end_date)}).
+                  </p>
+                )}
+                {semError && <p className="text-[12px] text-red-600">{semError}</p>}
+              </form>
+
+              <div className="space-y-2">
+                {semesters.length === 0 ? (
+                  <p className="text-[13px] text-gcal-textSubtle text-center py-6">
+                    No semesters configured yet. Add a semester with its start and end date to
+                    filter Overall &amp; Subject percentages by term.
+                  </p>
+                ) : (
+                  semesters.map((sem) => {
+                    const isActive = activeSemesterId === sem.id;
+                    const progress = getSemesterProgress(sem, todayStr);
+                    return (
+                      <div
+                        key={sem.id}
+                        className={`flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border ${
+                          isActive
+                            ? 'border-gcal-blue bg-gcal-blueTint/20'
+                            : 'border-gcal-borderLight bg-white'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <Calendar className="w-3.5 h-3.5 text-gcal-blue shrink-0" />
+                            <span className="text-[14px] font-medium text-gcal-text truncate">
+                              {sem.name}
+                            </span>
+                            {progress.status === 'active' && (
+                              <span className="px-2 py-0.5 rounded-full bg-[#e6f4ea] text-[#0b8043] text-[10px] font-semibold">
+                                Current · Day {progress.elapsedDays}/{progress.totalDays}
+                              </span>
+                            )}
+                            {progress.status === 'upcoming' && (
+                              <span className="px-2 py-0.5 rounded-full bg-gcal-surfaceAlt text-gcal-textMuted text-[10px] font-medium">
+                                Upcoming
+                              </span>
+                            )}
+                            {progress.status === 'completed' && (
+                              <span className="px-2 py-0.5 rounded-full bg-gcal-surfaceAlt text-gcal-textSubtle text-[10px] font-medium">
+                                Completed
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[12px] text-gcal-textMuted tabular-nums mt-0.5">
+                            {sem.start_date} → {sem.end_date} ({progress.totalDays} days)
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onSelectSemester(isActive ? null : sem.id)
+                            }
+                            className={`h-8 px-3 rounded-full text-[12px] font-medium inline-flex items-center gap-1 transition-colors ${
+                              isActive
+                                ? 'bg-gcal-blue text-white'
+                                : 'border border-gcal-border text-gcal-textMuted hover:bg-gcal-surfaceAlt'
+                            }`}
+                          >
+                            {isActive && <Check className="w-3 h-3" />}
+                            {isActive ? 'Active' : 'Select'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingSemId(sem.id);
+                              setSemName(sem.name);
+                              setSemStart(sem.start_date);
+                              setSemEnd(sem.end_date);
+                              setActivateSemOnSave(activeSemesterId === sem.id);
+                              setSemError('');
+                            }}
+                            className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover"
+                            aria-label={`Edit ${sem.name}`}
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteSemester(sem.id)}
+                            title="Delete semester (keeps all logged sessions)"
+                            className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-50 hover:text-red-600"
+                            aria-label={`Delete ${sem.name}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                     );
                   })

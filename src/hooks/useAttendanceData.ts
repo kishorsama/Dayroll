@@ -5,6 +5,7 @@ import { scheduleFileSync } from '../db/fileSync';
 import type {
   AppSettings,
   DisabledMode,
+  Semester,
   Session,
   SlotType,
   Status,
@@ -13,6 +14,9 @@ import type {
 import {
   calculateAttendanceSummary,
   calculateDailyAttendanceMap,
+  calculateSemesterSummaries,
+  filterSessionsBySemester,
+  filterSubjectsBySemester,
   sortSubjectsAlphabetically,
 } from '../utils/attendance';
 import { pickNextSubjectColor } from '../utils/colors';
@@ -26,13 +30,37 @@ export function useAttendanceData() {
   const statuses = useLiveQuery(() => db.statuses.orderBy('created_at').toArray(), []) ?? [];
   const slotTypes = useLiveQuery(() => db.slotTypes.orderBy('start_time').toArray(), []) ?? [];
   const sessions = useLiveQuery(() => db.sessions.toArray(), []) ?? [];
+  const semesters = useLiveQuery(() => db.semesters.orderBy('start_date').toArray(), []) ?? [];
   const storedSettings = useLiveQuery(() => db.settings.get('default'), []);
 
   const settings: AppSettings = storedSettings ?? DEFAULT_SETTINGS;
 
+  const activeSemester = useMemo(
+    () =>
+      settings.active_semester_id
+        ? semesters.find((sem) => sem.id === settings.active_semester_id) ?? null
+        : null,
+    [semesters, settings.active_semester_id]
+  );
+
+  const visibleSubjects = useMemo(
+    () => filterSubjectsBySemester(subjects, activeSemester?.id ?? null),
+    [subjects, activeSemester]
+  );
+
+  const scopedSessions = useMemo(
+    () => filterSessionsBySemester(sessions, activeSemester),
+    [sessions, activeSemester]
+  );
+
   const summary = useMemo(
-    () => calculateAttendanceSummary(sessions, subjects, statuses),
-    [sessions, subjects, statuses]
+    () => calculateAttendanceSummary(scopedSessions, visibleSubjects, statuses),
+    [scopedSessions, visibleSubjects, statuses]
+  );
+
+  const semesterSummaries = useMemo(
+    () => calculateSemesterSummaries(sessions, subjects, statuses, semesters),
+    [sessions, subjects, statuses, semesters]
   );
 
   const dailyStatsMap = useMemo(
@@ -70,11 +98,15 @@ export function useAttendanceData() {
 
   return {
     subjects,
+    visibleSubjects,
     statuses,
     slotTypes,
     sessions,
+    semesters,
+    activeSemester,
     settings,
     summary,
+    semesterSummaries,
     dailyStatsMap,
     sessionsByDate,
     subjectMap,
@@ -83,16 +115,22 @@ export function useAttendanceData() {
   };
 }
 
-export async function addSubject(name: string, color?: string): Promise<Subject> {
+export async function addSubject(
+  name: string,
+  color?: string,
+  semesterId: string | null = null
+): Promise<Subject> {
   const [existingSubjects, existingStatuses] = await Promise.all([
     db.subjects.toArray(),
     db.statuses.toArray(),
   ]);
-  const chosenColor = color || pickNextSubjectColor(existingSubjects, name, existingStatuses);
+  const scopedPool = filterSubjectsBySemester(existingSubjects, semesterId);
+  const chosenColor = color || pickNextSubjectColor(scopedPool, name, existingStatuses);
   const subject: Subject = {
     id: createId(),
     name: name.trim(),
     color: chosenColor,
+    semester_id: semesterId ?? null,
     disabled_mode: 'none',
     disabled_from: null,
     created_at: Date.now(),
@@ -109,6 +147,14 @@ export async function renameSubject(id: string, name: string): Promise<void> {
 
 export async function updateSubjectColor(id: string, color: string): Promise<void> {
   await db.subjects.update(id, { color });
+  scheduleFileSync();
+}
+
+export async function updateSubjectSemester(
+  id: string,
+  semesterId: string | null
+): Promise<void> {
+  await db.subjects.update(id, { semester_id: semesterId ?? null });
   scheduleFileSync();
 }
 
@@ -250,6 +296,43 @@ export async function deleteSession(id: string): Promise<void> {
 
 export async function restoreSession(session: Session): Promise<void> {
   await db.sessions.put(session);
+  scheduleFileSync();
+}
+
+export async function saveSemester(
+  input: Omit<Semester, 'id' | 'created_at'> & { id?: string }
+): Promise<Semester> {
+  if (input.id) {
+    await db.semesters.update(input.id, {
+      name: input.name.trim(),
+      start_date: input.start_date,
+      end_date: input.end_date,
+    });
+    scheduleFileSync();
+    const existing = await db.semesters.get(input.id);
+    if (existing) return existing;
+  }
+  const semester: Semester = {
+    id: createId(),
+    name: input.name.trim(),
+    start_date: input.start_date,
+    end_date: input.end_date,
+    created_at: Date.now(),
+  };
+  await db.semesters.add(semester);
+  scheduleFileSync();
+  return semester;
+}
+
+export async function deleteSemester(id: string): Promise<void> {
+  await db.transaction('rw', [db.semesters, db.subjects, db.settings], async () => {
+    await db.semesters.delete(id);
+    await db.subjects.where('semester_id').equals(id).modify({ semester_id: null });
+    const current = await db.settings.get('default');
+    if (current?.active_semester_id === id) {
+      await db.settings.put({ ...current, active_semester_id: null, id: 'default' });
+    }
+  });
   scheduleFileSync();
 }
 

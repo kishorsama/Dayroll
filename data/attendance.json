@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "exported_at": "2026-12-16T11:07:39.092Z",
+  "exported_at": "2026-12-16T11:30:29.386Z",
   "subjects": [
     {
       "id": "084ede75-4b12-430a-96dd-a9cf88588e61",
@@ -8,7 +8,8 @@
       "disabled_mode": "none",
       "disabled_from": null,
       "created_at": 1797407981555,
-      "color": "#3949ab"
+      "color": "#3949ab",
+      "semester_id": "0bb4643e-4fcd-4add-a6d8-39928c89005d"
     },
     {
       "id": "e07f3c14-3171-4458-b979-cfc194465988",
@@ -16,7 +17,8 @@
       "disabled_mode": "none",
       "disabled_from": null,
       "created_at": 1797408138235,
-      "color": "#1a73e8"
+      "color": "#1a73e8",
+      "semester_id": "0bb4643e-4fcd-4add-a6d8-39928c89005d"
     },
     {
       "id": "be160e82-408a-44a4-80b8-b6c4ad904bff",
@@ -24,7 +26,8 @@
       "disabled_mode": "none",
       "disabled_from": null,
       "created_at": 1797415012408,
-      "color": "#546e7a"
+      "color": "#546e7a",
+      "semester_id": "0bb4643e-4fcd-4add-a6d8-39928c89005d"
     },
     {
       "id": "da12ccdf-1dea-4693-a789-8f4493b55516",
@@ -32,7 +35,8 @@
       "disabled_mode": "none",
       "disabled_from": null,
       "created_at": 1797415077453,
-      "color": "#fb8c00"
+      "color": "#fb8c00",
+      "semester_id": "0bb4643e-4fcd-4add-a6d8-39928c89005d"
     },
     {
       "id": "41b58e19-a731-442d-9b55-be1aa1f98647",
@@ -40,7 +44,8 @@
       "disabled_mode": "none",
       "disabled_from": null,
       "created_at": 1797415139450,
-      "color": "#5c6bc0"
+      "color": "#5c6bc0",
+      "semester_id": "0bb4643e-4fcd-4add-a6d8-39928c89005d"
     },
     {
       "id": "52d3ab81-7469-4356-be80-2f3d1ceb0439",
@@ -48,7 +53,8 @@
       "disabled_mode": "none",
       "disabled_from": null,
       "created_at": 1797415163534,
-      "color": "#8d6e63"
+      "color": "#8d6e63",
+      "semester_id": "0bb4643e-4fcd-4add-a6d8-39928c89005d"
     }
   ],
   "statuses": [
@@ -248,11 +254,28 @@
       "updated_at": 1797415632695
     }
   ],
+  "semesters": [
+    {
+      "id": "e3fe0a45-b150-4bd3-afdf-1df90d2e5ff9",
+      "name": "Sem 7",
+      "start_date": "2026-06-15",
+      "end_date": "2026-12-01",
+      "created_at": 1797420110850
+    },
+    {
+      "id": "0bb4643e-4fcd-4add-a6d8-39928c89005d",
+      "name": "Sem 8",
+      "start_date": "2026-12-07",
+      "end_date": "2027-04-30",
+      "created_at": 1797420050373
+    }
+  ],
   "settings": {
     "id": "default",
     "timeline_start_hour": 7,
     "timeline_end_hour": 20,
     "target_percentage": 75,
-    "week_starts_on": 0
+    "week_starts_on": 0,
+    "active_semester_id": "0bb4643e-4fcd-4add-a6d8-39928c89005d"
   }
 }

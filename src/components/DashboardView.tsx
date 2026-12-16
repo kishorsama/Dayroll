@@ -1,18 +1,35 @@
-import { CalendarOff, CheckCircle2, Plus, RotateCcw, TrendingDown, TrendingUp } from 'lucide-react';
-import type { Subject } from '../types';
+import {
+  Calendar,
+  CalendarOff,
+  CheckCircle2,
+  Plus,
+  RotateCcw,
+  TrendingDown,
+  TrendingUp,
+} from 'lucide-react';
+import type { Semester, Subject } from '../types';
 import {
   formatPercentage,
   formatPoints,
   getAttendanceGrade,
   getAttendanceGradeThresholds,
+  getSemesterProgress,
   getTargetGuidance,
   type AttendanceSummary,
+  type SemesterSummaryItem,
 } from '../utils/attendance';
 import { DEFAULT_SUBJECT_COLOR } from '../utils/colors';
+import { formatShortDateLabel } from '../utils/time';
 
 interface DashboardViewProps {
   summary: AttendanceSummary;
+  todayStr: string;
   targetPercentage: number;
+  semesters: Semester[];
+  activeSemester: Semester | null;
+  semesterSummaries: SemesterSummaryItem[];
+  onSelectSemester: (semesterId: string | null) => void | Promise<void>;
+  onOpenManageSemesters: () => void;
   onRequestDisableSubject: (subject: Subject) => void;
   onEnableSubject: (subject: Subject) => Promise<void>;
   onOpenManageSubjects: () => void;
@@ -21,7 +38,13 @@ interface DashboardViewProps {
 
 export function DashboardView({
   summary,
+  todayStr,
   targetPercentage,
+  semesters,
+  activeSemester,
+  semesterSummaries,
+  onSelectSemester,
+  onOpenManageSemesters,
   onRequestDisableSubject,
   onEnableSubject,
   onOpenManageSubjects,
@@ -35,6 +58,9 @@ export function DashboardView({
   );
   const overallGrade = getAttendanceGrade(overall.percentage, targetPercentage);
   const thresholds = getAttendanceGradeThresholds(targetPercentage);
+  const activeSemProgress = activeSemester
+    ? getSemesterProgress(activeSemester, todayStr)
+    : null;
   const gradeLegend = [
     { label: `≥ ${thresholds.target}%`, color: '#1e8e3e', title: 'On target' },
     ...(thresholds.good > 0
@@ -65,11 +91,74 @@ export function DashboardView({
   return (
     <div className="flex-1 min-w-0 min-h-0 overflow-y-auto gcal-scroll bg-white rounded-[24px] border border-gcal-border/80 shadow-[0_1px_2px_rgba(60,64,67,0.08)] p-4 sm:p-6">
       <div className="max-w-5xl mx-auto space-y-6">
+        {/* Semester Scope Switcher Bar */}
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[12px] font-medium text-gcal-textMuted mr-1 inline-flex items-center gap-1">
+              <Calendar className="w-3.5 h-3.5 text-gcal-blue" /> Scope:
+            </span>
+            <button
+              type="button"
+              onClick={() => void onSelectSemester(null)}
+              className={`h-8 px-3 rounded-full text-[12px] font-medium transition-colors border ${
+                !activeSemester
+                  ? 'bg-[#c2e7ff] border-[#747775]/40 text-[#001d35]'
+                  : 'bg-white border-gcal-border text-gcal-textMuted hover:bg-gcal-hover'
+              }`}
+            >
+              All time
+            </button>
+            {semesters.map((sem) => {
+              const isSelected = activeSemester?.id === sem.id;
+              return (
+                <button
+                  key={sem.id}
+                  type="button"
+                  onClick={() => void onSelectSemester(isSelected ? null : sem.id)}
+                  title={`${sem.start_date} – ${sem.end_date}`}
+                  className={`h-8 px-3 rounded-full text-[12px] font-medium transition-colors border ${
+                    isSelected
+                      ? 'bg-[#c2e7ff] border-[#747775]/40 text-[#001d35]'
+                      : 'bg-white border-gcal-border text-gcal-textMuted hover:bg-gcal-hover'
+                  }`}
+                >
+                  {sem.name}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenManageSemesters}
+            className="h-8 px-3 rounded-full border border-gcal-border text-[12px] font-medium text-gcal-blue hover:bg-gcal-blueTint/30 inline-flex items-center gap-1"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            {semesters.length === 0 ? 'Add semester' : 'Manage semesters'}
+          </button>
+        </div>
+
         {/* Overall Attendance Hero Card */}
         <div className="rounded-3xl bg-[#f0f4f9] border border-gcal-borderLight p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
           <div className="space-y-1.5">
-            <div className="text-[12px] font-medium uppercase tracking-wider text-gcal-textMuted">
-              Overall Attendance · Target {targetPercentage}%
+            <div className="flex items-center gap-2 flex-wrap text-[12px] font-medium uppercase tracking-wider text-gcal-textMuted">
+              <span>
+                {activeSemester
+                  ? `${activeSemester.name} (${formatShortDateLabel(
+                      activeSemester.start_date
+                    )} – ${formatShortDateLabel(activeSemester.end_date)})`
+                  : 'Overall Attendance · All time'}{' '}
+                · Target {targetPercentage}%
+              </span>
+              {activeSemProgress && (
+                <span className="normal-case tracking-normal px-2 py-0.5 rounded-full bg-white text-[11px] font-medium text-gcal-text border border-gcal-borderLight">
+                  {activeSemProgress.status === 'active'
+                    ? `Day ${activeSemProgress.elapsedDays} of ${activeSemProgress.totalDays}`
+                    : activeSemProgress.status === 'upcoming'
+                      ? 'Upcoming'
+                      : 'Completed'}
+                </span>
+              )}
             </div>
             <div className="flex items-baseline gap-3">
               <span
@@ -156,6 +245,89 @@ export function DashboardView({
             </div>
           </div>
         </div>
+
+        {/* Semesters Comparison Overview (shown when semesters exist) */}
+        {semesterSummaries.length > 0 && (
+          <div>
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-[16px] font-medium text-gcal-text">
+                Semesters ({semesterSummaries.length})
+              </h2>
+              <button
+                type="button"
+                onClick={onOpenManageSemesters}
+                className="text-[13px] font-medium text-gcal-blue hover:underline"
+              >
+                Edit semesters
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {semesterSummaries.map((item) => {
+                const { semester } = item;
+                const isSelected = activeSemester?.id === semester.id;
+                const semGrade = getAttendanceGrade(item.percentage, targetPercentage);
+                const semProgress = getSemesterProgress(semester, todayStr);
+
+                return (
+                  <button
+                    key={semester.id}
+                    type="button"
+                    onClick={() =>
+                      void onSelectSemester(isSelected ? null : semester.id)
+                    }
+                    className={`text-left rounded-2xl border p-4 transition-all ${
+                      isSelected
+                        ? 'border-gcal-blue bg-gcal-blueTint/20 ring-1 ring-gcal-blue'
+                        : 'border-gcal-border bg-white hover:bg-gcal-shell/60'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[14px] font-medium text-gcal-text truncate">
+                            {semester.name}
+                          </span>
+                          {semProgress.status === 'active' && (
+                            <span className="px-1.5 py-[1px] rounded-full bg-[#e6f4ea] text-[#0b8043] text-[10px] font-semibold">
+                              Current
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-gcal-textMuted tabular-nums mt-0.5">
+                          {formatShortDateLabel(semester.start_date)} –{' '}
+                          {formatShortDateLabel(semester.end_date)} · {item.loggedDayCount} day
+                          {item.loggedDayCount === 1 ? '' : 's'}
+                        </div>
+                      </div>
+                      <span
+                        className="text-[20px] font-semibold tabular-nums leading-none shrink-0"
+                        style={{ color: semGrade.textHex }}
+                      >
+                        {formatPercentage(item.percentage)}
+                      </span>
+                    </div>
+
+                    <div className="mt-2.5 h-1.5 rounded-full bg-gcal-surfaceAlt overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${Math.min(100, item.percentage ?? 0)}%`,
+                          backgroundColor: semGrade.barHex,
+                        }}
+                      />
+                    </div>
+
+                    <div className="mt-2 text-[11px] text-gcal-textMuted tabular-nums">
+                      {formatPoints(item.attendedPoints)} / {formatPoints(item.heldPoints)} pts
+                      {item.excludedPoints > 0 &&
+                        ` · ${formatPoints(item.excludedPoints)} excl`}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Per-Subject Breakdown */}
         <div>

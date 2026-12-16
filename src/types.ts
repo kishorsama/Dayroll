@@ -8,6 +8,7 @@ export interface Subject {
   id: string;
   name: string;
   color: string;
+  semester_id?: string | null; // null/undefined = shared across all semesters
   disabled_mode: DisabledMode;
   disabled_from: string | null; // YYYY-MM-DD when disabled_mode === 'from_date'
   created_at: number;
@@ -45,12 +46,21 @@ export interface Session {
   updated_at: number;
 }
 
+export interface Semester {
+  id: string;
+  name: string;
+  start_date: string; // YYYY-MM-DD (inclusive)
+  end_date: string; // YYYY-MM-DD (inclusive)
+  created_at: number;
+}
+
 export interface AppSettings {
   id: 'default';
   timeline_start_hour: number;
   timeline_end_hour: number;
   target_percentage: number;
   week_starts_on: 0 | 1;
+  active_semester_id?: string | null;
 }
 
 export type ViewMode = 'grid' | 'month' | 'dashboard';
@@ -62,6 +72,7 @@ export interface BackupPayloadV1 {
   statuses: Status[];
   slotTypes: SlotType[];
   sessions: Session[];
+  semesters?: Semester[];
   settings?: AppSettings;
 }
 

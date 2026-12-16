@@ -9,7 +9,16 @@ import {
   useInteractions,
 } from '@floating-ui/react';
 import { Plus, RotateCcw, Trash2, X } from 'lucide-react';
-import type { Session, SlotType, Status, StatusCategory, Subject, WeightingMode } from '../types';
+import type {
+  Semester,
+  Session,
+  SlotType,
+  Status,
+  StatusCategory,
+  Subject,
+  WeightingMode,
+} from '../types';
+import { filterSubjectsBySemester, isDateInSemester } from '../utils/attendance';
 import {
   CATEGORY_DEFAULT_COLOR,
   CATEGORY_META,
@@ -41,6 +50,8 @@ interface SessionPopoverProps {
   subjects: Subject[];
   statuses: Status[];
   slotTypes: SlotType[];
+  semesters: Semester[];
+  activeSemester: Semester | null;
   onClose: () => void;
   onDraftChange?: (draft: {
     date: string;
@@ -64,7 +75,11 @@ interface SessionPopoverProps {
     note?: string;
   }) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
-  onQuickCreateSubject: (name: string, color?: string) => Promise<Subject>;
+  onQuickCreateSubject: (
+    name: string,
+    color?: string,
+    semesterId?: string | null
+  ) => Promise<Subject>;
   onQuickCreateStatus: (input: {
     label: string;
     category: StatusCategory;
@@ -87,6 +102,8 @@ function SessionPopoverContent({
   subjects,
   statuses,
   slotTypes,
+  semesters,
+  activeSemester,
   onClose,
   onDraftChange,
   onSave,
@@ -97,13 +114,23 @@ function SessionPopoverContent({
   const isEdit = state.mode === 'edit' && Boolean(state.session);
   const editSession = state.session;
 
+  const initialDate = isEdit ? editSession!.date : state.date;
+  const initialSemester =
+    semesters.find((sem) => isDateInSemester(initialDate, sem)) ?? activeSemester;
+  const initialScopedSubjects = filterSubjectsBySemester(
+    subjects,
+    initialSemester?.id ?? null
+  );
+
   const initialSlotId = isEdit ? editSession?.slot_type_id ?? '' : state.slot_type_id ?? '';
   const initialSlot = slotTypes.find((sl) => sl.id === initialSlotId);
   const initialStart = isEdit ? editSession!.start_time : state.start_time;
   const initialEnd = isEdit ? editSession!.end_time : state.end_time;
   const initialSubjectId = isEdit
     ? editSession!.subject_id
-    : subjects.find((s) => s.disabled_mode === 'none')?.id ?? subjects[0]?.id ?? '';
+    : initialScopedSubjects.find((s) => s.disabled_mode === 'none')?.id ??
+      initialScopedSubjects[0]?.id ??
+      '';
   const initialSubject = subjects.find((s) => s.id === initialSubjectId);
   const initialWeightMode: WeightingMode = initialSlot
     ? initialSlot.weighting_mode
@@ -115,7 +142,7 @@ function SessionPopoverContent({
         computeDefaultPoints(initialWeightMode, initialStart, initialEnd)
     ) >= 0.01;
 
-  const [date, setDate] = useState(() => (isEdit ? editSession!.date : state.date));
+  const [date, setDate] = useState(initialDate);
   const [startTime, setStartTime] = useState(initialStart);
   const [endTime, setEndTime] = useState(initialEnd);
   const [slotTypeId, setSlotTypeId] = useState<string>(initialSlotId);
@@ -134,11 +161,30 @@ function SessionPopoverContent({
   const [note, setNote] = useState(() => (isEdit ? editSession?.note ?? '' : ''));
   const [error, setError] = useState('');
 
+  const popoverSemester = useMemo(
+    () => semesters.find((sem) => isDateInSemester(date, sem)) ?? activeSemester,
+    [semesters, date, activeSemester]
+  );
+
+  const selectableSubjects = useMemo(() => {
+    const scoped = filterSubjectsBySemester(subjects, popoverSemester?.id ?? null);
+    if (subjectId && !scoped.some((s) => s.id === subjectId)) {
+      const current = subjects.find((s) => s.id === subjectId);
+      if (current) return [...scoped, current];
+    }
+    return scoped;
+  }, [subjects, popoverSemester, subjectId]);
+
+  const semesterNameMap = useMemo(
+    () => new Map(semesters.map((s) => [s.id, s.name])),
+    [semesters]
+  );
+
   // Inline quick-add subject
   const [showAddSubject, setShowAddSubject] = useState(false);
   const [newSubjName, setNewSubjName] = useState('');
   const [newSubjColor, setNewSubjColor] = useState(() =>
-    pickNextSubjectColor(subjects, '', statuses)
+    pickNextSubjectColor(initialScopedSubjects, '', statuses)
   );
 
   // Inline quick-add status
@@ -257,13 +303,35 @@ function SessionPopoverContent({
     }
   };
 
+  const handleDateChange = (nextDate: string) => {
+    setDate(nextDate);
+    if (isEdit) return;
+    const nextSem = semesters.find((sem) => isDateInSemester(nextDate, sem)) ?? activeSemester;
+    const nextPool = filterSubjectsBySemester(subjects, nextSem?.id ?? null);
+    if (subjectId && !nextPool.some((s) => s.id === subjectId)) {
+      const fallback =
+        nextPool.find((s) => s.disabled_mode === 'none') ?? nextPool[0];
+      if (fallback) {
+        handleSubjectChange(fallback.id, fallback);
+      } else {
+        setSubjectId('');
+      }
+    }
+  };
+
   const handleCreateSubjectInline = async () => {
     const trimmed = newSubjName.trim();
     if (!trimmed) return;
-    const created = await onQuickCreateSubject(trimmed, newSubjColor);
+    const created = await onQuickCreateSubject(
+      trimmed,
+      newSubjColor,
+      popoverSemester?.id ?? null
+    );
     handleSubjectChange(created.id, created);
     setNewSubjName('');
-    setNewSubjColor(pickNextSubjectColor([...subjects, created], '', statuses));
+    setNewSubjColor(
+      pickNextSubjectColor([...selectableSubjects, created], '', statuses)
+    );
     setShowAddSubject(false);
   };
 
@@ -381,7 +449,7 @@ function SessionPopoverContent({
               <input
                 type="date"
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => handleDateChange(e.target.value)}
                 className="w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
               />
             </div>
@@ -435,7 +503,7 @@ function SessionPopoverContent({
           <div className="bg-white rounded-xl p-2.5 border border-gcal-borderLight space-y-2">
             <div className="flex items-center justify-between">
               <label className="text-[11px] font-medium text-gcal-textMuted">
-                Subject
+                Subject{popoverSemester ? ` · ${popoverSemester.name}` : ''}
               </label>
               <button
                 type="button"
@@ -460,13 +528,26 @@ function SessionPopoverContent({
                 onChange={(e) => handleSubjectChange(e.target.value)}
                 className="flex-1 h-9 px-2.5 rounded-lg border border-gcal-border bg-gcal-shell text-[13px] focus:outline-none focus:border-gcal-blue"
               >
-                {subjects.length === 0 && <option value="">No subjects yet</option>}
-                {subjects.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                    {s.disabled_mode !== 'none' ? ' (Disabled)' : ''}
+                {selectableSubjects.length === 0 && (
+                  <option value="">
+                    {popoverSemester
+                      ? `No subjects in ${popoverSemester.name} yet`
+                      : 'No subjects yet'}
                   </option>
-                ))}
+                )}
+                {selectableSubjects.map((s) => {
+                  const semLabel =
+                    !popoverSemester && s.semester_id
+                      ? semesterNameMap.get(s.semester_id)
+                      : undefined;
+                  return (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                      {semLabel ? ` (${semLabel})` : ''}
+                      {s.disabled_mode !== 'none' ? ' (Disabled)' : ''}
+                    </option>
+                  );
+                })}
               </select>
             </div>
 
@@ -479,7 +560,9 @@ function SessionPopoverContent({
                     onChange={(e) => {
                       const val = e.target.value;
                       setNewSubjName(val);
-                      setNewSubjColor(pickNextSubjectColor(subjects, val, statuses));
+                      setNewSubjColor(
+                        pickNextSubjectColor(selectableSubjects, val, statuses)
+                      );
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {

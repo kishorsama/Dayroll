@@ -93,7 +93,9 @@ export function BackupModal({
       scheduleFileSync();
       setMessage({
         type: 'ok',
-        text: `Restored ${counts.sessions} sessions, ${counts.subjects} subjects, ${counts.statuses} statuses, and ${counts.slotTypes} slots.`,
+        text: `Restored ${counts.sessions} sessions, ${counts.subjects} subjects, ${counts.statuses} statuses, ${counts.slotTypes} slots${
+          counts.semesters > 0 ? `, and ${counts.semesters} semesters` : ''
+        }.`,
       });
     } catch (err) {
       setMessage({

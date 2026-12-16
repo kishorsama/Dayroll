@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { usePeriodTransition } from '../hooks/usePeriodTransition';
-import type { Session, SlotType, Status, StatusCategory, Subject } from '../types';
-import { formatPoints, isSessionExcludedBySubject } from '../utils/attendance';
+import type { Semester, Session, SlotType, Status, StatusCategory, Subject } from '../types';
+import {
+  formatPoints,
+  isDateInSemester,
+  isSessionExcludedBySubject,
+} from '../utils/attendance';
 import {
   DEFAULT_SUBJECT_COLOR,
   getPillContainerStyle,
@@ -116,6 +120,7 @@ interface HorizontalTimelineProps {
   subjectMap: Map<string, Subject>;
   statusMap: Map<string, Status>;
   slotTypes: SlotType[];
+  activeSemester?: Semester | null;
   draftSelection?: TimelineDraftSelection | null;
   editingSessionId?: string | null;
   onRequestCreate: (req: TimelineCreateRequest) => void;
@@ -133,6 +138,7 @@ export function HorizontalTimeline({
   subjectMap,
   statusMap,
   slotTypes,
+  activeSemester,
   draftSelection,
   editingSessionId,
   onRequestCreate,
@@ -629,6 +635,7 @@ export function HorizontalTimeline({
             {weekDates.map((dateObj) => {
               const dateStr = formatLocalDate(dateObj);
               const isToday = dateStr === todayStr;
+              const inSemester = isDateInSemester(dateStr, activeSemester);
               const daySessions = sessionsByDate.get(dateStr) ?? [];
               const packed = packDaySessions(daySessions);
               const maxLanes = packed.reduce((m, p) => Math.max(m, p.laneCount), 1);
@@ -638,14 +645,27 @@ export function HorizontalTimeline({
                 <div
                   key={dateStr}
                   className={`flex flex-1 min-h-[82px] ${
-                    isToday ? 'bg-[#f8fbff]/65' : 'bg-white'
+                    !inSemester
+                      ? 'bg-gcal-shell/80'
+                      : isToday
+                        ? 'bg-[#f8fbff]/65'
+                        : 'bg-white'
                   }`}
                   style={{ minHeight: `${rowHeightPx}px` }}
                 >
                   {/* Left Sticky Date Cell (SUN 13, MON 14, WED 16...) */}
                   <div
+                    title={
+                      !inSemester && activeSemester
+                        ? `Outside ${activeSemester.name} (${activeSemester.start_date} – ${activeSemester.end_date})`
+                        : undefined
+                    }
                     className={`group/day w-[72px] sm:w-[88px] shrink-0 sticky left-0 z-20 border-r border-gcal-border flex flex-col items-center justify-center py-2 px-1 relative overflow-hidden ${
-                      isToday ? 'bg-[#f4f8ff]' : 'bg-white'
+                      !inSemester
+                        ? 'bg-[#f1f3f4]'
+                        : isToday
+                          ? 'bg-[#f4f8ff]'
+                          : 'bg-white'
                     }`}
                   >
                     <div
@@ -654,7 +674,11 @@ export function HorizontalTimeline({
                     >
                       <span
                         className={`text-[11px] font-medium tracking-wide ${
-                          isToday ? 'text-gcal-blue' : 'text-gcal-textSubtle'
+                          !inSemester
+                            ? 'text-gcal-textSubtle/70'
+                            : isToday
+                              ? 'text-gcal-blue'
+                              : 'text-gcal-textSubtle'
                         }`}
                       >
                         {formatWeekdayShort(dateObj)}
@@ -663,11 +687,18 @@ export function HorizontalTimeline({
                         className={`mt-0.5 w-10 h-10 rounded-full flex items-center justify-center text-[21px] font-normal tabular-nums leading-none ${
                           isToday
                             ? 'bg-gcal-blue text-white font-medium'
-                            : 'text-[#3c4043]'
+                            : !inSemester
+                              ? 'text-gcal-textSubtle/75'
+                              : 'text-[#3c4043]'
                         }`}
                       >
                         {dateObj.getDate()}
                       </div>
+                      {!inSemester && activeSemester && (
+                        <span className="mt-0.5 text-[9px] text-gcal-textSubtle/80 leading-none">
+                          Out
+                        </span>
+                      )}
                     </div>
                     <button
                       type="button"

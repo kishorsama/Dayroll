@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  Calendar,
   Check,
   ChevronDown,
   ChevronUp,
@@ -7,7 +8,7 @@ import {
   Plus,
   SlidersHorizontal,
 } from 'lucide-react';
-import type { Status, Subject } from '../types';
+import type { Semester, Status, Subject } from '../types';
 import type { AttendanceSummary } from '../utils/attendance';
 import { formatPercentage, formatPoints, getAttendanceGrade } from '../utils/attendance';
 import {
@@ -15,8 +16,10 @@ import {
   getReadableTextColor,
   SUBJECT_SWATCHES,
 } from '../utils/colors';
+import { formatShortDateLabel } from '../utils/time';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { MiniCalendar } from './MiniCalendar';
+import type { ManageTab } from './ManageModal';
 
 interface SidebarProps {
   open: boolean;
@@ -26,6 +29,8 @@ interface SidebarProps {
   targetPercentage: number;
   subjects: Subject[];
   statuses: Status[];
+  semesters: Semester[];
+  activeSemester: Semester | null;
   summary: AttendanceSummary;
   onCloseMobile: () => void;
   onSelectDate: (date: Date) => void;
@@ -34,7 +39,8 @@ interface SidebarProps {
   onUpdateSubjectColor: (subjectId: string, color: string) => Promise<void>;
   onRequestDisableSubject: (subject: Subject) => void;
   onEnableSubject: (subject: Subject) => Promise<void>;
-  onOpenManageTab: (tab: 'slots' | 'statuses' | 'subjects' | 'preferences') => void;
+  onSelectSemester: (semesterId: string | null) => void | Promise<void>;
+  onOpenManageTab: (tab: ManageTab) => void;
 }
 
 export function Sidebar({
@@ -45,6 +51,8 @@ export function Sidebar({
   targetPercentage,
   subjects,
   statuses,
+  semesters,
+  activeSemester,
   summary,
   onCloseMobile,
   onSelectDate,
@@ -53,6 +61,7 @@ export function Sidebar({
   onUpdateSubjectColor,
   onRequestDisableSubject,
   onEnableSubject,
+  onSelectSemester,
   onOpenManageTab,
 }: SidebarProps) {
   const [subjectsExpanded, setSubjectsExpanded] = useState(true);
@@ -106,27 +115,81 @@ export function Sidebar({
         />
       </div>
 
-      {/* Compact Overall Summary (occupies the world-clock slot in GCal) */}
-      <div className="mx-1 mb-4 px-3 py-2.5 rounded-xl bg-white border border-gcal-borderLight">
-        <div className="flex items-center justify-between text-[12px] text-gcal-textMuted mb-1">
-          <span>Overall attendance</span>
-          <span className="text-[11px] text-gcal-textSubtle">
-            Target {targetPercentage}%
-          </span>
+      {/* Compact Overall Summary + Semester Scope */}
+      <div className="mx-1 mb-4 px-3 py-2.5 rounded-xl bg-white border border-gcal-borderLight space-y-2">
+        {semesters.length > 0 ? (
+          <div className="space-y-1 pb-1.5 border-b border-gcal-borderLight">
+            <div className="flex items-center gap-1.5">
+              <Calendar className="w-3.5 h-3.5 text-gcal-blue shrink-0" />
+              <select
+                aria-label="Active semester"
+                value={activeSemester?.id ?? ''}
+                onChange={(e) => void onSelectSemester(e.target.value || null)}
+                className="flex-1 min-w-0 h-7 px-1.5 rounded-lg border border-gcal-borderLight bg-gcal-shell text-[12px] font-medium text-gcal-text focus:outline-none focus:border-gcal-blue"
+              >
+                <option value="">All time</option>
+                {semesters.map((sem) => (
+                  <option key={sem.id} value={sem.id}>
+                    {sem.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenManageTab('semesters');
+                  onCloseMobile();
+                }}
+                title="Manage semesters"
+                aria-label="Manage semesters"
+                className="w-6 h-6 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {activeSemester && (
+              <div className="text-[10px] text-gcal-textSubtle tabular-nums pl-5">
+                {formatShortDateLabel(activeSemester.start_date)} –{' '}
+                {formatShortDateLabel(activeSemester.end_date)}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        <div>
+          <div className="flex items-center justify-between text-[12px] text-gcal-textMuted mb-1">
+            <span>{activeSemester ? activeSemester.name : 'Overall attendance'}</span>
+            <span className="text-[11px] text-gcal-textSubtle">
+              Target {targetPercentage}%
+            </span>
+          </div>
+          <div className="flex items-baseline justify-between">
+            <span
+              className="text-[20px] font-semibold tabular-nums"
+              style={{ color: overallGrade.textHex }}
+              title={overallGrade.label}
+            >
+              {formatPercentage(overallPct)}
+            </span>
+            <span className="text-[12px] text-gcal-textMuted tabular-nums">
+              {formatPoints(summary.overall.attendedPoints)} /{' '}
+              {formatPoints(summary.overall.heldPoints)} pts
+            </span>
+          </div>
         </div>
-        <div className="flex items-baseline justify-between">
-          <span
-            className="text-[20px] font-semibold tabular-nums"
-            style={{ color: overallGrade.textHex }}
-            title={overallGrade.label}
+
+        {semesters.length === 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenManageTab('semesters');
+              onCloseMobile();
+            }}
+            className="w-full pt-1.5 border-t border-gcal-borderLight text-[11px] font-medium text-gcal-blue hover:underline inline-flex items-center justify-center gap-1"
           >
-            {formatPercentage(overallPct)}
-          </span>
-          <span className="text-[12px] text-gcal-textMuted tabular-nums">
-            {formatPoints(summary.overall.attendedPoints)} /{' '}
-            {formatPoints(summary.overall.heldPoints)} pts
-          </span>
-        </div>
+            <Plus className="w-3 h-3" /> Track by semester
+          </button>
+        )}
       </div>
 
       {/* My Subjects (replaces "My calendars") */}

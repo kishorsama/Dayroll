@@ -1,4 +1,4 @@
-import type { Session, Status, Subject } from '../types';
+import type { Semester, Session, Status, Subject } from '../types';
 
 export interface SubjectStats {
   subject: Subject;
@@ -394,6 +394,117 @@ export function getAttendanceGrade(
     pillBgHex: '#fce8e6',
     pillBorderHex: '#fad2cf',
   };
+}
+
+export interface SemesterSummaryItem {
+  semester: Semester;
+  attendedPoints: number;
+  heldPoints: number;
+  excludedPoints: number;
+  percentage: number | null;
+  activeSessionCount: number;
+  totalSessionCount: number;
+  loggedDayCount: number;
+}
+
+export function isSubjectInSemester(
+  subject: Pick<Subject, 'semester_id'>,
+  semesterId: string | null | undefined
+): boolean {
+  if (!semesterId) return true;
+  return !subject.semester_id || subject.semester_id === semesterId;
+}
+
+export function filterSubjectsBySemester<T extends Pick<Subject, 'semester_id'>>(
+  subjects: T[],
+  semesterId: string | null | undefined
+): T[] {
+  if (!semesterId) return subjects;
+  return subjects.filter((s) => isSubjectInSemester(s, semesterId));
+}
+
+export function isDateInSemester(
+  dateStr: string,
+  semester?: Pick<Semester, 'start_date' | 'end_date'> | null
+): boolean {
+  if (!semester) return true;
+  return dateStr >= semester.start_date && dateStr <= semester.end_date;
+}
+
+export function filterSessionsBySemester(
+  sessions: Session[],
+  semester?: Pick<Semester, 'start_date' | 'end_date'> | null
+): Session[] {
+  if (!semester) return sessions;
+  return sessions.filter((s) => isDateInSemester(s.date, semester));
+}
+
+export function findOverlappingSemester(
+  candidate: { id?: string; start_date: string; end_date: string },
+  semesters: Semester[]
+): Semester | undefined {
+  if (!candidate.start_date || !candidate.end_date) return undefined;
+  return semesters.find(
+    (sem) =>
+      sem.id !== candidate.id &&
+      sem.start_date <= candidate.end_date &&
+      candidate.start_date <= sem.end_date
+  );
+}
+
+function parseUtcDayNumber(dateStr: string): number {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return Math.floor(Date.UTC(y || 1970, (m || 1) - 1, d || 1) / 86400000);
+}
+
+export function getSemesterProgress(
+  semester: Pick<Semester, 'start_date' | 'end_date'>,
+  todayStr: string
+): {
+  status: 'upcoming' | 'active' | 'completed';
+  totalDays: number;
+  elapsedDays: number;
+} {
+  const startDay = parseUtcDayNumber(semester.start_date);
+  const endDay = parseUtcDayNumber(semester.end_date);
+  const todayDay = parseUtcDayNumber(todayStr);
+  const totalDays = Math.max(1, endDay - startDay + 1);
+
+  if (todayDay < startDay) {
+    return { status: 'upcoming', totalDays, elapsedDays: 0 };
+  }
+  if (todayDay > endDay) {
+    return { status: 'completed', totalDays, elapsedDays: totalDays };
+  }
+  return {
+    status: 'active',
+    totalDays,
+    elapsedDays: Math.min(totalDays, Math.max(1, todayDay - startDay + 1)),
+  };
+}
+
+export function calculateSemesterSummaries(
+  sessions: Session[],
+  subjects: Subject[],
+  statuses: Status[],
+  semesters: Semester[]
+): SemesterSummaryItem[] {
+  return semesters.map((semester) => {
+    const scopedSessions = filterSessionsBySemester(sessions, semester);
+    const scopedSubjects = filterSubjectsBySemester(subjects, semester.id);
+    const summary = calculateAttendanceSummary(scopedSessions, scopedSubjects, statuses);
+    const uniqueDays = new Set(scopedSessions.map((s) => s.date));
+    return {
+      semester,
+      attendedPoints: summary.overall.attendedPoints,
+      heldPoints: summary.overall.heldPoints,
+      excludedPoints: summary.overall.excludedPoints,
+      percentage: summary.overall.percentage,
+      activeSessionCount: summary.overall.activeSessionCount,
+      totalSessionCount: summary.overall.totalSessionCount,
+      loggedDayCount: uniqueDays.size,
+    };
+  });
 }
 
 export function getTargetGuidance(
