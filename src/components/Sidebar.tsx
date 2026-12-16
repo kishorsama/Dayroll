@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import type { Status, Subject } from '../types';
 import type { AttendanceSummary } from '../utils/attendance';
-import { formatPercentage, formatPoints } from '../utils/attendance';
+import { formatPercentage, formatPoints, getAttendanceGrade } from '../utils/attendance';
 import {
   DEFAULT_SUBJECT_COLOR,
   getReadableTextColor,
@@ -64,7 +64,7 @@ export function Sidebar({
   if (!open) return null;
 
   const overallPct = summary.overall.percentage;
-  const isHealthy = overallPct !== null && overallPct >= targetPercentage;
+  const overallGrade = getAttendanceGrade(overallPct, targetPercentage);
 
   const handleCreateSubject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,13 +116,9 @@ export function Sidebar({
         </div>
         <div className="flex items-baseline justify-between">
           <span
-            className={`text-[20px] font-semibold tabular-nums ${
-              overallPct === null
-                ? 'text-gcal-textSubtle'
-                : isHealthy
-                  ? 'text-[#0b8043]'
-                  : 'text-[#d50000]'
-            }`}
+            className="text-[20px] font-semibold tabular-nums"
+            style={{ color: overallGrade.textHex }}
+            title={overallGrade.label}
           >
             {formatPercentage(overallPct)}
           </span>
@@ -255,13 +251,8 @@ export function Sidebar({
 
                     <div className="flex items-center gap-1 shrink-0">
                       <span
-                        className={`text-[11px] font-medium tabular-nums ${
-                          pct === null
-                            ? 'text-gcal-textSubtle'
-                            : pct >= targetPercentage
-                              ? 'text-[#0b8043]'
-                              : 'text-[#d50000]'
-                        }`}
+                        className="text-[11px] font-medium tabular-nums"
+                        style={{ color: getAttendanceGrade(pct, targetPercentage).textHex }}
                       >
                         {formatPercentage(pct)}
                       </span>

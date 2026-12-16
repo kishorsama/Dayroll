@@ -5,6 +5,7 @@ import {
   calculateMonthAttendanceSummary,
   formatPercentage,
   formatPoints,
+  getAttendanceGrade,
   isSessionExcludedBySubject,
   type DailyAttendanceStats,
 } from '../utils/attendance';
@@ -160,8 +161,7 @@ export function MonthView({
     };
   };
 
-  const monthHealthy =
-    monthSummary.percentage !== null && monthSummary.percentage >= targetPercentage;
+  const monthGrade = getAttendanceGrade(monthSummary.percentage, targetPercentage);
 
   const overflowSessions = useMemo(() => {
     if (!overflowDay) return [];
@@ -330,13 +330,12 @@ export function MonthView({
           <div className="flex items-center gap-2">
             <span className="text-gcal-textMuted font-medium">Month attendance:</span>
             <span
-              className={`px-2 py-0.5 rounded-full font-semibold tabular-nums ${
-                monthSummary.percentage === null
-                  ? 'bg-gcal-surfaceAlt text-gcal-textSubtle'
-                  : monthHealthy
-                    ? 'bg-[#e6f4ea] text-[#0b8043]'
-                    : 'bg-[#fce8e6] text-[#c5221f]'
-              }`}
+              className="px-2 py-0.5 rounded-full font-semibold tabular-nums"
+              style={{
+                backgroundColor: monthGrade.pillBgHex,
+                color: monthGrade.textHex,
+              }}
+              title={monthGrade.label}
             >
               {formatPercentage(monthSummary.percentage)}
             </span>
@@ -399,7 +398,7 @@ export function MonthView({
                 const hiddenCount = daySessions.length - visibleSessions.length;
 
                 const pct = dayStat?.percentage ?? null;
-                const isHealthy = pct !== null && pct >= targetPercentage;
+                const dayGrade = getAttendanceGrade(pct, targetPercentage);
                 const hasOnlyExcluded =
                   dayStat !== undefined &&
                   dayStat.totalSessionCount > 0 &&
@@ -482,12 +481,13 @@ export function MonthView({
                           <span
                             title={`${formatPoints(dayStat!.attendedPoints)} / ${formatPoints(
                               dayStat!.heldPoints
-                            )} pts attended on ${cell.dateStr}`}
-                            className={`px-1.5 py-[2px] rounded-full text-[11px] font-semibold tabular-nums leading-none border ${
-                              isHealthy
-                                ? 'bg-[#e6f4ea] text-[#0b8043] border-[#ceead6]'
-                                : 'bg-[#fce8e6] text-[#c5221f] border-[#fad2cf]'
-                            }`}
+                            )} pts attended on ${cell.dateStr} (${dayGrade.label})`}
+                            className="px-1.5 py-[2px] rounded-full text-[11px] font-semibold tabular-nums leading-none border"
+                            style={{
+                              backgroundColor: dayGrade.pillBgHex,
+                              color: dayGrade.textHex,
+                              borderColor: dayGrade.pillBorderHex,
+                            }}
                           >
                             {formatPercentage(pct)}
                           </span>
@@ -530,10 +530,11 @@ export function MonthView({
                     {pct !== null && (
                       <div className="h-[2px] w-full rounded-full bg-gcal-borderLight overflow-hidden mb-1 shrink-0">
                         <div
-                          className={`h-full rounded-full ${
-                            isHealthy ? 'bg-[#1e8e3e]' : 'bg-[#d93025]'
-                          }`}
-                          style={{ width: `${Math.min(100, pct)}%` }}
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${Math.min(100, pct)}%`,
+                            backgroundColor: dayGrade.barHex,
+                          }}
                         />
                       </div>
                     )}
@@ -701,19 +702,25 @@ export function MonthView({
                     {parseLocalDate(overflowDay.dateStr).getDate()}{' '}
                     {MONTH_SHORT[parseLocalDate(overflowDay.dateStr).getMonth()]}
                   </span>
-                  {overflowStat && overflowStat.percentage !== null && (
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums ${
-                        overflowStat.percentage >= targetPercentage
-                          ? 'bg-[#e6f4ea] text-[#0b8043]'
-                          : 'bg-[#fce8e6] text-[#c5221f]'
-                      }`}
-                    >
-                      {formatPercentage(overflowStat.percentage)} ·{' '}
-                      {formatPoints(overflowStat.attendedPoints)}/
-                      {formatPoints(overflowStat.heldPoints)}
-                    </span>
-                  )}
+                  {overflowStat && overflowStat.percentage !== null && (() => {
+                    const overflowGrade = getAttendanceGrade(
+                      overflowStat.percentage,
+                      targetPercentage
+                    );
+                    return (
+                      <span
+                        className="px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums"
+                        style={{
+                          backgroundColor: overflowGrade.pillBgHex,
+                          color: overflowGrade.textHex,
+                        }}
+                      >
+                        {formatPercentage(overflowStat.percentage)} ·{' '}
+                        {formatPoints(overflowStat.attendedPoints)}/
+                        {formatPoints(overflowStat.heldPoints)}
+                      </span>
+                    );
+                  })()}
                 </div>
               </div>
 

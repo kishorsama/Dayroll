@@ -310,6 +310,92 @@ export interface TargetGuidance {
   needAttendPoints: number;
 }
 
+export type AttendanceGradeTier = 'none' | 'target' | 'good' | 'low' | 'critical';
+
+export interface AttendanceGradeStyle {
+  tier: AttendanceGradeTier;
+  label: string;
+  textHex: string;
+  barHex: string;
+  pillBgHex: string;
+  pillBorderHex: string;
+}
+
+export function getAttendanceGradeThresholds(targetPercentage: number): {
+  target: number;
+  good: number;
+  low: number;
+} {
+  const target = Math.max(1, Math.min(100, targetPercentage));
+  const good = Math.max(0, target - 15);
+  const low = Math.max(0, target - 30);
+  return { target, good, low };
+}
+
+/**
+ * Maps an attendance percentage to a 4-tier grading color palette relative to targetPercentage
+ * (at default 75%: >=75% Green, 60-74% Amber, 45-59% Orange, <45% Red).
+ */
+export function getAttendanceGrade(
+  percentage: number | null,
+  targetPercentage: number
+): AttendanceGradeStyle {
+  if (percentage === null) {
+    return {
+      tier: 'none',
+      label: 'No data',
+      textHex: '#747775',
+      barHex: 'transparent',
+      pillBgHex: '#f0f4f9',
+      pillBorderHex: '#eceff3',
+    };
+  }
+
+  const { target, good, low } = getAttendanceGradeThresholds(targetPercentage);
+
+  if (percentage >= target) {
+    return {
+      tier: 'target',
+      label: 'On target',
+      textHex: '#0b8043',
+      barHex: '#1e8e3e',
+      pillBgHex: '#e6f4ea',
+      pillBorderHex: '#ceead6',
+    };
+  }
+
+  if (good > 0 && percentage >= good) {
+    return {
+      tier: 'good',
+      label: 'Good',
+      textHex: '#9a5200',
+      barHex: '#f29900',
+      pillBgHex: '#fef7e0',
+      pillBorderHex: '#fde293',
+    };
+  }
+
+  if (low > 0 && percentage >= low) {
+    return {
+      tier: 'low',
+      label: 'Low',
+      textHex: '#b84a00',
+      barHex: '#fa7b17',
+      pillBgHex: '#feefe3',
+      pillBorderHex: '#fdc69c',
+    };
+  }
+
+  return {
+    tier: 'critical',
+    label: 'Critical',
+    textHex: '#c5221f',
+    barHex: '#ea4335',
+    pillBgHex: '#fce8e6',
+    pillBorderHex: '#fad2cf',
+  };
+}
+
 export function getTargetGuidance(
   attendedPoints: number,
   heldPoints: number,

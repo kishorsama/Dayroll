@@ -3,6 +3,8 @@ import type { Subject } from '../types';
 import {
   formatPercentage,
   formatPoints,
+  getAttendanceGrade,
+  getAttendanceGradeThresholds,
   getTargetGuidance,
   type AttendanceSummary,
 } from '../utils/attendance';
@@ -31,8 +33,34 @@ export function DashboardView({
     overall.heldPoints,
     targetPercentage
   );
-  const overallHealthy =
-    overall.percentage !== null && overall.percentage >= targetPercentage;
+  const overallGrade = getAttendanceGrade(overall.percentage, targetPercentage);
+  const thresholds = getAttendanceGradeThresholds(targetPercentage);
+  const gradeLegend = [
+    { label: `≥ ${thresholds.target}%`, color: '#1e8e3e', title: 'On target' },
+    ...(thresholds.good > 0
+      ? [
+          {
+            label: `${thresholds.good}–${thresholds.target - 1}%`,
+            color: '#f29900',
+            title: 'Good',
+          },
+        ]
+      : []),
+    ...(thresholds.low > 0
+      ? [
+          {
+            label: `${thresholds.low}–${thresholds.good - 1}%`,
+            color: '#fa7b17',
+            title: 'Low',
+          },
+        ]
+      : []),
+    {
+      label: `< ${thresholds.low > 0 ? thresholds.low : thresholds.good > 0 ? thresholds.good : thresholds.target}%`,
+      color: '#ea4335',
+      title: 'Critical',
+    },
+  ];
 
   return (
     <div className="flex-1 min-w-0 min-h-0 overflow-y-auto gcal-scroll bg-white rounded-[24px] border border-gcal-border/80 shadow-[0_1px_2px_rgba(60,64,67,0.08)] p-4 sm:p-6">
@@ -45,13 +73,8 @@ export function DashboardView({
             </div>
             <div className="flex items-baseline gap-3">
               <span
-                className={`text-[40px] sm:text-[48px] font-normal leading-none tabular-nums ${
-                  overall.percentage === null
-                    ? 'text-gcal-textSubtle'
-                    : overallHealthy
-                      ? 'text-[#0b8043]'
-                      : 'text-[#d50000]'
-                }`}
+                className="text-[40px] sm:text-[48px] font-normal leading-none tabular-nums"
+                style={{ color: overallGrade.textHex }}
               >
                 {formatPercentage(overall.percentage)}
               </span>
@@ -63,7 +86,13 @@ export function DashboardView({
 
             <div className="flex flex-wrap items-center gap-2 pt-1">
               {overallGuidance.kind === 'on_track' && (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#e6f4ea] text-[#0b8043] text-[12px] font-medium">
+                <span
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-medium"
+                  style={{
+                    backgroundColor: overallGrade.pillBgHex,
+                    color: overallGrade.textHex,
+                  }}
+                >
                   <TrendingUp className="w-3.5 h-3.5" />
                   {overallGuidance.canMissPoints > 0
                     ? `Can miss ${overallGuidance.canMissPoints} pt${
@@ -73,7 +102,13 @@ export function DashboardView({
                 </span>
               )}
               {overallGuidance.kind === 'below_target' && (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#fce8e6] text-[#c5221f] text-[12px] font-medium">
+                <span
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-medium"
+                  style={{
+                    backgroundColor: overallGrade.pillBgHex,
+                    color: overallGrade.textHex,
+                  }}
+                >
                   <TrendingDown className="w-3.5 h-3.5" />
                   Attend next {overallGuidance.needAttendPoints} pt
                   {overallGuidance.needAttendPoints === 1 ? '' : 's'} to reach{' '}
@@ -99,11 +134,19 @@ export function DashboardView({
             <div className="w-full sm:w-56">
               <div className="h-2.5 rounded-full bg-white overflow-hidden relative border border-gcal-borderLight">
                 <div
-                  className={`h-full rounded-full transition-all ${
-                    overallHealthy ? 'bg-[#0b8043]' : 'bg-[#ea4335]'
-                  }`}
-                  style={{ width: `${Math.min(100, overall.percentage ?? 0)}%` }}
+                  className="h-full rounded-full transition-all"
+                  style={{
+                    width: `${Math.min(100, overall.percentage ?? 0)}%`,
+                    backgroundColor: overallGrade.barHex,
+                  }}
                 />
+                {thresholds.good > 0 && (
+                  <div
+                    className="absolute top-0 bottom-0 w-px bg-[#9a5200]/45"
+                    style={{ left: `${thresholds.good}%` }}
+                    title={`Good (${thresholds.good}%)`}
+                  />
+                )}
                 <div
                   className="absolute top-0 bottom-0 w-0.5 bg-[#1f1f1f]/60"
                   style={{ left: `${targetPercentage}%` }}
@@ -116,10 +159,27 @@ export function DashboardView({
 
         {/* Per-Subject Breakdown */}
         <div>
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-[16px] font-medium text-gcal-text">
-              Subjects ({bySubject.length})
-            </h2>
+          <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+            <div className="flex items-center gap-3 flex-wrap">
+              <h2 className="text-[16px] font-medium text-gcal-text">
+                Subjects ({bySubject.length})
+              </h2>
+              <div className="flex items-center gap-2.5 text-[11px] text-gcal-textMuted">
+                {gradeLegend.map((item) => (
+                  <span
+                    key={item.label}
+                    title={item.title}
+                    className="inline-flex items-center gap-1"
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: item.color }}
+                    />
+                    <span className="tabular-nums">{item.label}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
             <button
               type="button"
               onClick={onOpenManageSubjects}
@@ -148,8 +208,7 @@ export function DashboardView({
               {bySubject.map((stat) => {
                 const { subject } = stat;
                 const isDisabled = subject.disabled_mode !== 'none';
-                const healthy =
-                  stat.percentage !== null && stat.percentage >= targetPercentage;
+                const grade = getAttendanceGrade(stat.percentage, targetPercentage);
                 const guidance = getTargetGuidance(
                   stat.attendedPoints,
                   stat.heldPoints,
@@ -204,34 +263,35 @@ export function DashboardView({
 
                       <div className="text-right shrink-0">
                         <div
-                          className={`text-[22px] font-semibold tabular-nums leading-none ${
-                            stat.percentage === null
-                              ? 'text-gcal-textSubtle'
-                              : healthy
-                                ? 'text-[#0b8043]'
-                                : 'text-[#d50000]'
-                          }`}
+                          className="text-[22px] font-semibold tabular-nums leading-none"
+                          style={{ color: grade.textHex }}
+                          title={grade.label}
                         >
                           {formatPercentage(stat.percentage)}
                         </div>
                       </div>
                     </div>
 
-                    {/* Progress bar with target tick */}
+                    {/* Progress bar with good & target ticks */}
                     <div className="mt-3 h-2 rounded-full bg-gcal-surfaceAlt overflow-hidden relative">
                       <div
-                        className={`h-full rounded-full transition-all ${
-                          stat.percentage === null
-                            ? 'bg-transparent'
-                            : healthy
-                              ? 'bg-[#0b8043]'
-                              : 'bg-[#ea4335]'
-                        }`}
-                        style={{ width: `${Math.min(100, stat.percentage ?? 0)}%` }}
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${Math.min(100, stat.percentage ?? 0)}%`,
+                          backgroundColor: grade.barHex,
+                        }}
                       />
+                      {thresholds.good > 0 && (
+                        <div
+                          className="absolute top-0 bottom-0 w-px bg-[#9a5200]/35"
+                          style={{ left: `${thresholds.good}%` }}
+                          title={`Good (${thresholds.good}%)`}
+                        />
+                      )}
                       <div
                         className="absolute top-0 bottom-0 w-0.5 bg-[#1f1f1f]/45"
                         style={{ left: `${targetPercentage}%` }}
+                        title={`Target ${targetPercentage}%`}
                       />
                     </div>
 
@@ -239,7 +299,10 @@ export function DashboardView({
                       <span className="text-[11px] text-gcal-textMuted">
                         {guidance.kind === 'no_data' && 'No counted sessions yet'}
                         {guidance.kind === 'on_track' && (
-                          <span className="inline-flex items-center gap-1 text-[#0b8043]">
+                          <span
+                            className="inline-flex items-center gap-1"
+                            style={{ color: grade.textHex }}
+                          >
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             {guidance.canMissPoints > 0
                               ? `Can miss ${guidance.canMissPoints} pt${
@@ -249,7 +312,7 @@ export function DashboardView({
                           </span>
                         )}
                         {guidance.kind === 'below_target' && (
-                          <span className="text-[#c5221f] font-medium">
+                          <span className="font-medium" style={{ color: grade.textHex }}>
                             Need +{guidance.needAttendPoints} pt
                             {guidance.needAttendPoints === 1 ? '' : 's'} for {targetPercentage}%
                           </span>

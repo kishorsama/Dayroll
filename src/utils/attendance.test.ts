@@ -4,6 +4,8 @@ import {
   calculateAttendanceSummary,
   calculateDailyAttendanceMap,
   calculateMonthAttendanceSummary,
+  getAttendanceGrade,
+  getAttendanceGradeThresholds,
   getTargetGuidance,
   isSessionExcludedBySubject,
   sortSubjectsAlphabetically,
@@ -361,6 +363,24 @@ describe('attendance calculation engine', () => {
       'SSMA',
       'SSMA Lab',
     ]);
+  });
+
+  it('assigns multi-tier grading colors relative to target percentage', () => {
+    expect(getAttendanceGradeThresholds(75)).toEqual({ target: 75, good: 60, low: 45 });
+
+    expect(getAttendanceGrade(null, 75).tier).toBe('none');
+    expect(getAttendanceGrade(75, 75).tier).toBe('target');
+    expect(getAttendanceGrade(100, 75).tier).toBe('target');
+    expect(getAttendanceGrade(63.6, 75).tier).toBe('good');
+    expect(getAttendanceGrade(60, 75).tier).toBe('good');
+    expect(getAttendanceGrade(50, 75).tier).toBe('low');
+    expect(getAttendanceGrade(45, 75).tier).toBe('low');
+    expect(getAttendanceGrade(44.9, 75).tier).toBe('critical');
+    expect(getAttendanceGrade(0, 75).tier).toBe('critical');
+
+    // Edge case: low target (10%) does not treat 0% as 'good'
+    expect(getAttendanceGrade(0, 10).tier).toBe('critical');
+    expect(getAttendanceGrade(10, 10).tier).toBe('target');
   });
 });
 

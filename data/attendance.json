@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "exported_at": "2026-12-16T10:52:50.750Z",
+  "exported_at": "2026-12-16T11:00:33.025Z",
   "subjects": [
     {
       "id": "084ede75-4b12-430a-96dd-a9cf88588e61",
@@ -74,7 +74,44 @@
       "created_at": 1797408020926
     }
   ],
-  "slotTypes": [],
+  "slotTypes": [
+    {
+      "id": "296deee6-0130-4278-8b78-2e7df3cd676a",
+      "name": "Lab",
+      "start_time": "08:15",
+      "end_time": "10:15",
+      "weighting_mode": "FIXED",
+      "default_duration_hours": 2,
+      "created_at": 1797418561558
+    },
+    {
+      "id": "d464ba8e-10b9-4a84-877a-6184bb74bc97",
+      "name": "Lecture 1",
+      "start_time": "10:30",
+      "end_time": "11:30",
+      "weighting_mode": "PER_HOUR",
+      "default_duration_hours": 1,
+      "created_at": 1797418610516
+    },
+    {
+      "id": "77602ebc-f2e4-41ec-bcd2-82f220a3918a",
+      "name": "Lecture 2",
+      "start_time": "11:30",
+      "end_time": "12:30",
+      "weighting_mode": "PER_HOUR",
+      "default_duration_hours": 1,
+      "created_at": 1797418670357
+    },
+    {
+      "id": "be045b78-ff2c-4e3d-b320-2600380724fe",
+      "name": "MDM / OE",
+      "start_time": "16:00",
+      "end_time": "17:00",
+      "weighting_mode": "PER_HOUR",
+      "default_duration_hours": 1,
+      "created_at": 1797418741463
+    }
+  ],
   "sessions": [
     {
       "id": "25503feb-e52c-4a55-b00e-72e5601d73cd",
