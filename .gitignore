@@ -16,6 +16,7 @@ vite.config.d.ts
 .env.local
 .env.*.local
 *.local
+data/*.tmp.*
 
 # OS & editor
 .DS_Store

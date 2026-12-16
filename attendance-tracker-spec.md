@@ -61,7 +61,7 @@ Overall % = Σ(points where status = ATTENDED, and session is not excluded by su
 
 ## 5. Data Model & Architecture
 
-- **Architecture:** Local-First Zero-Backend PWA (React + TypeScript + Vite + Tailwind CSS + Dexie.js / IndexedDB + `vite-plugin-pwa`), with JSON export/import backup.
+- **Architecture:** Local-First PC App & PWA (React + TypeScript + Vite + Tailwind CSS + Dexie.js / IndexedDB + `vite-plugin-pwa`), auto-saving to `data/attendance.json` via local Node server (`npm run dev` / `npm start`) with IndexedDB cache and JSON/CSV export/import.
 - **Zero initial setup:** Starts clean with no forced onboarding wizard and no dummy sample data. Subjects, Statuses, and Slot Types can be created directly from the sidebar, settings, or inline while logging a session.
 
 ### `Subject`

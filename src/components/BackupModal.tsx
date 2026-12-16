@@ -1,11 +1,13 @@
 import { useRef, useState } from 'react';
-import { Download, FileSpreadsheet, Upload, X } from 'lucide-react';
+import { Download, FileSpreadsheet, HardDrive, Upload, X } from 'lucide-react';
 import { exportBackupData, importBackupData } from '../db/database';
+import { scheduleFileSync, type FileSyncState } from '../db/fileSync';
 import type { Session, SlotType, Status, Subject } from '../types';
 import { formatLocalDate } from '../utils/time';
 
 interface BackupModalProps {
   open: boolean;
+  fileSync: FileSyncState;
   sessions: Session[];
   subjects: Subject[];
   statuses: Status[];
@@ -15,6 +17,7 @@ interface BackupModalProps {
 
 export function BackupModal({
   open,
+  fileSync,
   sessions,
   subjects,
   statuses,
@@ -87,6 +90,7 @@ export function BackupModal({
       const text = await file.text();
       const parsed = JSON.parse(text);
       const counts = await importBackupData(parsed);
+      scheduleFileSync();
       setMessage({
         type: 'ok',
         text: `Restored ${counts.sessions} sessions, ${counts.subjects} subjects, ${counts.statuses} statuses, and ${counts.slotTypes} slots.`,
@@ -122,10 +126,48 @@ export function BackupModal({
           </button>
         </div>
 
-        <p className="text-[13px] text-gcal-textMuted mb-4">
-          All data lives locally in this browser&rsquo;s IndexedDB. Export a JSON backup
-          regularly so you can move devices or restore anytime.
-        </p>
+        <div className="mb-4 px-3 py-2.5 rounded-xl bg-gcal-shell border border-gcal-borderLight flex items-start gap-2.5 text-[12px] text-gcal-textMuted">
+          <HardDrive
+            className={`w-4 h-4 mt-0.5 shrink-0 ${
+              fileSync.status === 'synced' || fileSync.status === 'saving'
+                ? 'text-[#0b8043]'
+                : fileSync.status === 'error'
+                  ? 'text-red-600'
+                  : 'text-gcal-textSubtle'
+            }`}
+          />
+          <div>
+            {fileSync.status === 'synced' || fileSync.status === 'saving' ? (
+              <>
+                <span className="font-medium text-gcal-text">
+                  Auto-saving to <code className="font-mono">data/attendance.json</code>
+                </span>
+                <p className="mt-0.5">
+                  Every change writes to disk and caches locally in IndexedDB. You can also
+                  export a snapshot or CSV anytime.
+                </p>
+              </>
+            ) : fileSync.status === 'error' ? (
+              <>
+                <span className="font-medium text-red-700">
+                  File sync error: {fileSync.error}
+                </span>
+                <p className="mt-0.5">
+                  Your changes are safe in IndexedDB; export a JSON snapshot below if needed.
+                </p>
+              </>
+            ) : (
+              <>
+                <span className="font-medium text-gcal-text">Browser-only mode</span>
+                <p className="mt-0.5">
+                  Run via <code className="font-mono">npm run dev</code> or{' '}
+                  <code className="font-mono">npm start</code> to auto-save to{' '}
+                  <code className="font-mono">data/attendance.json</code>.
+                </p>
+              </>
+            )}
+          </div>
+        </div>
 
         <div className="space-y-2.5">
           <button

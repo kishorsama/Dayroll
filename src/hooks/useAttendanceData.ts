@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { createId, db, DEFAULT_SETTINGS } from '../db/database';
+import { scheduleFileSync } from '../db/fileSync';
 import type {
   AppSettings,
   DisabledMode,
@@ -76,11 +77,13 @@ export async function addSubject(name: string): Promise<Subject> {
     created_at: Date.now(),
   };
   await db.subjects.add(subject);
+  scheduleFileSync();
   return subject;
 }
 
 export async function renameSubject(id: string, name: string): Promise<void> {
   await db.subjects.update(id, { name: name.trim() });
+  scheduleFileSync();
 }
 
 export async function setSubjectDisable(
@@ -92,6 +95,7 @@ export async function setSubjectDisable(
     disabled_mode,
     disabled_from: disabled_mode === 'from_date' ? disabled_from : null,
   });
+  scheduleFileSync();
 }
 
 export async function deleteSubjectAndSessions(id: string): Promise<void> {
@@ -99,6 +103,7 @@ export async function deleteSubjectAndSessions(id: string): Promise<void> {
     await db.sessions.where('subject_id').equals(id).delete();
     await db.subjects.delete(id);
   });
+  scheduleFileSync();
 }
 
 export async function saveStatus(
@@ -110,6 +115,7 @@ export async function saveStatus(
       category: input.category,
       color: input.color,
     });
+    scheduleFileSync();
     const existing = await db.statuses.get(input.id);
     if (existing) return existing;
   }
@@ -121,6 +127,7 @@ export async function saveStatus(
     created_at: Date.now(),
   };
   await db.statuses.add(status);
+  scheduleFileSync();
   return status;
 }
 
@@ -129,6 +136,7 @@ export async function deleteStatus(id: string): Promise<void> {
     await db.sessions.where('status_id').equals(id).delete();
     await db.statuses.delete(id);
   });
+  scheduleFileSync();
 }
 
 export async function saveSlotType(
@@ -142,6 +150,7 @@ export async function saveSlotType(
       weighting_mode: input.weighting_mode,
       default_duration_hours: input.default_duration_hours,
     });
+    scheduleFileSync();
     const existing = await db.slotTypes.get(input.id);
     if (existing) return existing;
   }
@@ -155,6 +164,7 @@ export async function saveSlotType(
     created_at: Date.now(),
   };
   await db.slotTypes.add(slot);
+  scheduleFileSync();
   return slot;
 }
 
@@ -166,6 +176,7 @@ export async function deleteSlotType(id: string): Promise<void> {
       .modify({ slot_type_id: null });
     await db.slotTypes.delete(id);
   });
+  scheduleFileSync();
 }
 
 export async function saveSession(
@@ -184,6 +195,7 @@ export async function saveSession(
       note: input.note?.trim() || undefined,
       updated_at: now,
     });
+    scheduleFileSync();
     const updated = await db.sessions.get(input.id);
     if (updated) return updated;
   }
@@ -201,15 +213,18 @@ export async function saveSession(
     updated_at: now,
   };
   await db.sessions.add(session);
+  scheduleFileSync();
   return session;
 }
 
 export async function deleteSession(id: string): Promise<void> {
   await db.sessions.delete(id);
+  scheduleFileSync();
 }
 
 export async function updateAppSettings(patch: Partial<AppSettings>): Promise<void> {
   const current = (await db.settings.get('default')) ?? DEFAULT_SETTINGS;
   await db.settings.put({ ...current, ...patch, id: 'default' });
+  scheduleFileSync();
 }
 

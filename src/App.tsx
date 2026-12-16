@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { BackupModal } from './components/BackupModal';
 import { DashboardView } from './components/DashboardView';
 import { DisableSubjectModal } from './components/DisableSubjectModal';
@@ -7,6 +7,7 @@ import { ManageModal, type ManageTab } from './components/ManageModal';
 import { SessionPopover, type SessionPopoverState } from './components/SessionPopover';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
+import { initFileSync, retryFileSync, useFileSyncState } from './db/fileSync';
 import {
   addSubject,
   deleteSession,
@@ -39,6 +40,11 @@ export function App() {
 
   const [todayDate] = useState(() => new Date());
   const todayStr = formatLocalDate(todayDate);
+  const fileSync = useFileSyncState();
+
+  useEffect(() => {
+    void initFileSync();
+  }, []);
 
   const [anchorDate, setAnchorDate] = useState<Date>(() => new Date());
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
@@ -83,6 +89,7 @@ export function App() {
         weekDates={weekDates}
         viewMode={viewMode}
         sidebarOpen={sidebarOpen}
+        fileSync={fileSync}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onToday={() => setAnchorDate(new Date())}
         onPrevWeek={() => setAnchorDate((d) => addDays(d, -7))}
@@ -90,6 +97,7 @@ export function App() {
         onChangeView={setViewMode}
         onOpenSettings={() => setManageState({ open: true, tab: 'slots' })}
         onOpenBackup={() => setBackupOpen(true)}
+        onRetryFileSync={() => void retryFileSync()}
       />
 
       <div className="flex-1 min-h-0 flex gap-0 lg:gap-2 px-2 sm:px-3 pb-3">
@@ -221,6 +229,7 @@ export function App() {
       {/* JSON & CSV Backup Modal */}
       <BackupModal
         open={backupOpen}
+        fileSync={fileSync}
         sessions={sessions}
         subjects={subjects}
         statuses={statuses}

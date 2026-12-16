@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "exported_at": "2026-12-16T08:53:56.109Z",
+  "subjects": [
+    {
+      "id": "084ede75-4b12-430a-96dd-a9cf88588e61",
+      "name": "DL Lab",
+      "disabled_mode": "none",
+      "disabled_from": null,
+      "created_at": 1797407981555
+    },
+    {
+      "id": "e07f3c14-3171-4458-b979-cfc194465988",
+      "name": "DL",
+      "disabled_mode": "none",
+      "disabled_from": null,
+      "created_at": 1797408138235
+    }
+  ],
+  "statuses": [
+    {
+      "id": "d087629a-6736-4cd3-8296-bc5892e572dc",
+      "label": "Present",
+      "category": "ATTENDED",
+      "color": "#0b8043",
+      "created_at": 1797407991913
+    },
+    {
+      "id": "a2df365c-d82b-4851-b4f1-ba5f3bfe732a",
+      "label": "Absent",
+      "category": "HELD_NOT_ATTENDED",
+      "color": "#d50000",
+      "created_at": 1797408006283
+    },
+    {
+      "id": "2bd9a226-4ae8-42e5-80a0-82e4187fe819",
+      "label": "Off",
+      "category": "HELD_NOT_ATTENDED",
+      "color": "#039be5",
+      "created_at": 1797408020926
+    }
+  ],
+  "slotTypes": [],
+  "sessions": [
+    {
+      "id": "adff84c3-471d-4387-80e1-1daae902a4ab",
+      "date": "2026-12-16",
+      "start_time": "10:30",
+      "end_time": "12:30",
+      "slot_type_id": null,
+      "subject_id": "e07f3c14-3171-4458-b979-cfc194465988",
+      "status_id": "d087629a-6736-4cd3-8296-bc5892e572dc",
+      "points": 2,
+      "note": "took extra lecture of SSMA",
+      "created_at": 1797408124506,
+      "updated_at": 1797408220387
+    },
+    {
+      "id": "afd91873-6c07-4cda-82e2-9781015cd4df",
+      "date": "2026-12-16",
+      "start_time": "08:15",
+      "end_time": "10:15",
+      "slot_type_id": null,
+      "subject_id": "084ede75-4b12-430a-96dd-a9cf88588e61",
+      "status_id": "d087629a-6736-4cd3-8296-bc5892e572dc",
+      "points": 1,
+      "created_at": 1797408039913,
+      "updated_at": 1797408110069
+    }
+  ],
+  "settings": {
+    "id": "default",
+    "timeline_start_hour": 7,
+    "timeline_end_hour": 20,
+    "target_percentage": 75,
+    "week_starts_on": 0
+  }
+}

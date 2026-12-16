@@ -1,13 +1,17 @@
 import {
+  AlertCircle,
   BarChart3,
   CalendarRange,
   Check,
   ChevronLeft,
   ChevronRight,
   Download,
+  HardDrive,
+  Loader2,
   Menu,
   Settings,
 } from 'lucide-react';
+import type { FileSyncState } from '../db/fileSync';
 import type { ViewMode } from '../types';
 import { formatWeekRangeTitle, getISOWeekNumber } from '../utils/time';
 
@@ -16,6 +20,7 @@ interface TopBarProps {
   weekDates: Date[];
   viewMode: ViewMode;
   sidebarOpen: boolean;
+  fileSync: FileSyncState;
   onToggleSidebar: () => void;
   onToday: () => void;
   onPrevWeek: () => void;
@@ -23,6 +28,7 @@ interface TopBarProps {
   onChangeView: (mode: ViewMode) => void;
   onOpenSettings: () => void;
   onOpenBackup: () => void;
+  onRetryFileSync: () => void;
 }
 
 export function TopBar({
@@ -30,6 +36,7 @@ export function TopBar({
   weekDates,
   viewMode,
   sidebarOpen,
+  fileSync,
   onToggleSidebar,
   onToday,
   onPrevWeek,
@@ -37,6 +44,7 @@ export function TopBar({
   onChangeView,
   onOpenSettings,
   onOpenBackup,
+  onRetryFileSync,
 }: TopBarProps) {
   const weekNum = weekDates[3] ? getISOWeekNumber(weekDates[3]) : getISOWeekNumber(todayDate);
   const titleText = formatWeekRangeTitle(weekDates);
@@ -108,8 +116,36 @@ export function TopBar({
         </div>
       </div>
 
-      {/* Right cluster: Backup, Settings, Segmented Grid/Summary Toggle */}
+      {/* Right cluster: File sync status, Backup, Settings, Segmented Grid/Summary Toggle */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        {fileSync.status === 'error' ? (
+          <button
+            type="button"
+            onClick={onRetryFileSync}
+            title={fileSync.error ?? 'Failed to save data/attendance.json — click to retry'}
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-red-50 text-red-700 border border-red-200 text-[11px] font-medium hover:bg-red-100 transition-colors"
+          >
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Retry save</span>
+          </button>
+        ) : fileSync.status === 'saving' ? (
+          <span
+            title="Saving to data/attendance.json..."
+            className="hidden md:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-gcal-surfaceAlt text-gcal-textMuted text-[11px] font-medium"
+          >
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-gcal-blue" />
+            <span>Saving…</span>
+          </span>
+        ) : fileSync.status === 'synced' ? (
+          <span
+            title="Auto-saving to data/attendance.json"
+            className="hidden md:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-white border border-gcal-borderLight text-gcal-textMuted text-[11px] font-medium"
+          >
+            <HardDrive className="w-3.5 h-3.5 text-[#0b8043]" />
+            <span>attendance.json</span>
+          </span>
+        ) : null}
+
         <button
           type="button"
           onClick={onOpenBackup}
