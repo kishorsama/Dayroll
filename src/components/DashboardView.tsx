@@ -6,6 +6,7 @@ import {
   getTargetGuidance,
   type AttendanceSummary,
 } from '../utils/attendance';
+import { DEFAULT_SUBJECT_COLOR } from '../utils/colors';
 
 interface DashboardViewProps {
   summary: AttendanceSummary;
@@ -167,6 +168,12 @@ export function DashboardView({
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
+                          <span
+                            className="w-3 h-3 rounded-full shrink-0"
+                            style={{
+                              backgroundColor: subject.color || DEFAULT_SUBJECT_COLOR,
+                            }}
+                          />
                           <h3
                             className={`text-[15px] font-medium truncate ${
                               isDisabled ? 'text-gcal-textMuted' : 'text-gcal-text'

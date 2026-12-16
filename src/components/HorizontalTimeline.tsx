@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
-import type { Session, SlotType, Status, Subject } from '../types';
+import type { Session, SlotType, Status, StatusCategory, Subject } from '../types';
 import { formatPoints, isSessionExcludedBySubject } from '../utils/attendance';
-import { getReadableTextColor } from '../utils/colors';
+import {
+  DEFAULT_SUBJECT_COLOR,
+  getPillContainerStyle,
+  getStatusBadgeStyle,
+} from '../utils/colors';
 import {
   computeDragRange,
   computeMovedSessionTimes,
@@ -22,8 +26,63 @@ export interface TimelineDraftSelection {
   start_time: string;
   end_time: string;
   subjectName?: string;
+  subjectColor?: string;
   statusLabel?: string;
-  color?: string;
+  statusColor?: string;
+  statusCategory?: StatusCategory;
+}
+
+function PillBody({
+  subjectName,
+  statusLabel,
+  statusColor,
+  statusCategory = 'ATTENDED',
+  subtitle,
+  compact,
+}: {
+  subjectName: string;
+  statusLabel?: string;
+  statusColor: string;
+  statusCategory?: StatusCategory;
+  subtitle: string;
+  compact?: boolean;
+}) {
+  const isNotAttended = statusCategory === 'HELD_NOT_ATTENDED';
+  const isExcluded = statusCategory === 'EXCLUDED';
+  const badgeStyle = getStatusBadgeStyle(statusColor, statusCategory);
+
+  return (
+    <>
+      <span
+        className={`absolute inset-y-0 left-0 pointer-events-none ${
+          isNotAttended ? 'w-[6px]' : 'w-[5px]'
+        }`}
+        style={{ backgroundColor: statusColor }}
+      />
+      <div className="flex items-center gap-1.5 min-w-0">
+        <span
+          className={`text-[12px] font-medium leading-tight truncate ${
+            isExcluded ? 'text-gcal-textMuted' : 'text-[#1f1f1f]'
+          }`}
+        >
+          {subjectName}
+        </span>
+        {statusLabel && (
+          <span
+            className="text-[10px] font-semibold px-1.5 py-[1px] rounded shrink-0 leading-tight"
+            style={badgeStyle}
+          >
+            {statusLabel}
+          </span>
+        )}
+      </div>
+      {!compact && (
+        <div className="text-[10px] text-[#444746] truncate leading-tight mt-0.5 tabular-nums">
+          {subtitle}
+        </div>
+      )}
+    </>
+  );
 }
 
 export interface TimelineCreateRequest {
@@ -44,7 +103,7 @@ export interface TimelineSessionUpdateRequest {
   date: string;
   start_time: string;
   end_time: string;
-  mode: 'move' | 'resize';
+  mode: 'move' | 'resize' | 'duplicate';
 }
 
 interface HorizontalTimelineProps {
@@ -91,9 +150,12 @@ export function HorizontalTimeline({
     dateStr: string;
     startMin: number;
     endMin: number;
+    isDuplicate: boolean;
     subjectName: string;
+    subjectColor: string;
     statusLabel: string;
-    color: string;
+    statusColor: string;
+    statusCategory: StatusCategory;
   } | null>(null);
   const suppressNextClickRef = useRef(false);
   const cleanupDragRef = useRef<(() => void) | null>(null);
@@ -193,12 +255,16 @@ export function HorizontalTimeline({
     onMove: (ev: PointerEvent) => void;
     onUp: (ev: PointerEvent) => void;
     onCancel: () => void;
+    onModifierChange?: (ctrlKey: boolean) => void;
   }) => {
     cleanupDragRef.current?.();
     const cleanup = () => {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('keydown', onKeyChange);
+      window.removeEventListener('keyup', onKeyChange);
+      document.body.style.cursor = '';
       cleanupDragRef.current = null;
     };
     const onPointerMove = (ev: PointerEvent) => handlers.onMove(ev);
@@ -214,10 +280,22 @@ export function HorizontalTimeline({
       cleanup();
       handlers.onCancel();
     };
+    const onKeyChange = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        cleanup();
+        handlers.onCancel();
+        return;
+      }
+      if (ev.key === 'Control') {
+        handlers.onModifierChange?.(ev.ctrlKey);
+      }
+    };
     cleanupDragRef.current = cleanup;
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('keydown', onKeyChange);
+    window.addEventListener('keyup', onKeyChange);
   };
 
   const resolveDateFromClientY = (clientY: number, fallbackDateStr: string): string => {
@@ -264,14 +342,27 @@ export function HorizontalTimeline({
     const startClientX = e.clientX;
     const startClientY = e.clientY;
 
-    const subjectName = subjectMap.get(session.subject_id)?.name ?? 'Subject';
+    const subject = subjectMap.get(session.subject_id);
+    const subjectName = subject?.name ?? 'Subject';
+    const subjectColor = subject?.color ?? DEFAULT_SUBJECT_COLOR;
     const status = statusMap.get(session.status_id);
     const statusLabel = status?.label ?? '?';
-    const color = status?.color ?? '#039be5';
+    const statusColor = status?.color ?? '#1e8e3e';
+    const statusCategory = status?.category ?? 'ATTENDED';
 
     let hasDragged = false;
+    let isDuplicate = dragMode === 'move' && e.ctrlKey;
     let targetDate = session.date;
     let currentRange = { startMinutes: origStartMin, endMinutes: origEndMin };
+
+    const updateDragCursor = (duplicate: boolean) => {
+      if (!hasDragged) return;
+      if (dragMode === 'move') {
+        document.body.style.cursor = duplicate ? 'copy' : 'grabbing';
+      } else {
+        document.body.style.cursor = 'ew-resize';
+      }
+    };
 
     attachWindowDrag({
       onMove: (moveEvent) => {
@@ -283,6 +374,9 @@ export function HorizontalTimeline({
           onDragStartDismiss?.();
         }
         if (!hasDragged) return;
+
+        isDuplicate = dragMode === 'move' && moveEvent.ctrlKey;
+        updateDragCursor(isDuplicate);
 
         const rawMoveMin = clientXToRawMinutes(moveEvent.clientX, rowRect);
         if (dragMode === 'move') {
@@ -313,15 +407,26 @@ export function HorizontalTimeline({
           dateStr: targetDate,
           startMin: currentRange.startMinutes,
           endMin: currentRange.endMinutes,
+          isDuplicate,
           subjectName,
+          subjectColor,
           statusLabel,
-          color,
+          statusColor,
+          statusCategory,
         });
+      },
+      onModifierChange: (ctrlKey) => {
+        if (!hasDragged || dragMode !== 'move') return;
+        isDuplicate = ctrlKey;
+        updateDragCursor(ctrlKey);
+        setSessionDragPreview((prev) =>
+          prev ? { ...prev, isDuplicate: ctrlKey } : prev
+        );
       },
       onCancel: () => {
         setSessionDragPreview(null);
       },
-      onUp: () => {
+      onUp: (upEvent) => {
         setSessionDragPreview(null);
         if (!hasDragged) {
           onRequestEdit({
@@ -336,9 +441,11 @@ export function HorizontalTimeline({
           return;
         }
 
+        const finalDuplicate = dragMode === 'move' && upEvent.ctrlKey;
         const newStart = minutesToTime(currentRange.startMinutes);
         const newEnd = minutesToTime(currentRange.endMinutes);
         if (
+          finalDuplicate ||
           targetDate !== session.date ||
           newStart !== session.start_time ||
           newEnd !== session.end_time
@@ -348,7 +455,7 @@ export function HorizontalTimeline({
             date: targetDate,
             start_time: newStart,
             end_time: newEnd,
-            mode: dragMode === 'move' ? 'move' : 'resize',
+            mode: finalDuplicate ? 'duplicate' : dragMode === 'move' ? 'move' : 'resize',
           });
         }
       },
@@ -648,26 +755,30 @@ export function HorizontalTimeline({
                       );
                     })}
 
-                    {/* Active Drag Selection or Open Create Draft Block (Google Calendar style) */}
+                    {/* Active Drag Selection or Open Create Draft Block (Option 1 pastel + left stripe) */}
                     {(() => {
                       const activeSelection =
                         dragPreview && dragPreview.dateStr === dateStr
                           ? {
                               startMin: dragPreview.startMin,
                               endMin: dragPreview.endMin,
-                              title: '(No title)',
-                              color: '#5f6368',
+                              subjectName: '(No title)',
+                              subjectColor: '#5f6368',
+                              statusLabel: undefined,
+                              statusColor: '#5f6368',
+                              statusCategory: 'ATTENDED' as StatusCategory,
                             }
                           : !dragPreview && draftSelection && draftSelection.date === dateStr
                             ? {
                                 startMin: parseTimeToMinutes(draftSelection.start_time),
                                 endMin: parseTimeToMinutes(draftSelection.end_time),
-                                title: draftSelection.subjectName
-                                  ? draftSelection.statusLabel
-                                    ? `${draftSelection.subjectName} · ${draftSelection.statusLabel}`
-                                    : draftSelection.subjectName
-                                  : '(No title)',
-                                color: draftSelection.color || '#5f6368',
+                                subjectName: draftSelection.subjectName || '(No title)',
+                                subjectColor:
+                                  draftSelection.subjectColor || DEFAULT_SUBJECT_COLOR,
+                                statusLabel: draftSelection.statusLabel,
+                                statusColor: draftSelection.statusColor || '#5f6368',
+                                statusCategory:
+                                  draftSelection.statusCategory ?? ('ATTENDED' as StatusCategory),
                               }
                             : null;
                       if (!activeSelection) return null;
@@ -680,25 +791,27 @@ export function HorizontalTimeline({
                         ((selEnd - selStart) / totalMinutes) * 100,
                         2
                       );
-                      const textCol = getReadableTextColor(activeSelection.color);
 
                       return (
                         <div
-                          className="absolute top-1.5 bottom-1.5 z-20 rounded-[6px] shadow-gcal-event-active pointer-events-none px-2 py-1 flex flex-col justify-center overflow-hidden transition-colors"
+                          className="absolute top-1.5 bottom-1.5 z-20 rounded-[6px] shadow-gcal-event-active pointer-events-none pl-3 pr-2 py-1 flex flex-col justify-center overflow-hidden transition-colors"
                           style={{
                             left: `calc(${leftPct}% + 2px)`,
                             width: `calc(${widthPct}% - 4px)`,
-                            backgroundColor: activeSelection.color,
-                            color: textCol,
+                            ...getPillContainerStyle(
+                              activeSelection.subjectColor,
+                              activeSelection.statusColor,
+                              activeSelection.statusCategory
+                            ),
                           }}
                         >
-                          <div className="text-[12px] font-medium leading-tight truncate">
-                            {activeSelection.title}
-                          </div>
-                          <div className="text-[10px] opacity-95 truncate leading-tight mt-0.5 tabular-nums">
-                            {minutesToTime(selStart)} – {minutesToTime(selEnd)} ·{' '}
-                            {formatDurationCompact(selStart, selEnd)}
-                          </div>
+                          <PillBody
+                            subjectName={activeSelection.subjectName}
+                            statusLabel={activeSelection.statusLabel}
+                            statusColor={activeSelection.statusColor}
+                            statusCategory={activeSelection.statusCategory}
+                            subtitle={`${minutesToTime(selStart)} – ${minutesToTime(selEnd)} · ${formatDurationCompact(selStart, selEnd)}`}
+                          />
                         </div>
                       );
                     })()}
@@ -719,8 +832,9 @@ export function HorizontalTimeline({
                       const { session, lane, laneCount, startMinutes, endMinutes } = item;
                       const subject = subjectMap.get(session.subject_id);
                       const status = statusMap.get(session.status_id);
-                      const bgColor = status?.color ?? '#039be5';
-                      const textColor = getReadableTextColor(bgColor);
+                      const subjectColor = subject?.color ?? DEFAULT_SUBJECT_COLOR;
+                      const statusColor = status?.color ?? '#1e8e3e';
+                      const statusCategory = status?.category ?? 'ATTENDED';
                       const excludedBySubj = isSessionExcludedBySubject(session.date, subject);
 
                       const clampedStart = Math.max(startTotalMin, startMinutes);
@@ -735,11 +849,15 @@ export function HorizontalTimeline({
                       const heightPct = 100 / laneCount;
 
                       const isEditingThis = editingSessionId === session.id;
-                      const isBeingDragged = sessionDragPreview?.sessionId === session.id;
+                      const isBeingDragged =
+                        sessionDragPreview?.sessionId === session.id &&
+                        !sessionDragPreview.isDuplicate;
+                      const subtitle = `${session.start_time}–${session.end_time} · ${formatPoints(session.points)} pt${excludedBySubj ? ' · off' : ''}`;
 
                       return (
                         <div
                           key={session.id}
+                          data-session-id={session.id}
                           role="button"
                           tabIndex={0}
                           onPointerDown={(e) =>
@@ -777,10 +895,10 @@ export function HorizontalTimeline({
                               },
                             });
                           }}
-                          title={`${subject?.name ?? 'Unknown'} • ${status?.label ?? 'Status'} (${session.start_time}–${session.end_time}, ${formatPoints(session.points)} pt) — Drag to move or resize edges${
+                          title={`${subject?.name ?? 'Unknown'} • ${status?.label ?? 'Status'} (${session.start_time}–${session.end_time}, ${formatPoints(session.points)} pt) — Drag to move · Ctrl+Drag to duplicate · Drag edges to resize${
                             excludedBySubj ? ' [Excluded by disabled subject]' : ''
                           }${session.note ? ` — ${session.note}` : ''}`}
-                          className={`group/pill absolute text-left rounded-[6px] px-2.5 py-1 transition-all hover:brightness-95 focus:outline-none flex flex-col justify-center overflow-hidden cursor-grab active:cursor-grabbing ${
+                          className={`group/pill absolute text-left rounded-[6px] pl-3 pr-2 py-1 transition-all hover:brightness-[0.97] focus:outline-none flex flex-col justify-center overflow-hidden cursor-grab active:cursor-grabbing ${
                             isEditingThis
                               ? 'z-20 shadow-gcal-event-active'
                               : 'z-10 shadow-gcal-event'
@@ -788,16 +906,17 @@ export function HorizontalTimeline({
                             isBeingDragged
                               ? 'opacity-30'
                               : excludedBySubj
-                                ? 'opacity-50 border border-dashed border-white/70'
-                                : ''
+                                ? 'opacity-50'
+                                : statusCategory === 'EXCLUDED'
+                                  ? 'opacity-75'
+                                  : ''
                           }`}
                           style={{
                             left: `calc(${leftPct}% + 2px)`,
                             width: `calc(${widthPct}% - 4px)`,
                             top: `calc(${topPct}% + 5px)`,
                             height: `calc(${heightPct}% - 10px)`,
-                            backgroundColor: bgColor,
-                            color: textColor,
+                            ...getPillContainerStyle(subjectColor, statusColor, statusCategory),
                           }}
                         >
                           {/* Left edge resize handle */}
@@ -812,7 +931,7 @@ export function HorizontalTimeline({
                             }
                             onClick={(e) => e.stopPropagation()}
                             title="Drag to adjust start time"
-                            className="absolute inset-y-0 left-0 w-2 cursor-ew-resize opacity-0 group-hover/pill:opacity-100 hover:bg-white/25 transition-opacity"
+                            className="absolute inset-y-0 left-0 w-2 z-10 cursor-ew-resize opacity-0 group-hover/pill:opacity-100 hover:bg-black/15 transition-opacity"
                           />
 
                           {/* Right edge resize handle */}
@@ -827,32 +946,17 @@ export function HorizontalTimeline({
                             }
                             onClick={(e) => e.stopPropagation()}
                             title="Drag to adjust end time"
-                            className="absolute inset-y-0 right-0 w-2 cursor-ew-resize opacity-0 group-hover/pill:opacity-100 hover:bg-white/25 transition-opacity"
+                            className="absolute inset-y-0 right-0 w-2 z-10 cursor-ew-resize opacity-0 group-hover/pill:opacity-100 hover:bg-black/15 transition-opacity"
                           />
 
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-[12px] font-medium leading-tight truncate">
-                              {subject?.name ?? 'Subject'}
-                            </span>
-                            <span
-                              className="text-[10px] font-semibold px-1.5 py-[1px] rounded shrink-0 leading-tight"
-                              style={{
-                                backgroundColor:
-                                  textColor === '#ffffff'
-                                    ? 'rgba(255,255,255,0.22)'
-                                    : 'rgba(0,0,0,0.12)',
-                              }}
-                            >
-                              {status?.label ?? '?'}
-                            </span>
-                          </div>
-                          {laneCount === 1 && (
-                            <div className="text-[10px] opacity-90 truncate leading-tight mt-0.5 tabular-nums">
-                              {session.start_time}–{session.end_time} ·{' '}
-                              {formatPoints(session.points)} pt
-                              {excludedBySubj ? ' · off' : ''}
-                            </div>
-                          )}
+                          <PillBody
+                            subjectName={subject?.name ?? 'Subject'}
+                            statusLabel={status?.label ?? '?'}
+                            statusColor={statusColor}
+                            statusCategory={statusCategory}
+                            subtitle={subtitle}
+                            compact={laneCount > 1}
+                          />
                         </div>
                       );
                     })}
@@ -869,38 +973,34 @@ export function HorizontalTimeline({
                           ((eMin - sMin) / totalMinutes) * 100,
                           3.5
                         );
-                        const textCol = getReadableTextColor(sessionDragPreview.color);
 
                         return (
                           <div
-                            className="absolute top-1.5 bottom-1.5 z-30 rounded-[6px] shadow-gcal-event-active pointer-events-none px-2.5 py-1 flex flex-col justify-center overflow-hidden"
+                            className={`absolute top-1.5 bottom-1.5 z-30 rounded-[6px] shadow-gcal-event-active pointer-events-none pl-3 pr-2 py-1 flex flex-col justify-center overflow-hidden ${
+                              sessionDragPreview.isDuplicate ? 'ring-2 ring-[#0b8043]/70' : ''
+                            }`}
                             style={{
                               left: `calc(${leftPct}% + 2px)`,
                               width: `calc(${widthPct}% - 4px)`,
-                              backgroundColor: sessionDragPreview.color,
-                              color: textCol,
+                              ...getPillContainerStyle(
+                                sessionDragPreview.subjectColor,
+                                sessionDragPreview.statusColor,
+                                sessionDragPreview.statusCategory
+                              ),
                             }}
                           >
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="text-[12px] font-medium leading-tight truncate">
-                                {sessionDragPreview.subjectName}
+                            {sessionDragPreview.isDuplicate && (
+                              <span className="absolute top-1 right-1 px-1.5 py-[1px] rounded-full bg-[#0b8043] text-white text-[9px] font-semibold leading-tight shadow-xs">
+                                + Copy
                               </span>
-                              <span
-                                className="text-[10px] font-semibold px-1.5 py-[1px] rounded shrink-0 leading-tight"
-                                style={{
-                                  backgroundColor:
-                                    textCol === '#ffffff'
-                                      ? 'rgba(255,255,255,0.22)'
-                                      : 'rgba(0,0,0,0.12)',
-                                }}
-                              >
-                                {sessionDragPreview.statusLabel}
-                              </span>
-                            </div>
-                            <div className="text-[10px] opacity-95 truncate leading-tight mt-0.5 tabular-nums">
-                              {minutesToTime(sMin)} – {minutesToTime(eMin)} ·{' '}
-                              {formatDurationCompact(sMin, eMin)}
-                            </div>
+                            )}
+                            <PillBody
+                              subjectName={sessionDragPreview.subjectName}
+                              statusLabel={sessionDragPreview.statusLabel}
+                              statusColor={sessionDragPreview.statusColor}
+                              statusCategory={sessionDragPreview.statusCategory}
+                              subtitle={`${minutesToTime(sMin)} – ${minutesToTime(eMin)} · ${formatDurationCompact(sMin, eMin)}`}
+                            />
                           </div>
                         );
                       })()}

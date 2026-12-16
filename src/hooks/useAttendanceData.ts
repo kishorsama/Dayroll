@@ -10,10 +10,19 @@ import type {
   Status,
   Subject,
 } from '../types';
-import { calculateAttendanceSummary } from '../utils/attendance';
+import {
+  calculateAttendanceSummary,
+  calculateDailyAttendanceMap,
+  sortSubjectsAlphabetically,
+} from '../utils/attendance';
+import { pickNextSubjectColor } from '../utils/colors';
 
 export function useAttendanceData() {
-  const subjects = useLiveQuery(() => db.subjects.orderBy('created_at').toArray(), []) ?? [];
+  const rawSubjects = useLiveQuery(() => db.subjects.toArray(), []);
+  const subjects = useMemo(
+    () => (rawSubjects ? sortSubjectsAlphabetically(rawSubjects) : []),
+    [rawSubjects]
+  );
   const statuses = useLiveQuery(() => db.statuses.orderBy('created_at').toArray(), []) ?? [];
   const slotTypes = useLiveQuery(() => db.slotTypes.orderBy('start_time').toArray(), []) ?? [];
   const sessions = useLiveQuery(() => db.sessions.toArray(), []) ?? [];
@@ -23,6 +32,11 @@ export function useAttendanceData() {
 
   const summary = useMemo(
     () => calculateAttendanceSummary(sessions, subjects, statuses),
+    [sessions, subjects, statuses]
+  );
+
+  const dailyStatsMap = useMemo(
+    () => calculateDailyAttendanceMap(sessions, subjects, statuses),
     [sessions, subjects, statuses]
   );
 
@@ -61,6 +75,7 @@ export function useAttendanceData() {
     sessions,
     settings,
     summary,
+    dailyStatsMap,
     sessionsByDate,
     subjectMap,
     statusMap,
@@ -68,10 +83,16 @@ export function useAttendanceData() {
   };
 }
 
-export async function addSubject(name: string): Promise<Subject> {
+export async function addSubject(name: string, color?: string): Promise<Subject> {
+  const [existingSubjects, existingStatuses] = await Promise.all([
+    db.subjects.toArray(),
+    db.statuses.toArray(),
+  ]);
+  const chosenColor = color || pickNextSubjectColor(existingSubjects, name, existingStatuses);
   const subject: Subject = {
     id: createId(),
     name: name.trim(),
+    color: chosenColor,
     disabled_mode: 'none',
     disabled_from: null,
     created_at: Date.now(),
@@ -83,6 +104,11 @@ export async function addSubject(name: string): Promise<Subject> {
 
 export async function renameSubject(id: string, name: string): Promise<void> {
   await db.subjects.update(id, { name: name.trim() });
+  scheduleFileSync();
+}
+
+export async function updateSubjectColor(id: string, color: string): Promise<void> {
+  await db.subjects.update(id, { color });
   scheduleFileSync();
 }
 

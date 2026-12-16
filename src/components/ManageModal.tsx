@@ -11,10 +11,14 @@ import type {
 import {
   CATEGORY_DEFAULT_COLOR,
   CATEGORY_META,
-  GCAL_SWATCHES,
+  DEFAULT_SUBJECT_COLOR,
   getReadableTextColor,
+  pickNextSubjectColor,
+  STATUS_SWATCHES,
+  SUBJECT_SWATCHES,
 } from '../utils/colors';
 import { computeDefaultPoints, computeDurationHours } from '../utils/time';
+import { ColorSwatchPicker } from './ColorSwatchPicker';
 
 export type ManageTab = 'slots' | 'statuses' | 'subjects' | 'preferences';
 
@@ -30,8 +34,9 @@ interface ManageModalProps {
   onDeleteSlotType: (id: string) => Promise<void>;
   onSaveStatus: (input: Omit<Status, 'id' | 'created_at'> & { id?: string }) => Promise<unknown>;
   onDeleteStatus: (id: string) => Promise<void>;
-  onAddSubject: (name: string) => Promise<unknown>;
+  onAddSubject: (name: string, color?: string) => Promise<unknown>;
   onRenameSubject: (id: string, name: string) => Promise<void>;
+  onUpdateSubjectColor: (id: string, color: string) => Promise<void>;
   onDeleteSubject: (id: string) => Promise<void>;
   onRequestDisableSubject: (subject: Subject) => void;
   onEnableSubject: (subject: Subject) => Promise<void>;
@@ -52,6 +57,7 @@ export function ManageModal({
   onDeleteStatus,
   onAddSubject,
   onRenameSubject,
+  onUpdateSubjectColor,
   onDeleteSubject,
   onRequestDisableSubject,
   onEnableSubject,
@@ -75,8 +81,12 @@ export function ManageModal({
 
   // Subject form state
   const [newSubj, setNewSubj] = useState('');
+  const [newSubjColor, setNewSubjColor] = useState<string>(() =>
+    pickNextSubjectColor(subjects, '', statuses)
+  );
   const [editingSubjId, setEditingSubjId] = useState<string | null>(null);
   const [editingSubjName, setEditingSubjName] = useState('');
+  const [colorPickerSubjId, setColorPickerSubjId] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) setTab(initialTab);
@@ -140,11 +150,15 @@ export function ManageModal({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30"
+      onClick={onClose}
+    >
       <div
         className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-[28px] bg-white shadow-gcal-popover ring-1 ring-black/[0.04] overflow-hidden"
         role="dialog"
         aria-modal="true"
+        onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="px-5 pt-4 pb-3 border-b border-gcal-border flex items-center justify-between">
@@ -370,29 +384,11 @@ export function ManageModal({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {GCAL_SWATCHES.map((sw) => (
-                      <button
-                        key={sw.hex}
-                        type="button"
-                        onClick={() => setStatusColor(sw.hex)}
-                        title={sw.name}
-                        className={`w-6 h-6 rounded-full transition-transform ${
-                          statusColor === sw.hex
-                            ? 'ring-2 ring-offset-2 ring-gcal-blue scale-110'
-                            : ''
-                        }`}
-                        style={{ backgroundColor: sw.hex }}
-                      />
-                    ))}
-                    <input
-                      type="color"
-                      value={statusColor}
-                      onChange={(e) => setStatusColor(e.target.value)}
-                      title="Custom color"
-                      className="w-7 h-7 rounded cursor-pointer border-0 bg-transparent p-0"
-                    />
-                  </div>
+                  <ColorSwatchPicker
+                    swatches={STATUS_SWATCHES}
+                    value={statusColor}
+                    onChange={setStatusColor}
+                  />
 
                   <button
                     type="submit"
@@ -471,24 +467,37 @@ export function ManageModal({
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (!newSubj.trim()) return;
-                  await onAddSubject(newSubj.trim());
+                  await onAddSubject(newSubj.trim(), newSubjColor);
                   setNewSubj('');
+                  setNewSubjColor(pickNextSubjectColor(subjects, '', statuses));
                 }}
-                className="flex gap-2"
+                className="p-4 rounded-2xl bg-gcal-surfaceAlt/70 border border-gcal-borderLight space-y-2.5"
               >
-                <input
-                  type="text"
-                  value={newSubj}
-                  onChange={(e) => setNewSubj(e.target.value)}
-                  placeholder="New subject name (e.g. DBMS, DBMS Lab)"
-                  className="flex-1 h-10 px-3 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newSubj}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewSubj(val);
+                      setNewSubjColor(pickNextSubjectColor(subjects, val, statuses));
+                    }}
+                    placeholder="New subject name (e.g. DBMS, DBMS Lab)"
+                    className="flex-1 h-10 px-3 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                  />
+                  <button
+                    type="submit"
+                    className="h-10 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium inline-flex items-center gap-1"
+                  >
+                    <Plus className="w-4 h-4" /> Add subject
+                  </button>
+                </div>
+                <ColorSwatchPicker
+                  swatches={SUBJECT_SWATCHES}
+                  value={newSubjColor}
+                  onChange={setNewSubjColor}
+                  size="sm"
                 />
-                <button
-                  type="submit"
-                  className="h-10 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-white text-[13px] font-medium inline-flex items-center gap-1"
-                >
-                  <Plus className="w-4 h-4" /> Add subject
-                </button>
               </form>
 
               <div className="space-y-2">
@@ -497,94 +506,126 @@ export function ManageModal({
                     No subjects created yet.
                   </p>
                 ) : (
-                  subjects.map((subj) => (
-                    <div
-                      key={subj.id}
-                      className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-gcal-borderLight bg-white"
-                    >
-                      <div className="min-w-0 flex-1">
-                        {editingSubjId === subj.id ? (
-                          <form
-                            onSubmit={async (e) => {
-                              e.preventDefault();
-                              if (editingSubjName.trim()) {
-                                await onRenameSubject(subj.id, editingSubjName);
-                              }
-                              setEditingSubjId(null);
-                            }}
-                            className="flex gap-2"
-                          >
-                            <input
-                              type="text"
-                              autoFocus
-                              value={editingSubjName}
-                              onChange={(e) => setEditingSubjName(e.target.value)}
-                              className="h-8 px-2.5 rounded-lg border border-gcal-blue text-[13px] flex-1"
-                            />
-                            <button
-                              type="submit"
-                              className="h-8 px-3 rounded-lg bg-gcal-blue text-white text-[12px]"
-                            >
-                              Save
-                            </button>
-                          </form>
-                        ) : (
-                          <>
-                            <div className="text-[14px] font-medium text-gcal-text truncate">
-                              {subj.name}
-                            </div>
-                            <div className="text-[11px] text-gcal-textSubtle">
-                              {subj.disabled_mode === 'none'
-                                ? 'Active'
-                                : subj.disabled_mode === 'all'
-                                  ? 'Disabled (all history excluded)'
-                                  : `Disabled from ${subj.disabled_from} forward`}
-                            </div>
-                          </>
-                        )}
-                      </div>
+                  subjects.map((subj) => {
+                    const subjColor = subj.color || DEFAULT_SUBJECT_COLOR;
+                    const showPalette = colorPickerSubjId === subj.id;
+                    return (
+                      <div
+                        key={subj.id}
+                        className="px-4 py-2.5 rounded-xl border border-gcal-borderLight bg-white space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setColorPickerSubjId((cur) =>
+                                cur === subj.id ? null : subj.id
+                              )
+                            }
+                            title="Change subject color"
+                            aria-label={`Change color for ${subj.name}`}
+                            className="w-4 h-4 rounded-full shrink-0 ring-1 ring-black/10 hover:scale-110 transition-transform"
+                            style={{ backgroundColor: subjColor }}
+                          />
+                          <div className="min-w-0 flex-1">
+                            {editingSubjId === subj.id ? (
+                              <form
+                                onSubmit={async (e) => {
+                                  e.preventDefault();
+                                  if (editingSubjName.trim()) {
+                                    await onRenameSubject(subj.id, editingSubjName);
+                                  }
+                                  setEditingSubjId(null);
+                                }}
+                                className="flex gap-2"
+                              >
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editingSubjName}
+                                  onChange={(e) => setEditingSubjName(e.target.value)}
+                                  className="h-8 px-2.5 rounded-lg border border-gcal-blue text-[13px] flex-1"
+                                />
+                                <button
+                                  type="submit"
+                                  className="h-8 px-3 rounded-lg bg-gcal-blue text-white text-[12px]"
+                                >
+                                  Save
+                                </button>
+                              </form>
+                            ) : (
+                              <>
+                                <div className="text-[14px] font-medium text-gcal-text truncate">
+                                  {subj.name}
+                                </div>
+                                <div className="text-[11px] text-gcal-textSubtle">
+                                  {subj.disabled_mode === 'none'
+                                    ? 'Active'
+                                    : subj.disabled_mode === 'all'
+                                      ? 'Disabled (all history excluded)'
+                                      : `Disabled from ${subj.disabled_from} forward`}
+                                </div>
+                              </>
+                            )}
+                          </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {subj.disabled_mode === 'none' ? (
-                          <button
-                            type="button"
-                            onClick={() => onRequestDisableSubject(subj)}
-                            className="h-8 px-3 rounded-full border border-gcal-border text-[12px] text-gcal-textMuted hover:bg-gcal-surfaceAlt"
-                          >
-                            Disable
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => void onEnableSubject(subj)}
-                            className="h-8 px-3 rounded-full bg-gcal-blueTint text-gcal-blue text-[12px] font-medium"
-                          >
-                            Re-enable
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {subj.disabled_mode === 'none' ? (
+                              <button
+                                type="button"
+                                onClick={() => onRequestDisableSubject(subj)}
+                                className="h-8 px-3 rounded-full border border-gcal-border text-[12px] text-gcal-textMuted hover:bg-gcal-surfaceAlt"
+                              >
+                                Disable
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void onEnableSubject(subj)}
+                                className="h-8 px-3 rounded-full bg-gcal-blueTint text-gcal-blue text-[12px] font-medium"
+                              >
+                                Re-enable
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingSubjId(subj.id);
+                                setEditingSubjName(subj.name);
+                              }}
+                              className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover"
+                              aria-label={`Rename ${subj.name}`}
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void onDeleteSubject(subj.id)}
+                              title="Delete subject and all its sessions"
+                              className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-50 hover:text-red-600"
+                              aria-label={`Delete ${subj.name}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {showPalette && (
+                          <div className="pt-1 border-t border-gcal-borderLight">
+                            <ColorSwatchPicker
+                              swatches={SUBJECT_SWATCHES}
+                              value={subjColor}
+                              size="sm"
+                              onChange={(hex) => {
+                                void onUpdateSubjectColor(subj.id, hex);
+                                setColorPickerSubjId(null);
+                              }}
+                            />
+                          </div>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingSubjId(subj.id);
-                            setEditingSubjName(subj.name);
-                          }}
-                          className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover"
-                          aria-label={`Rename ${subj.name}`}
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteSubject(subj.id)}
-                          title="Delete subject and all its sessions"
-                          className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-50 hover:text-red-600"
-                          aria-label={`Delete ${subj.name}`}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </>

@@ -28,6 +28,17 @@ export function addMonths(date: Date, months: number): Date {
   return new Date(date.getFullYear(), date.getMonth() + months, 1);
 }
 
+/** Shifts a date by N months while keeping the day of month clamped to the target month length. */
+export function shiftMonths(date: Date, months: number): Date {
+  const targetStart = new Date(date.getFullYear(), date.getMonth() + months, 1);
+  const maxDay = new Date(targetStart.getFullYear(), targetStart.getMonth() + 1, 0).getDate();
+  return new Date(
+    targetStart.getFullYear(),
+    targetStart.getMonth(),
+    Math.min(date.getDate(), maxDay)
+  );
+}
+
 export function startOfWeek(date: Date, weekStartsOn: 0 | 1 = 0): Date {
   const copy = new Date(date.getFullYear(), date.getMonth(), date.getDate());
   const day = copy.getDay();
@@ -60,26 +71,30 @@ export interface MiniCalendarWeek {
   days: MiniCalendarCell[];
 }
 
-export function getMiniMonthWeeks(
+function buildMonthWeeks(
   year: number,
   month: number,
-  weekStartsOn: 0 | 1 = 0
+  weekStartsOn: 0 | 1,
+  fixedSixRows: boolean
 ): MiniCalendarWeek[] {
   const firstOfMonth = new Date(year, month, 1);
+  const lastOfMonth = new Date(year, month + 1, 0);
   const gridStart = startOfWeek(firstOfMonth, weekStartsOn);
   const weeks: MiniCalendarWeek[] = [];
+  const thursdayIndex = weekStartsOn === 1 ? 3 : 4;
 
   for (let w = 0; w < 6; w++) {
+    const weekStart = addDays(gridStart, w * 7);
+    if (!fixedSixRows && weekStart > lastOfMonth) break;
     const days: MiniCalendarCell[] = [];
     for (let d = 0; d < 7; d++) {
-      const cellDate = addDays(gridStart, w * 7 + d);
+      const cellDate = addDays(weekStart, d);
       days.push({
         date: cellDate,
         dateStr: formatLocalDate(cellDate),
         inMonth: cellDate.getMonth() === month,
       });
     }
-    const thursdayIndex = weekStartsOn === 1 ? 3 : 4;
     weeks.push({
       weekNumber: getISOWeekNumber(days[thursdayIndex].date),
       days,
@@ -87,6 +102,23 @@ export function getMiniMonthWeeks(
   }
 
   return weeks;
+}
+
+export function getMiniMonthWeeks(
+  year: number,
+  month: number,
+  weekStartsOn: 0 | 1 = 0
+): MiniCalendarWeek[] {
+  return buildMonthWeeks(year, month, weekStartsOn, true);
+}
+
+/** Returns only the 4-6 calendar weeks needed to display the given month (Google Calendar month grid). */
+export function getMonthGridWeeks(
+  year: number,
+  month: number,
+  weekStartsOn: 0 | 1 = 0
+): MiniCalendarWeek[] {
+  return buildMonthWeeks(year, month, weekStartsOn, false);
 }
 
 export function parseTimeToMinutes(timeStr: string): number {
@@ -198,11 +230,11 @@ export function computePointsAfterSessionUpdate(
   session: Pick<Session, 'start_time' | 'end_time' | 'points'>,
   newStartTime: string,
   newEndTime: string,
-  mode: 'move' | 'resize',
+  mode: 'move' | 'resize' | 'duplicate',
   previousSlotType?: SlotType,
   matchedSlotType?: SlotType
 ): number {
-  if (mode === 'move') {
+  if (mode === 'move' || mode === 'duplicate') {
     return session.points;
   }
 
@@ -228,6 +260,15 @@ export function computeDurationHours(startTime: string, endTime: string): number
   const end = parseTimeToMinutes(endTime);
   if (end <= start) return 0;
   return Math.round(((end - start) / 60) * 100) / 100;
+}
+
+export function isLabSubjectName(subjectName?: string | null): boolean {
+  if (!subjectName) return false;
+  return /(?:^|[^a-z0-9])lab(?:$|[^a-z0-9])/i.test(subjectName.trim());
+}
+
+export function getDefaultWeightModeForSubject(subjectName?: string | null): WeightingMode {
+  return isLabSubjectName(subjectName) ? 'FIXED' : 'PER_HOUR';
 }
 
 export function computeDefaultPoints(

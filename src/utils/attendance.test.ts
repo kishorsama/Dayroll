@@ -2,9 +2,18 @@ import { describe, expect, it } from 'vitest';
 import type { Session, Status, Subject } from '../types';
 import {
   calculateAttendanceSummary,
+  calculateDailyAttendanceMap,
+  calculateMonthAttendanceSummary,
   getTargetGuidance,
   isSessionExcludedBySubject,
+  sortSubjectsAlphabetically,
 } from './attendance';
+import {
+  hexToRgba,
+  mixHexWithWhite,
+  normalizeSubjectColors,
+  pickNextSubjectColor,
+} from './colors';
 import {
   computeDefaultPoints,
   computeDragRange,
@@ -14,18 +23,23 @@ import {
   formatDurationCompact,
   formatLocalDate,
   formatShortDateLabel,
+  getDefaultWeightModeForSubject,
+  getMonthGridWeeks,
+  isLabSubjectName,
   packDaySessions,
   parseLocalDate,
+  shiftMonths,
   snapMinutes,
 } from './time';
 
 const subjects: Subject[] = [
-  { id: 's1', name: 'DBMS', disabled_mode: 'none', disabled_from: null, created_at: 1 },
-  { id: 's2', name: 'DBMS Lab', disabled_mode: 'none', disabled_from: null, created_at: 2 },
-  { id: 's3', name: 'Elective', disabled_mode: 'all', disabled_from: null, created_at: 3 },
+  { id: 's1', name: 'DBMS', color: '#1a73e8', disabled_mode: 'none', disabled_from: null, created_at: 1 },
+  { id: 's2', name: 'DBMS Lab', color: '#3949ab', disabled_mode: 'none', disabled_from: null, created_at: 2 },
+  { id: 's3', name: 'Elective', color: '#7986cb', disabled_mode: 'all', disabled_from: null, created_at: 3 },
   {
     id: 's4',
     name: 'AI Audit',
+    color: '#8e24aa',
     disabled_mode: 'from_date',
     disabled_from: '2026-12-10',
     created_at: 4,
@@ -100,10 +114,19 @@ describe('attendance calculation engine', () => {
     expect(aiAudit.percentage).toBe(100);
   });
 
-  it('computes default points for FIXED vs PER_HOUR weighting', () => {
+  it('computes default points for FIXED vs PER_HOUR weighting and detects lab subjects', () => {
     expect(computeDefaultPoints('FIXED', '08:15', '10:15')).toBe(1);
     expect(computeDefaultPoints('PER_HOUR', '08:15', '10:15')).toBe(2);
     expect(computeDefaultPoints('PER_HOUR', '10:30', '12:00')).toBe(1.5);
+
+    expect(isLabSubjectName('DL Lab')).toBe(true);
+    expect(isLabSubjectName('AAI lab')).toBe(true);
+    expect(isLabSubjectName('DBMS_Lab')).toBe(true);
+    expect(isLabSubjectName('Lab')).toBe(true);
+    expect(isLabSubjectName('DL')).toBe(false);
+    expect(isLabSubjectName('Syllabus')).toBe(false);
+    expect(getDefaultWeightModeForSubject('SSMA Lab')).toBe('FIXED');
+    expect(getDefaultWeightModeForSubject('SSMA')).toBe('PER_HOUR');
   });
 
   it('calculates target guidance cleanly', () => {
@@ -195,9 +218,10 @@ describe('attendance calculation engine', () => {
       endMinutes: 690,
     });
 
-    // Move preserves points
+    // Move & duplicate preserve points
     const lecSession = { start_time: '10:30', end_time: '11:30', points: 1 };
     expect(computePointsAfterSessionUpdate(lecSession, '13:00', '14:00', 'move')).toBe(1);
+    expect(computePointsAfterSessionUpdate(lecSession, '13:00', '14:00', 'duplicate')).toBe(1);
 
     // Resize updates auto PER_HOUR points (1h -> 2h => 2 pts)
     expect(computePointsAfterSessionUpdate(lecSession, '10:30', '12:30', 'resize')).toBe(2);
@@ -222,6 +246,121 @@ describe('attendance calculation engine', () => {
     ).toBe(1);
 
     expect(formatShortDateLabel('2026-12-10')).toBe('10 Dec');
+  });
+
+  it('auto-assigns paired Google Calendar subject colors avoiding status colors', () => {
+    const legacy = [
+      { id: '1', name: 'DL Lab', disabled_mode: 'none' as const, disabled_from: null, created_at: 1 },
+      { id: '2', name: 'DL', disabled_mode: 'none' as const, disabled_from: null, created_at: 2 },
+      { id: '3', name: 'AAI', disabled_mode: 'none' as const, disabled_from: null, created_at: 3 },
+      { id: '4', name: 'AAI Lab', disabled_mode: 'none' as const, disabled_from: null, created_at: 4 },
+    ];
+    const { subjects: normalized, changed } = normalizeSubjectColors(legacy, statuses);
+    expect(changed).toBe(true);
+    expect(normalized.map((s) => s.color)).toEqual([
+      '#3949ab', // DL Lab -> Indigo
+      '#1a73e8', // DL -> Cobalt
+      '#5c6bc0', // AAI -> Periwinkle
+      '#546e7a', // AAI Lab -> Steel
+    ]);
+
+    // Adding a sibling Lab pairs with existing lecture and skips status colors
+    expect(
+      pickNextSubjectColor([{ name: 'SSMA', color: '#fb8c00' }], 'SSMA Lab', statuses)
+    ).toBe('#8d6e63');
+
+    // Never picks a color used by a status even if a user-defined status took a subject hue
+    const customStatuses = [{ color: '#1a73e8' }];
+    expect(pickNextSubjectColor([], 'OS', customStatuses)).not.toBe('#1a73e8');
+
+    // Pastel tint and rgba helper
+    expect(mixHexWithWhite('#1a73e8', 0.85)).toMatch(/^#[0-9a-f]{6}$/);
+    expect(hexToRgba('#d50000', 0.09)).toBe('rgba(213, 0, 0, 0.09)');
+  });
+
+  it('computes per-day and per-month attendance percentages respecting disabled subjects and excluded statuses', () => {
+    const sessions: Session[] = [
+      // Dec 08: 2pt lecture attended + 1pt lab absent + 2pt holiday excluded => 2/3 = 66.67%
+      makeSession({ id: 'd1-a', date: '2026-12-08', subject_id: 's1', status_id: 'st-p', points: 2 }),
+      makeSession({ id: 'd1-b', date: '2026-12-08', subject_id: 's2', status_id: 'st-ab', points: 1 }),
+      makeSession({ id: 'd1-c', date: '2026-12-08', subject_id: 's1', status_id: 'st-h', points: 2 }),
+      // Dec 09: s4 (AI Audit) disabled from 2026-12-10, so Dec 09 counts (1pt attended => 100%)
+      makeSession({ id: 'd2-a', date: '2026-12-09', subject_id: 's4', status_id: 'st-p', points: 1 }),
+      // Dec 10: s4 disabled from 2026-12-10 + Holiday => percentage null, totalSessionCount = 2
+      makeSession({ id: 'd3-a', date: '2026-12-10', subject_id: 's4', status_id: 'st-ab', points: 2 }),
+      makeSession({ id: 'd3-b', date: '2026-12-10', subject_id: 's1', status_id: 'st-h', points: 1 }),
+      // Nov 30 (previous month): should not leak into December monthly summary
+      makeSession({ id: 'prev-m', date: '2026-11-30', subject_id: 's1', status_id: 'st-ab', points: 4 }),
+    ];
+
+    const dailyMap = calculateDailyAttendanceMap(sessions, subjects, statuses);
+    const dec08 = dailyMap.get('2026-12-08')!;
+    expect(dec08.attendedPoints).toBe(2);
+    expect(dec08.heldPoints).toBe(3);
+    expect(dec08.excludedByStatusPoints).toBe(2);
+    expect(dec08.percentage).toBe(66.67);
+    expect(dec08.attendedCount).toBe(1);
+    expect(dec08.missedCount).toBe(1);
+    expect(dec08.excludedCount).toBe(1);
+
+    const dec09 = dailyMap.get('2026-12-09')!;
+    expect(dec09.percentage).toBe(100);
+
+    const dec10 = dailyMap.get('2026-12-10')!;
+    expect(dec10.percentage).toBeNull();
+    expect(dec10.totalSessionCount).toBe(2);
+    expect(dec10.excludedByDisablePoints).toBe(2);
+    expect(dec10.excludedByStatusPoints).toBe(1);
+
+    const decSummary = calculateMonthAttendanceSummary(dailyMap, 2026, 11); // December = 11
+    expect(decSummary.attendedPoints).toBe(3);
+    expect(decSummary.heldPoints).toBe(4);
+    expect(decSummary.percentage).toBe(75);
+    expect(decSummary.activeDayCount).toBe(2);
+    expect(decSummary.loggedDayCount).toBe(3);
+  });
+
+  it('builds dynamic month grid weeks and shifts months with day clamping', () => {
+    // Feb 2026 starts on Sunday Feb 1 and ends on Saturday Feb 28 -> exactly 4 weeks
+    expect(getMonthGridWeeks(2026, 1, 0)).toHaveLength(4);
+    // Dec 2026 -> 5 weeks
+    expect(getMonthGridWeeks(2026, 11, 0)).toHaveLength(5);
+    // Aug 2026 starts on Saturday Aug 1 and ends Monday Aug 31 -> 6 weeks
+    expect(getMonthGridWeeks(2026, 7, 0)).toHaveLength(6);
+
+    expect(formatLocalDate(shiftMonths(parseLocalDate('2026-01-31'), 1))).toBe('2026-02-28');
+    expect(formatLocalDate(shiftMonths(parseLocalDate('2024-01-31'), 1))).toBe('2024-02-29');
+    expect(formatLocalDate(shiftMonths(parseLocalDate('2026-12-16'), -1))).toBe('2026-11-16');
+  });
+
+  it('sorts subjects alphabetically (case-insensitive, natural order) in lists and summary', () => {
+    const unsorted: Subject[] = [
+      { id: '1', name: 'DL Lab', color: '#3949ab', disabled_mode: 'none', disabled_from: null, created_at: 1 },
+      { id: '2', name: 'DL', color: '#1a73e8', disabled_mode: 'none', disabled_from: null, created_at: 2 },
+      { id: '3', name: 'SSMA Lab', color: '#8d6e63', disabled_mode: 'none', disabled_from: null, created_at: 3 },
+      { id: '4', name: 'aai', color: '#fb8c00', disabled_mode: 'none', disabled_from: null, created_at: 4 },
+      { id: '5', name: 'SSMA', color: '#5e35b1', disabled_mode: 'none', disabled_from: null, created_at: 5 },
+      { id: '6', name: 'AAI Lab', color: '#0097a7', disabled_mode: 'none', disabled_from: null, created_at: 6 },
+    ];
+
+    expect(sortSubjectsAlphabetically(unsorted).map((s) => s.name)).toEqual([
+      'aai',
+      'AAI Lab',
+      'DL',
+      'DL Lab',
+      'SSMA',
+      'SSMA Lab',
+    ]);
+
+    const summary = calculateAttendanceSummary([], unsorted, statuses);
+    expect(summary.bySubject.map((b) => b.subject.name)).toEqual([
+      'aai',
+      'AAI Lab',
+      'DL',
+      'DL Lab',
+      'SSMA',
+      'SSMA Lab',
+    ]);
   });
 });
 

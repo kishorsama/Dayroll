@@ -24,6 +24,43 @@ export interface AttendanceSummary {
   subjectMap: Map<string, SubjectStats>;
 }
 
+export interface DailyAttendanceStats {
+  date: string;
+  attendedPoints: number;
+  heldPoints: number;
+  excludedByStatusPoints: number;
+  excludedByDisablePoints: number;
+  percentage: number | null;
+  activeSessionCount: number;
+  totalSessionCount: number;
+  attendedCount: number;
+  missedCount: number;
+  excludedCount: number;
+}
+
+export interface MonthAttendanceSummary {
+  year: number;
+  month: number; // 0-11
+  attendedPoints: number;
+  heldPoints: number;
+  excludedPoints: number;
+  percentage: number | null;
+  activeDayCount: number;
+  loggedDayCount: number;
+}
+
+export function sortSubjectsAlphabetically<T extends Pick<Subject, 'name' | 'created_at'>>(
+  subjects: readonly T[]
+): T[] {
+  return [...subjects].sort(
+    (a, b) =>
+      a.name.trim().localeCompare(b.name.trim(), undefined, {
+        sensitivity: 'base',
+        numeric: true,
+      }) || a.created_at - b.created_at
+  );
+}
+
 /**
  * Returns true if a session should be ignored in attendance calculations
  * because its subject is disabled globally ('all') or from a cutoff date forward ('from_date').
@@ -52,6 +89,29 @@ export function formatPoints(value: number): string {
 export function formatPercentage(pct: number | null): string {
   if (pct === null) return '—';
   return `${pct.toFixed(1).replace(/\.0$/, '')}%`;
+}
+
+type ClassifiedSession =
+  | {
+      subject: Subject;
+      pts: number;
+      outcome: 'DISABLED' | Status['category'];
+    }
+  | null;
+
+function classifySession(
+  session: Session,
+  subjectById: Map<string, Subject>,
+  statusById: Map<string, Status>
+): ClassifiedSession {
+  const subject = subjectById.get(session.subject_id);
+  const status = statusById.get(session.status_id);
+  if (!subject || !status) return null;
+  const pts = Math.max(0, Number(session.points) || 0);
+  const outcome = isSessionExcludedBySubject(session.date, subject)
+    ? 'DISABLED'
+    : status.category;
+  return { subject, pts, outcome };
 }
 
 export function calculateAttendanceSummary(
@@ -83,18 +143,17 @@ export function calculateAttendanceSummary(
   let overallTotalCount = 0;
 
   for (const session of sessions) {
-    const subject = subjectById.get(session.subject_id);
-    const status = statusById.get(session.status_id);
-    if (!subject || !status) continue;
+    const classified = classifySession(session, subjectById, statusById);
+    if (!classified) continue;
 
-    const pts = Math.max(0, Number(session.points) || 0);
+    const { subject, pts, outcome } = classified;
     const subjStat = statsMap.get(subject.id);
     if (!subjStat) continue;
 
     subjStat.totalSessionCount += 1;
     overallTotalCount += 1;
 
-    if (isSessionExcludedBySubject(session.date, subject)) {
+    if (outcome === 'DISABLED') {
       subjStat.excludedByDisablePoints = roundPoints(subjStat.excludedByDisablePoints + pts);
       overallExcluded = roundPoints(overallExcluded + pts);
       continue;
@@ -103,12 +162,12 @@ export function calculateAttendanceSummary(
     subjStat.activeSessionCount += 1;
     overallActiveCount += 1;
 
-    if (status.category === 'ATTENDED') {
+    if (outcome === 'ATTENDED') {
       subjStat.attendedPoints = roundPoints(subjStat.attendedPoints + pts);
       subjStat.heldPoints = roundPoints(subjStat.heldPoints + pts);
       overallAttended = roundPoints(overallAttended + pts);
       overallHeld = roundPoints(overallHeld + pts);
-    } else if (status.category === 'HELD_NOT_ATTENDED') {
+    } else if (outcome === 'HELD_NOT_ATTENDED') {
       subjStat.heldPoints = roundPoints(subjStat.heldPoints + pts);
       overallHeld = roundPoints(overallHeld + pts);
     } else {
@@ -118,7 +177,7 @@ export function calculateAttendanceSummary(
   }
 
   const bySubject: SubjectStats[] = [];
-  for (const subject of subjects) {
+  for (const subject of sortSubjectsAlphabetically(subjects)) {
     const stat = statsMap.get(subject.id)!;
     stat.percentage =
       stat.heldPoints > 0 ? roundPoints((stat.attendedPoints / stat.heldPoints) * 100) : null;
@@ -139,6 +198,107 @@ export function calculateAttendanceSummary(
     },
     bySubject,
     subjectMap: statsMap,
+  };
+}
+
+/** Computes point-weighted attendance stats grouped by YYYY-MM-DD calendar date. */
+export function calculateDailyAttendanceMap(
+  sessions: Session[],
+  subjects: Subject[],
+  statuses: Status[]
+): Map<string, DailyAttendanceStats> {
+  const subjectById = new Map(subjects.map((s) => [s.id, s]));
+  const statusById = new Map(statuses.map((st) => [st.id, st]));
+  const map = new Map<string, DailyAttendanceStats>();
+
+  for (const session of sessions) {
+    const classified = classifySession(session, subjectById, statusById);
+    if (!classified) continue;
+
+    let dayStat = map.get(session.date);
+    if (!dayStat) {
+      dayStat = {
+        date: session.date,
+        attendedPoints: 0,
+        heldPoints: 0,
+        excludedByStatusPoints: 0,
+        excludedByDisablePoints: 0,
+        percentage: null,
+        activeSessionCount: 0,
+        totalSessionCount: 0,
+        attendedCount: 0,
+        missedCount: 0,
+        excludedCount: 0,
+      };
+      map.set(session.date, dayStat);
+    }
+
+    const { pts, outcome } = classified;
+    dayStat.totalSessionCount += 1;
+
+    if (outcome === 'DISABLED') {
+      dayStat.excludedByDisablePoints = roundPoints(dayStat.excludedByDisablePoints + pts);
+      dayStat.excludedCount += 1;
+      continue;
+    }
+
+    dayStat.activeSessionCount += 1;
+    if (outcome === 'ATTENDED') {
+      dayStat.attendedPoints = roundPoints(dayStat.attendedPoints + pts);
+      dayStat.heldPoints = roundPoints(dayStat.heldPoints + pts);
+      dayStat.attendedCount += 1;
+    } else if (outcome === 'HELD_NOT_ATTENDED') {
+      dayStat.heldPoints = roundPoints(dayStat.heldPoints + pts);
+      dayStat.missedCount += 1;
+    } else {
+      dayStat.excludedByStatusPoints = roundPoints(dayStat.excludedByStatusPoints + pts);
+      dayStat.excludedCount += 1;
+    }
+  }
+
+  for (const dayStat of map.values()) {
+    dayStat.percentage =
+      dayStat.heldPoints > 0
+        ? roundPoints((dayStat.attendedPoints / dayStat.heldPoints) * 100)
+        : null;
+  }
+
+  return map;
+}
+
+/** Aggregates daily attendance stats for a given calendar month (month is 0-indexed). */
+export function calculateMonthAttendanceSummary(
+  dailyMap: Map<string, DailyAttendanceStats>,
+  year: number,
+  month: number
+): MonthAttendanceSummary {
+  const prefix = `${year}-${String(month + 1).padStart(2, '0')}-`;
+  let attendedPoints = 0;
+  let heldPoints = 0;
+  let excludedPoints = 0;
+  let activeDayCount = 0;
+  let loggedDayCount = 0;
+
+  for (const [dateStr, dayStat] of dailyMap.entries()) {
+    if (!dateStr.startsWith(prefix)) continue;
+    loggedDayCount += 1;
+    if (dayStat.heldPoints > 0) activeDayCount += 1;
+    attendedPoints = roundPoints(attendedPoints + dayStat.attendedPoints);
+    heldPoints = roundPoints(heldPoints + dayStat.heldPoints);
+    excludedPoints = roundPoints(
+      excludedPoints + dayStat.excludedByDisablePoints + dayStat.excludedByStatusPoints
+    );
+  }
+
+  return {
+    year,
+    month,
+    attendedPoints,
+    heldPoints,
+    excludedPoints,
+    percentage: heldPoints > 0 ? roundPoints((attendedPoints / heldPoints) * 100) : null,
+    activeDayCount,
+    loggedDayCount,
   };
 }
 

@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BackupModal } from './components/BackupModal';
 import { DashboardView } from './components/DashboardView';
-import { DisableSubjectModal } from './components/DisableSubjectModal';
+import { GoToDateModal } from './components/GoToDateModal';
 import {
   HorizontalTimeline,
+  type TimelineCreateRequest,
   type TimelineDraftSelection,
+  type TimelineEditRequest,
+  type TimelineSessionUpdateRequest,
 } from './components/HorizontalTimeline';
 import { ManageModal, type ManageTab } from './components/ManageModal';
+import { MonthView } from './components/MonthView';
 import { SessionPopover, type SessionPopoverState } from './components/SessionPopover';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { UndoSnackbar, type UndoToastItem } from './components/UndoSnackbar';
@@ -25,15 +30,18 @@ import {
   saveStatus,
   setSubjectDisable,
   updateAppSettings,
+  updateSubjectColor,
   useAttendanceData,
 } from './hooks/useAttendanceData';
-import type { DisabledMode, Subject, ViewMode } from './types';
+import type { Subject, ViewMode } from './types';
+import { isEditableEventTarget, resolveGlobalShortcut } from './utils/shortcuts';
 import {
   addDays,
   computePointsAfterSessionUpdate,
   formatLocalDate,
   formatShortDateLabel,
   getWeekDates,
+  shiftMonths,
 } from './utils/time';
 
 export function App() {
@@ -44,6 +52,7 @@ export function App() {
     sessions,
     settings,
     summary,
+    dailyStatsMap,
     sessionsByDate,
     subjectMap,
     statusMap,
@@ -66,12 +75,13 @@ export function App() {
 
   const [popoverState, setPopoverState] = useState<SessionPopoverState | null>(null);
   const [draftSelection, setDraftSelection] = useState<TimelineDraftSelection | null>(null);
-  const [disablingSubject, setDisablingSubject] = useState<Subject | null>(null);
   const [manageState, setManageState] = useState<{ open: boolean; tab: ManageTab }>({
     open: false,
     tab: 'slots',
   });
   const [backupOpen, setBackupOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [goToDateOpen, setGoToDateOpen] = useState(false);
   const [undoToast, setUndoToast] = useState<UndoToastItem | null>(null);
 
   const showUndo = useCallback((message: string, onUndo: () => Promise<void>) => {
@@ -80,43 +90,53 @@ export function App() {
 
   const dismissUndo = useCallback(() => setUndoToast(null), []);
 
-  useEffect(() => {
-    if (!undoToast) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.key.toLowerCase() !== 'z') return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      e.preventDefault();
-      const action = undoToast.onUndo;
-      setUndoToast(null);
-      void action();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [undoToast]);
+  const handleChangeView = useCallback((nextView: ViewMode) => {
+    setViewMode(nextView);
+    setPopoverState(null);
+    setDraftSelection(null);
+  }, []);
 
-  const handleEnableSubject = async (subj: Subject) => {
-    const prevMode = subj.disabled_mode;
-    const prevFrom = subj.disabled_from;
-    await setSubjectDisable(subj.id, 'none', null);
-    showUndo(`Enabled ${subj.name}`, () =>
-      setSubjectDisable(subj.id, prevMode, prevFrom)
-    );
-  };
+  const handleToday = useCallback(() => {
+    setPopoverState(null);
+    setDraftSelection(null);
+    setAnchorDate(new Date());
+  }, []);
 
-  const handleDisableSubjectConfirm = async (
-    subjectId: string,
-    mode: DisabledMode,
-    fromDate: string | null
-  ) => {
-    const subj = subjectMap.get(subjectId);
-    const prevMode = subj?.disabled_mode ?? 'none';
-    const prevFrom = subj?.disabled_from ?? null;
-    await setSubjectDisable(subjectId, mode, fromDate);
-    showUndo(`Disabled ${subj?.name ?? 'subject'}`, () =>
-      setSubjectDisable(subjectId, prevMode, prevFrom)
-    );
-  };
+  const handlePrevPeriod = useCallback(() => {
+    setPopoverState(null);
+    setDraftSelection(null);
+    setAnchorDate((d) => (viewMode === 'month' ? shiftMonths(d, -1) : addDays(d, -7)));
+  }, [viewMode]);
+
+  const handleNextPeriod = useCallback(() => {
+    setPopoverState(null);
+    setDraftSelection(null);
+    setAnchorDate((d) => (viewMode === 'month' ? shiftMonths(d, 1) : addDays(d, 7)));
+  }, [viewMode]);
+
+  const handleEnableSubject = useCallback(
+    async (subj: Subject) => {
+      const prevMode = subj.disabled_mode;
+      const prevFrom = subj.disabled_from;
+      await setSubjectDisable(subj.id, 'none', null);
+      showUndo(`Enabled ${subj.name}`, () =>
+        setSubjectDisable(subj.id, prevMode, prevFrom)
+      );
+    },
+    [showUndo]
+  );
+
+  const handleDisableSubject = useCallback(
+    async (subj: Subject) => {
+      const prevMode = subj.disabled_mode;
+      const prevFrom = subj.disabled_from;
+      await setSubjectDisable(subj.id, 'all', null);
+      showUndo(`Disabled ${subj.name} (all history excluded)`, () =>
+        setSubjectDisable(subj.id, prevMode, prevFrom)
+      );
+    },
+    [showUndo]
+  );
 
   const weekDates = useMemo(
     () => getWeekDates(anchorDate, settings.week_starts_on),
@@ -130,48 +150,317 @@ export function App() {
       prev.start_time === draft.start_time &&
       prev.end_time === draft.end_time &&
       prev.subjectName === draft.subjectName &&
+      prev.subjectColor === draft.subjectColor &&
       prev.statusLabel === draft.statusLabel &&
-      prev.color === draft.color
+      prev.statusColor === draft.statusColor &&
+      prev.statusCategory === draft.statusCategory
         ? prev
         : draft
     );
   }, []);
 
-  const openQuickCreate = (targetDateStr = formatLocalDate(anchorDate)) => {
-    const firstSlot = slotTypes[0];
-    const start_time = firstSlot ? firstSlot.start_time : '09:00';
-    const end_time = firstSlot ? firstSlot.end_time : '10:00';
-    setDraftSelection({ date: targetDateStr, start_time, end_time });
+  const handleRequestCreate = useCallback((req: TimelineCreateRequest) => {
+    setDraftSelection({
+      date: req.date,
+      start_time: req.start_time,
+      end_time: req.end_time,
+    });
     setPopoverState({
       mode: 'create',
-      date: targetDateStr,
+      date: req.date,
+      start_time: req.start_time,
+      end_time: req.end_time,
+      slot_type_id: req.slot_type_id,
+      anchorRect: req.anchorRect,
+    });
+  }, []);
+
+  const handleRequestEdit = useCallback((req: TimelineEditRequest) => {
+    setDraftSelection(null);
+    setPopoverState({
+      mode: 'edit',
+      session: req.session,
+      date: req.session.date,
+      start_time: req.session.start_time,
+      end_time: req.session.end_time,
+      slot_type_id: req.session.slot_type_id,
+      anchorRect: req.anchorRect,
+    });
+  }, []);
+
+  const handleSessionDragUpdate = useCallback(
+    async ({
+      session,
+      date,
       start_time,
       end_time,
-      slot_type_id: firstSlot?.id ?? null,
-      anchorRect: {
-        left: typeof window !== 'undefined' ? Math.min(280, window.innerWidth / 2) : 200,
-        top: 96,
-        width: 1,
-        height: 1,
-      },
-    });
-  };
+      mode,
+    }: TimelineSessionUpdateRequest) => {
+      const previousSnapshot = { ...session };
+      const previousSlot = session.slot_type_id
+        ? slotTypeMap.get(session.slot_type_id)
+        : undefined;
+      const matchedSlot = slotTypes.find(
+        (sl) => sl.start_time === start_time && sl.end_time === end_time
+      );
+      const nextPoints = computePointsAfterSessionUpdate(
+        session,
+        start_time,
+        end_time,
+        mode,
+        previousSlot,
+        matchedSlot
+      );
+      const keepPreviousSlot =
+        previousSlot &&
+        (mode === 'resize' ||
+          (mode === 'duplicate' &&
+            start_time === session.start_time &&
+            end_time === session.end_time));
+      const nextSlotId = matchedSlot?.id ?? (keepPreviousSlot ? previousSlot.id : null);
+
+      if (mode === 'duplicate') {
+        const created = await saveSession({
+          date,
+          start_time,
+          end_time,
+          slot_type_id: nextSlotId,
+          subject_id: session.subject_id,
+          status_id: session.status_id,
+          points: nextPoints,
+          note: session.note,
+        });
+        showUndo(
+          `Session duplicated to ${formatShortDateLabel(date)}, ${start_time}`,
+          () => deleteSession(created.id)
+        );
+        return;
+      }
+
+      await saveSession({
+        id: session.id,
+        date,
+        start_time,
+        end_time,
+        slot_type_id: nextSlotId,
+        subject_id: session.subject_id,
+        status_id: session.status_id,
+        points: nextPoints,
+        note: session.note,
+      });
+      const label =
+        mode === 'move'
+          ? `Session rescheduled to ${formatShortDateLabel(date)}, ${start_time}`
+          : `Session updated to ${start_time}–${end_time}`;
+      showUndo(label, () => restoreSession(previousSnapshot));
+    },
+    [showUndo, slotTypeMap, slotTypes]
+  );
+
+  const openQuickCreate = useCallback(
+    (targetDateStr = formatLocalDate(anchorDate)) => {
+      const firstSlot = slotTypes[0];
+      const start_time = firstSlot ? firstSlot.start_time : '09:00';
+      const end_time = firstSlot ? firstSlot.end_time : '10:00';
+      setDraftSelection({ date: targetDateStr, start_time, end_time });
+      setPopoverState({
+        mode: 'create',
+        date: targetDateStr,
+        start_time,
+        end_time,
+        slot_type_id: firstSlot?.id ?? null,
+        anchorRect: {
+          left: typeof window !== 'undefined' ? Math.min(280, window.innerWidth / 2) : 200,
+          top: 96,
+          width: 1,
+          height: 1,
+        },
+      });
+    },
+    [anchorDate, slotTypes]
+  );
+
+  // Google Calendar-style keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const focusedSessionId = activeEl?.dataset?.sessionId;
+      const focusedSession = focusedSessionId
+        ? sessions.find((s) => s.id === focusedSessionId)
+        : undefined;
+
+      const hasOpenModalOrPopover = Boolean(
+        popoverState ||
+          manageState.open ||
+          backupOpen ||
+          shortcutsOpen ||
+          goToDateOpen
+      );
+
+      const action = resolveGlobalShortcut(e, {
+        isEditableTarget: isEditableEventTarget(e.target),
+        hasOpenModalOrPopover,
+        hasActiveUndo: Boolean(undoToast),
+        hasFocusedSession: Boolean(focusedSession),
+      });
+
+      if (!action) return;
+
+      switch (action) {
+        case 'DISMISS':
+          if (shortcutsOpen) {
+            e.preventDefault();
+            setShortcutsOpen(false);
+          } else if (goToDateOpen) {
+            e.preventDefault();
+            setGoToDateOpen(false);
+          } else if (backupOpen) {
+            e.preventDefault();
+            setBackupOpen(false);
+          } else if (manageState.open) {
+            e.preventDefault();
+            setManageState((s) => ({ ...s, open: false }));
+          } else if (popoverState) {
+            e.preventDefault();
+            setPopoverState(null);
+            setDraftSelection(null);
+          }
+          break;
+
+        case 'SHOW_SHORTCUTS':
+          if (shortcutsOpen) {
+            e.preventDefault();
+            setShortcutsOpen(false);
+          } else if (!hasOpenModalOrPopover) {
+            e.preventDefault();
+            setShortcutsOpen(true);
+          }
+          break;
+
+        case 'UNDO':
+          if (undoToast) {
+            e.preventDefault();
+            const undoFn = undoToast.onUndo;
+            setUndoToast(null);
+            void undoFn();
+          }
+          break;
+
+        case 'TODAY':
+          e.preventDefault();
+          handleToday();
+          break;
+
+        case 'NEXT_PERIOD':
+          e.preventDefault();
+          handleNextPeriod();
+          break;
+
+        case 'PREV_PERIOD':
+          e.preventDefault();
+          handlePrevPeriod();
+          break;
+
+        case 'GO_TO_DATE':
+          e.preventDefault();
+          setGoToDateOpen(true);
+          break;
+
+        case 'VIEW_TIMELINE':
+          e.preventDefault();
+          handleChangeView('grid');
+          break;
+
+        case 'VIEW_MONTH':
+          e.preventDefault();
+          handleChangeView('month');
+          break;
+
+        case 'VIEW_SUMMARY':
+          e.preventDefault();
+          handleChangeView('dashboard');
+          break;
+
+        case 'CREATE_SESSION':
+          e.preventDefault();
+          openQuickCreate(formatLocalDate(anchorDate));
+          break;
+
+        case 'OPEN_SETTINGS':
+          e.preventDefault();
+          setManageState({ open: true, tab: 'slots' });
+          break;
+
+        case 'EDIT_FOCUSED_SESSION':
+          if (focusedSession && activeEl) {
+            e.preventDefault();
+            const rect = activeEl.getBoundingClientRect();
+            setDraftSelection(null);
+            setPopoverState({
+              mode: 'edit',
+              session: focusedSession,
+              date: focusedSession.date,
+              start_time: focusedSession.start_time,
+              end_time: focusedSession.end_time,
+              slot_type_id: focusedSession.slot_type_id,
+              anchorRect: {
+                left: rect.left,
+                top: rect.top,
+                width: rect.width,
+                height: rect.height,
+              },
+            });
+          }
+          break;
+
+        case 'DELETE_FOCUSED_SESSION':
+          if (focusedSession) {
+            e.preventDefault();
+            const snapshot = { ...focusedSession };
+            void deleteSession(focusedSession.id).then(() => {
+              showUndo('Session deleted', () => restoreSession(snapshot));
+            });
+          }
+          break;
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    anchorDate,
+    backupOpen,
+    goToDateOpen,
+    handleChangeView,
+    handleNextPeriod,
+    handlePrevPeriod,
+    handleToday,
+    manageState.open,
+    openQuickCreate,
+    popoverState,
+    sessions,
+    shortcutsOpen,
+    showUndo,
+    undoToast,
+  ]);
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-gcal-shell text-gcal-text">
       <TopBar
         todayDate={todayDate}
+        anchorDate={anchorDate}
         weekDates={weekDates}
         viewMode={viewMode}
         sidebarOpen={sidebarOpen}
         fileSync={fileSync}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
-        onToday={() => setAnchorDate(new Date())}
-        onPrevWeek={() => setAnchorDate((d) => addDays(d, -7))}
-        onNextWeek={() => setAnchorDate((d) => addDays(d, 7))}
-        onChangeView={setViewMode}
+        onToday={handleToday}
+        onPrevPeriod={handlePrevPeriod}
+        onNextPeriod={handleNextPeriod}
+        onChangeView={handleChangeView}
         onOpenSettings={() => setManageState({ open: true, tab: 'slots' })}
         onOpenBackup={() => setBackupOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         onRetryFileSync={() => void retryFileSync()}
       />
 
@@ -191,14 +480,19 @@ export function App() {
             }
           }}
           onSelectDate={(d) => {
+            setPopoverState(null);
+            setDraftSelection(null);
             setAnchorDate(d);
-            setViewMode('grid');
+            if (viewMode === 'dashboard') {
+              setViewMode('grid');
+            }
           }}
           onQuickCreate={() => openQuickCreate(todayStr)}
           onAddSubject={async (name) => {
             await addSubject(name);
           }}
-          onRequestDisableSubject={(subj) => setDisablingSubject(subj)}
+          onUpdateSubjectColor={updateSubjectColor}
+          onRequestDisableSubject={(subj) => void handleDisableSubject(subj)}
           onEnableSubject={handleEnableSubject}
           onOpenManageTab={(tab) => setManageState({ open: true, tab })}
         />
@@ -218,84 +512,42 @@ export function App() {
               editingSessionId={
                 popoverState?.mode === 'edit' ? popoverState.session?.id ?? null : null
               }
-              onRequestCreate={(req) => {
-                setDraftSelection({
-                  date: req.date,
-                  start_time: req.start_time,
-                  end_time: req.end_time,
-                });
-                setPopoverState({
-                  mode: 'create',
-                  date: req.date,
-                  start_time: req.start_time,
-                  end_time: req.end_time,
-                  slot_type_id: req.slot_type_id,
-                  anchorRect: req.anchorRect,
-                });
-              }}
-              onRequestEdit={(req) => {
-                setDraftSelection(null);
-                setPopoverState({
-                  mode: 'edit',
-                  session: req.session,
-                  date: req.session.date,
-                  start_time: req.session.start_time,
-                  end_time: req.session.end_time,
-                  slot_type_id: req.session.slot_type_id,
-                  anchorRect: req.anchorRect,
-                });
-              }}
+              onRequestCreate={handleRequestCreate}
+              onRequestEdit={handleRequestEdit}
               onDragStartDismiss={() => {
                 setPopoverState(null);
                 setDraftSelection(null);
               }}
-              onUpdateSessionTime={async ({
-                session,
-                date,
-                start_time,
-                end_time,
-                mode,
-              }) => {
-                const previousSnapshot = { ...session };
-                const previousSlot = session.slot_type_id
-                  ? slotTypeMap.get(session.slot_type_id)
-                  : undefined;
-                const matchedSlot = slotTypes.find(
-                  (sl) => sl.start_time === start_time && sl.end_time === end_time
-                );
-                const nextPoints = computePointsAfterSessionUpdate(
-                  session,
-                  start_time,
-                  end_time,
-                  mode,
-                  previousSlot,
-                  matchedSlot
-                );
-                await saveSession({
-                  id: session.id,
-                  date,
-                  start_time,
-                  end_time,
-                  slot_type_id:
-                    matchedSlot?.id ??
-                    (mode === 'resize' && previousSlot ? previousSlot.id : null),
-                  subject_id: session.subject_id,
-                  status_id: session.status_id,
-                  points: nextPoints,
-                  note: session.note,
-                });
-                const label =
-                  mode === 'move'
-                    ? `Session rescheduled to ${formatShortDateLabel(date)}, ${start_time}`
-                    : `Session updated to ${start_time}–${end_time}`;
-                showUndo(label, () => restoreSession(previousSnapshot));
+              onUpdateSessionTime={handleSessionDragUpdate}
+            />
+          ) : viewMode === 'month' ? (
+            <MonthView
+              anchorDate={anchorDate}
+              todayStr={todayStr}
+              weekStartsOn={settings.week_starts_on}
+              targetPercentage={settings.target_percentage}
+              sessionsByDate={sessionsByDate}
+              dailyStatsMap={dailyStatsMap}
+              subjectMap={subjectMap}
+              statusMap={statusMap}
+              slotTypes={slotTypes}
+              editingSessionId={
+                popoverState?.mode === 'edit' ? popoverState.session?.id ?? null : null
+              }
+              popoverOpen={Boolean(popoverState)}
+              onRequestCreate={handleRequestCreate}
+              onRequestEdit={handleRequestEdit}
+              onUpdateSessionDate={handleSessionDragUpdate}
+              onOpenWeekForDate={(d) => {
+                setAnchorDate(d);
+                handleChangeView('grid');
               }}
             />
           ) : (
             <DashboardView
               summary={summary}
               targetPercentage={settings.target_percentage}
-              onRequestDisableSubject={(subj) => setDisablingSubject(subj)}
+              onRequestDisableSubject={(subj) => void handleDisableSubject(subj)}
               onEnableSubject={handleEnableSubject}
               onOpenManageSubjects={() =>
                 setManageState({ open: true, tab: 'subjects' })
@@ -342,14 +594,6 @@ export function App() {
         onQuickCreateStatus={saveStatus}
       />
 
-      {/* Subject Disable Choice Modal (Exclude all vs Disable from date forward) */}
-      <DisableSubjectModal
-        subject={disablingSubject}
-        todayStr={todayStr}
-        onClose={() => setDisablingSubject(null)}
-        onConfirm={handleDisableSubjectConfirm}
-      />
-
       {/* Slot Types, Statuses, Subjects & Preferences Modal */}
       <ManageModal
         open={manageState.open}
@@ -365,8 +609,9 @@ export function App() {
         onDeleteStatus={deleteStatus}
         onAddSubject={addSubject}
         onRenameSubject={renameSubject}
+        onUpdateSubjectColor={updateSubjectColor}
         onDeleteSubject={deleteSubjectAndSessions}
-        onRequestDisableSubject={(subj) => setDisablingSubject(subj)}
+        onRequestDisableSubject={(subj) => void handleDisableSubject(subj)}
         onEnableSubject={handleEnableSubject}
         onUpdateSettings={updateAppSettings}
       />
@@ -380,6 +625,26 @@ export function App() {
         statuses={statuses}
         slotTypes={slotTypes}
         onClose={() => setBackupOpen(false)}
+      />
+
+      {/* Go to Date Modal (g) */}
+      <GoToDateModal
+        open={goToDateOpen}
+        anchorDate={anchorDate}
+        todayStr={todayStr}
+        onClose={() => setGoToDateOpen(false)}
+        onSelectDate={(d) => {
+          setAnchorDate(d);
+          if (viewMode === 'dashboard') {
+            handleChangeView('grid');
+          }
+        }}
+      />
+
+      {/* Google Calendar Keyboard Shortcuts Modal (?) */}
+      <ShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
       />
 
       {/* Google Calendar-style bottom Undo snackbar */}

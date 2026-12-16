@@ -1,53 +1,62 @@
 import {
   AlertCircle,
   BarChart3,
+  CalendarDays,
   CalendarRange,
   Check,
   ChevronLeft,
   ChevronRight,
   Download,
   HardDrive,
+  HelpCircle,
   Loader2,
   Menu,
   Settings,
 } from 'lucide-react';
 import type { FileSyncState } from '../db/fileSync';
 import type { ViewMode } from '../types';
-import { formatWeekRangeTitle, getISOWeekNumber } from '../utils/time';
+import { formatMonthYear, formatWeekRangeTitle, getISOWeekNumber } from '../utils/time';
 
 interface TopBarProps {
   todayDate: Date;
+  anchorDate: Date;
   weekDates: Date[];
   viewMode: ViewMode;
   sidebarOpen: boolean;
   fileSync: FileSyncState;
   onToggleSidebar: () => void;
   onToday: () => void;
-  onPrevWeek: () => void;
-  onNextWeek: () => void;
+  onPrevPeriod: () => void;
+  onNextPeriod: () => void;
   onChangeView: (mode: ViewMode) => void;
   onOpenSettings: () => void;
   onOpenBackup: () => void;
+  onOpenShortcuts: () => void;
   onRetryFileSync: () => void;
 }
 
 export function TopBar({
   todayDate,
+  anchorDate,
   weekDates,
   viewMode,
   sidebarOpen,
   fileSync,
   onToggleSidebar,
   onToday,
-  onPrevWeek,
-  onNextWeek,
+  onPrevPeriod,
+  onNextPeriod,
   onChangeView,
   onOpenSettings,
   onOpenBackup,
+  onOpenShortcuts,
   onRetryFileSync,
 }: TopBarProps) {
   const weekNum = weekDates[3] ? getISOWeekNumber(weekDates[3]) : getISOWeekNumber(todayDate);
-  const titleText = formatWeekRangeTitle(weekDates);
+  const isMonth = viewMode === 'month';
+  const titleText = isMonth ? formatMonthYear(anchorDate) : formatWeekRangeTitle(weekDates);
+  const prevLabel = isMonth ? 'Previous month' : 'Previous week';
+  const nextLabel = isMonth ? 'Next month' : 'Next week';
 
   return (
     <header className="h-16 px-3 sm:px-4 flex items-center justify-between gap-2 bg-gcal-shell shrink-0 select-none">
@@ -76,10 +85,11 @@ export function TopBar({
           </span>
         </div>
 
-        {/* Today + week arrows (shown prominently in timeline, still accessible anytime) */}
+        {/* Today + period arrows */}
         <button
           type="button"
           onClick={onToday}
+          title="Today (t)"
           className="h-9 px-3.5 sm:px-4 rounded-full border border-[#747775]/45 bg-transparent hover:bg-gcal-hover text-[13px] font-medium text-gcal-text transition-colors shrink-0"
         >
           Today
@@ -88,18 +98,18 @@ export function TopBar({
         <div className="flex items-center shrink-0">
           <button
             type="button"
-            onClick={onPrevWeek}
-            aria-label="Previous week"
-            title="Previous week"
+            onClick={onPrevPeriod}
+            aria-label={prevLabel}
+            title={`${prevLabel} (k or p)`}
             className="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
           >
             <ChevronLeft className="w-5 h-5" />
           </button>
           <button
             type="button"
-            onClick={onNextWeek}
-            aria-label="Next week"
-            title="Next week"
+            onClick={onNextPeriod}
+            aria-label={nextLabel}
+            title={`${nextLabel} (j or n)`}
             className="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
           >
             <ChevronRight className="w-5 h-5" />
@@ -110,9 +120,11 @@ export function TopBar({
           <h1 className="text-[16px] sm:text-[21px] font-normal text-[#3c4043] truncate">
             {titleText}
           </h1>
-          <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded bg-gcal-surfaceAlt text-gcal-textMuted text-[11px] font-medium shrink-0">
-            Week {weekNum}
-          </span>
+          {!isMonth && (
+            <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded bg-gcal-surfaceAlt text-gcal-textMuted text-[11px] font-medium shrink-0">
+              Week {weekNum}
+            </span>
+          )}
         </div>
       </div>
 
@@ -148,6 +160,16 @@ export function TopBar({
 
         <button
           type="button"
+          onClick={onOpenShortcuts}
+          title="Keyboard shortcuts (?)"
+          aria-label="Keyboard shortcuts"
+          className="w-9 h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+        >
+          <HelpCircle className="w-[18px] h-[18px]" />
+        </button>
+
+        <button
+          type="button"
           onClick={onOpenBackup}
           title="Backup & Restore (JSON / CSV)"
           aria-label="Backup and Restore"
@@ -159,7 +181,7 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenSettings}
-          title="Manage Slots, Statuses & Preferences"
+          title="Manage Slots, Statuses & Preferences (s)"
           aria-label="Settings"
           className="w-9 h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
         >
@@ -182,7 +204,7 @@ export function TopBar({
                 ? 'bg-[#c2e7ff] text-[#001d35]'
                 : 'text-gcal-textMuted hover:bg-gcal-hover'
             }`}
-            title="Horizontal Timeline"
+            title="Horizontal Timeline (w or 1)"
           >
             {viewMode === 'grid' ? (
               <Check className="w-3.5 h-3.5 stroke-[2.5]" />
@@ -195,6 +217,26 @@ export function TopBar({
           <button
             type="button"
             role="tab"
+            aria-selected={viewMode === 'month'}
+            onClick={() => onChangeView('month')}
+            className={`h-9 px-3 sm:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors border-r border-[#747775]/45 ${
+              viewMode === 'month'
+                ? 'bg-[#c2e7ff] text-[#001d35]'
+                : 'text-gcal-textMuted hover:bg-gcal-hover'
+            }`}
+            title="Month view with daily attendance % (m or 2)"
+          >
+            {viewMode === 'month' ? (
+              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+            ) : (
+              <CalendarDays className="w-4 h-4" />
+            )}
+            <span className="hidden sm:inline">Month</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={viewMode === 'dashboard'}
             onClick={() => onChangeView('dashboard')}
             className={`h-9 px-3 sm:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors ${
@@ -202,7 +244,7 @@ export function TopBar({
                 ? 'bg-[#c2e7ff] text-[#001d35]'
                 : 'text-gcal-textMuted hover:bg-gcal-hover'
             }`}
-            title="Attendance Summary"
+            title="Attendance Summary (a or 3)"
           >
             {viewMode === 'dashboard' ? (
               <Check className="w-3.5 h-3.5 stroke-[2.5]" />

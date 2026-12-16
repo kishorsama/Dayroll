@@ -3,12 +3,19 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  MoreVertical,
   Plus,
   SlidersHorizontal,
 } from 'lucide-react';
 import type { Status, Subject } from '../types';
 import type { AttendanceSummary } from '../utils/attendance';
 import { formatPercentage, formatPoints } from '../utils/attendance';
+import {
+  DEFAULT_SUBJECT_COLOR,
+  getReadableTextColor,
+  SUBJECT_SWATCHES,
+} from '../utils/colors';
+import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { MiniCalendar } from './MiniCalendar';
 
 interface SidebarProps {
@@ -24,6 +31,7 @@ interface SidebarProps {
   onSelectDate: (date: Date) => void;
   onQuickCreate: () => void;
   onAddSubject: (name: string) => Promise<void>;
+  onUpdateSubjectColor: (subjectId: string, color: string) => Promise<void>;
   onRequestDisableSubject: (subject: Subject) => void;
   onEnableSubject: (subject: Subject) => Promise<void>;
   onOpenManageTab: (tab: 'slots' | 'statuses' | 'subjects' | 'preferences') => void;
@@ -42,6 +50,7 @@ export function Sidebar({
   onSelectDate,
   onQuickCreate,
   onAddSubject,
+  onUpdateSubjectColor,
   onRequestDisableSubject,
   onEnableSubject,
   onOpenManageTab,
@@ -50,6 +59,7 @@ export function Sidebar({
   const [statusesExpanded, setStatusesExpanded] = useState(true);
   const [addingSubject, setAddingSubject] = useState(false);
   const [newSubjectName, setNewSubjectName] = useState('');
+  const [colorMenuSubjectId, setColorMenuSubjectId] = useState<string | null>(null);
 
   if (!open) return null;
 
@@ -75,6 +85,7 @@ export function Sidebar({
             onQuickCreate();
             onCloseMobile();
           }}
+          title="Log session (c)"
           className="h-14 pl-4 pr-6 rounded-2xl bg-white hover:bg-[#edf2fa] shadow-gcal-fab text-[14px] font-medium text-gcal-text inline-flex items-center gap-3 transition-all active:scale-[0.98]"
         >
           <Plus className="w-6 h-6 text-gcal-blueBright" />
@@ -182,72 +193,111 @@ export function Sidebar({
               const stat = summary.subjectMap.get(subject.id);
               const isDisabled = subject.disabled_mode !== 'none';
               const pct = stat?.percentage ?? null;
+              const subjColor = subject.color || DEFAULT_SUBJECT_COLOR;
+              const checkTextColor = getReadableTextColor(subjColor);
+              const isColorMenuOpen = colorMenuSubjectId === subject.id;
 
               return (
-                <div
-                  key={subject.id}
-                  className="group flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-gcal-hover/70 text-[13px]"
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (isDisabled) {
-                        void onEnableSubject(subject);
-                      } else {
-                        onRequestDisableSubject(subject);
+                <div key={subject.id} className="rounded-lg">
+                  <div className="group flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg hover:bg-gcal-hover/70 text-[13px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isDisabled) {
+                          void onEnableSubject(subject);
+                        } else {
+                          onRequestDisableSubject(subject);
+                        }
+                      }}
+                      title={
+                        isDisabled
+                          ? 'Click to re-enable subject'
+                          : 'Click to exclude all history (disable)'
                       }
-                    }}
-                    title={
-                      isDisabled
-                        ? 'Click to re-enable subject'
-                        : 'Click to disable subject'
-                    }
-                    className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
-                  >
-                    <span
-                      className={`w-4 h-4 rounded-[4px] flex items-center justify-center shrink-0 transition-colors ${
-                        !isDisabled
-                          ? 'bg-gcal-blueBright text-white'
-                          : 'border-2 border-gcal-textSubtle/60 bg-transparent'
-                      }`}
+                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
                     >
-                      {!isDisabled && <Check className="w-3 h-3 stroke-[3]" />}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div
-                        className={`truncate ${
-                          isDisabled
-                            ? 'line-through text-gcal-textSubtle'
-                            : 'text-gcal-text'
-                        }`}
+                      <span
+                        className="w-4 h-4 rounded-[4px] flex items-center justify-center shrink-0 transition-colors"
+                        style={
+                          !isDisabled
+                            ? { backgroundColor: subjColor, color: checkTextColor }
+                            : {
+                                border: `2px solid ${subjColor}`,
+                                backgroundColor: 'transparent',
+                              }
+                        }
                       >
-                        {subject.name}
-                      </div>
-                      {subject.disabled_mode === 'from_date' &&
-                        subject.disabled_from && (
+                        {!isDisabled && <Check className="w-3 h-3 stroke-[3]" />}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={`truncate ${
+                            isDisabled
+                              ? 'line-through text-gcal-textSubtle'
+                              : 'text-gcal-text'
+                          }`}
+                        >
+                          {subject.name}
+                        </div>
+                        {subject.disabled_mode === 'from_date' &&
+                          subject.disabled_from && (
+                            <div className="text-[10px] text-gcal-textSubtle">
+                              Off ≥ {subject.disabled_from}
+                            </div>
+                          )}
+                        {subject.disabled_mode === 'all' && (
                           <div className="text-[10px] text-gcal-textSubtle">
-                            Off ≥ {subject.disabled_from}
+                            History excluded
                           </div>
                         )}
-                      {subject.disabled_mode === 'all' && (
-                        <div className="text-[10px] text-gcal-textSubtle">
-                          History excluded
-                        </div>
-                      )}
-                    </div>
-                  </button>
+                      </div>
+                    </button>
 
-                  <span
-                    className={`text-[11px] font-medium tabular-nums shrink-0 ${
-                      pct === null
-                        ? 'text-gcal-textSubtle'
-                        : pct >= targetPercentage
-                          ? 'text-[#0b8043]'
-                          : 'text-[#d50000]'
-                    }`}
-                  >
-                    {formatPercentage(pct)}
-                  </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span
+                        className={`text-[11px] font-medium tabular-nums ${
+                          pct === null
+                            ? 'text-gcal-textSubtle'
+                            : pct >= targetPercentage
+                              ? 'text-[#0b8043]'
+                              : 'text-[#d50000]'
+                        }`}
+                      >
+                        {formatPercentage(pct)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setColorMenuSubjectId((cur) =>
+                            cur === subject.id ? null : subject.id
+                          )
+                        }
+                        title="Change subject color"
+                        aria-label={`Change color for ${subject.name}`}
+                        className={`w-5 h-5 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-surfaceAlt transition-opacity ${
+                          isColorMenuOpen
+                            ? 'opacity-100 bg-gcal-surfaceAlt'
+                            : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                        }`}
+                      >
+                        <MoreVertical className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {isColorMenuOpen && (
+                    <div className="mx-2 mb-1.5 mt-0.5 p-2 rounded-xl bg-white border border-gcal-borderLight shadow-sm">
+                      <ColorSwatchPicker
+                        swatches={SUBJECT_SWATCHES}
+                        value={subjColor}
+                        size="sm"
+                        onChange={(hex) => {
+                          void onUpdateSubjectColor(subject.id, hex);
+                          setColorMenuSubjectId(null);
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
               );
             })}

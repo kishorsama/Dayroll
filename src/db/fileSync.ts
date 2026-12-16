@@ -117,9 +117,13 @@ export function initFileSync(): Promise<void> {
       fileApiAvailable = true;
 
       if (json.exists && json.data) {
-        await importBackupData(json.data);
+        const result = await importBackupData(json.data);
         hydrated = true;
-        emit({ status: 'synced', error: null, lastSavedAt: Date.now() });
+        if (result.subjectsColorMigrated) {
+          await putCurrentDataToFile();
+        } else {
+          emit({ status: 'synced', error: null, lastSavedAt: Date.now() });
+        }
       } else {
         const existingLocal = await exportBackupData();
         const hasLocalData =

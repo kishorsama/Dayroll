@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import type { AppSettings, BackupPayloadV1, Session, SlotType, Status, Subject } from '../types';
+import { normalizeSubjectColors, type MaybeColoredSubject } from '../utils/colors';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   id: 'default',
@@ -25,6 +26,27 @@ export class AttendanceDatabase extends Dexie {
       sessions: 'id, date, subject_id, status_id, slot_type_id, [date+start_time]',
       settings: 'id',
     });
+    this.version(2)
+      .stores({
+        subjects: 'id, name, disabled_mode, created_at',
+        statuses: 'id, label, category, created_at',
+        slotTypes: 'id, start_time, weighting_mode, created_at',
+        sessions: 'id, date, subject_id, status_id, slot_type_id, [date+start_time]',
+        settings: 'id',
+      })
+      .upgrade(async (tx) => {
+        const [subjects, statuses] = await Promise.all([
+          tx.table('subjects').toArray(),
+          tx.table('statuses').toArray(),
+        ]);
+        const { subjects: normalized, changed } = normalizeSubjectColors(
+          subjects as MaybeColoredSubject[],
+          statuses as Status[]
+        );
+        if (changed) {
+          await tx.table('subjects').bulkPut(normalized);
+        }
+      });
   }
 }
 
@@ -62,6 +84,7 @@ export async function importBackupData(raw: unknown): Promise<{
   statuses: number;
   slotTypes: number;
   sessions: number;
+  subjectsColorMigrated: boolean;
 }> {
   if (!raw || typeof raw !== 'object') {
     throw new Error('Invalid backup file: expected a JSON object.');
@@ -79,6 +102,9 @@ export async function importBackupData(raw: unknown): Promise<{
     throw new Error('Backup file is missing required collections.');
   }
 
+  const { subjects: normalizedSubjects, changed: subjectsColorMigrated } =
+    normalizeSubjectColors(data.subjects as MaybeColoredSubject[], data.statuses as Status[]);
+
   await db.transaction(
     'rw',
     [db.subjects, db.statuses, db.slotTypes, db.sessions, db.settings],
@@ -90,7 +116,7 @@ export async function importBackupData(raw: unknown): Promise<{
         db.sessions.clear(),
       ]);
 
-      if (data.subjects!.length > 0) await db.subjects.bulkAdd(data.subjects!);
+      if (normalizedSubjects.length > 0) await db.subjects.bulkAdd(normalizedSubjects);
       if (data.statuses!.length > 0) await db.statuses.bulkAdd(data.statuses!);
       if (data.slotTypes!.length > 0) await db.slotTypes.bulkAdd(data.slotTypes!);
       if (data.sessions!.length > 0) await db.sessions.bulkAdd(data.sessions!);
@@ -101,10 +127,11 @@ export async function importBackupData(raw: unknown): Promise<{
   );
 
   return {
-    subjects: data.subjects.length,
+    subjects: normalizedSubjects.length,
     statuses: data.statuses.length,
     slotTypes: data.slotTypes.length,
     sessions: data.sessions.length,
+    subjectsColorMigrated,
   };
 }
 

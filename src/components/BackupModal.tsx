@@ -106,11 +106,15 @@ export function BackupModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30"
+      onClick={onClose}
+    >
       <div
         className="w-full max-w-md rounded-[28px] bg-white shadow-gcal-popover ring-1 ring-black/[0.04] p-5"
         role="dialog"
         aria-modal="true"
+        onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-2">
           <h2 className="text-[17px] font-medium text-gcal-text">

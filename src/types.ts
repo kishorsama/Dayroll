@@ -7,6 +7,7 @@ export type WeightingMode = 'FIXED' | 'PER_HOUR';
 export interface Subject {
   id: string;
   name: string;
+  color: string;
   disabled_mode: DisabledMode;
   disabled_from: string | null; // YYYY-MM-DD when disabled_mode === 'from_date'
   created_at: number;
@@ -52,7 +53,7 @@ export interface AppSettings {
   week_starts_on: 0 | 1;
 }
 
-export type ViewMode = 'grid' | 'dashboard';
+export type ViewMode = 'grid' | 'month' | 'dashboard';
 
 export interface BackupPayloadV1 {
   version: 1;

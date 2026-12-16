@@ -13,10 +13,18 @@ import type { Session, SlotType, Status, StatusCategory, Subject, WeightingMode 
 import {
   CATEGORY_DEFAULT_COLOR,
   CATEGORY_META,
-  GCAL_SWATCHES,
+  DEFAULT_SUBJECT_COLOR,
   getReadableTextColor,
+  pickNextSubjectColor,
+  STATUS_SWATCHES,
+  SUBJECT_SWATCHES,
 } from '../utils/colors';
-import { computeDefaultPoints, computeDurationHours } from '../utils/time';
+import {
+  computeDefaultPoints,
+  computeDurationHours,
+  getDefaultWeightModeForSubject,
+} from '../utils/time';
+import { ColorSwatchPicker } from './ColorSwatchPicker';
 
 export interface SessionPopoverState {
   mode: 'create' | 'edit';
@@ -39,8 +47,10 @@ interface SessionPopoverProps {
     start_time: string;
     end_time: string;
     subjectName?: string;
+    subjectColor?: string;
     statusLabel?: string;
-    color?: string;
+    statusColor?: string;
+    statusCategory?: StatusCategory;
   }) => void;
   onSave: (payload: {
     id?: string;
@@ -54,7 +64,7 @@ interface SessionPopoverProps {
     note?: string;
   }) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
-  onQuickCreateSubject: (name: string) => Promise<Subject>;
+  onQuickCreateSubject: (name: string, color?: string) => Promise<Subject>;
   onQuickCreateStatus: (input: {
     label: string;
     category: StatusCategory;
@@ -91,20 +101,26 @@ function SessionPopoverContent({
   const initialSlot = slotTypes.find((sl) => sl.id === initialSlotId);
   const initialStart = isEdit ? editSession!.start_time : state.start_time;
   const initialEnd = isEdit ? editSession!.end_time : state.end_time;
+  const initialSubjectId = isEdit
+    ? editSession!.subject_id
+    : subjects.find((s) => s.disabled_mode === 'none')?.id ?? subjects[0]?.id ?? '';
+  const initialSubject = subjects.find((s) => s.id === initialSubjectId);
   const initialWeightMode: WeightingMode = initialSlot
     ? initialSlot.weighting_mode
-    : 'PER_HOUR';
+    : getDefaultWeightModeForSubject(initialSubject?.name);
+  const isInitialCustomPoints =
+    isEdit &&
+    Math.abs(
+      editSession!.points -
+        computeDefaultPoints(initialWeightMode, initialStart, initialEnd)
+    ) >= 0.01;
 
   const [date, setDate] = useState(() => (isEdit ? editSession!.date : state.date));
   const [startTime, setStartTime] = useState(initialStart);
   const [endTime, setEndTime] = useState(initialEnd);
   const [slotTypeId, setSlotTypeId] = useState<string>(initialSlotId);
   const [customWeightMode, setCustomWeightMode] = useState<WeightingMode>(initialWeightMode);
-  const [subjectId, setSubjectId] = useState<string>(() =>
-    isEdit
-      ? editSession!.subject_id
-      : subjects.find((s) => s.disabled_mode === 'none')?.id ?? subjects[0]?.id ?? ''
-  );
+  const [subjectId, setSubjectId] = useState<string>(initialSubjectId);
   const [statusId, setStatusId] = useState<string>(() =>
     isEdit ? editSession!.status_id : statuses[0]?.id ?? ''
   );
@@ -114,12 +130,16 @@ function SessionPopoverContent({
       : String(computeDefaultPoints(initialWeightMode, initialStart, initialEnd))
   );
   const [pointsOverridden, setPointsOverridden] = useState(isEdit);
+  const [hasManualPointsEdit, setHasManualPointsEdit] = useState(isInitialCustomPoints);
   const [note, setNote] = useState(() => (isEdit ? editSession?.note ?? '' : ''));
   const [error, setError] = useState('');
 
   // Inline quick-add subject
   const [showAddSubject, setShowAddSubject] = useState(false);
   const [newSubjName, setNewSubjName] = useState('');
+  const [newSubjColor, setNewSubjColor] = useState(() =>
+    pickNextSubjectColor(subjects, '', statuses)
+  );
 
   // Inline quick-add status
   const [showAddStatus, setShowAddStatus] = useState(false);
@@ -158,8 +178,10 @@ function SessionPopoverContent({
         start_time: startTime,
         end_time: endTime,
         subjectName: subj?.name,
+        subjectColor: subj?.color,
         statusLabel: st?.label,
-        color: st?.color,
+        statusColor: st?.color,
+        statusCategory: st?.category,
       });
     }
   }, [state.mode, date, startTime, endTime, subjectId, statusId, subjects, statuses, onDraftChange]);
@@ -205,22 +227,43 @@ function SessionPopoverContent({
   const dismiss = useDismiss(context, { outsidePressEvent: 'pointerdown' });
   const { getFloatingProps } = useInteractions([dismiss]);
 
+  const handleSubjectChange = (nextSubjectId: string, nextSubjectObj?: Subject) => {
+    setSubjectId(nextSubjectId);
+    const subj = nextSubjectObj ?? subjects.find((s) => s.id === nextSubjectId);
+    const nextMode = getDefaultWeightModeForSubject(subj?.name);
+    setCustomWeightMode(nextMode);
+    if (!selectedSlot && !hasManualPointsEdit) {
+      setPointsOverridden(false);
+      setPoints(String(computeDefaultPoints(nextMode, startTime, endTime)));
+    }
+  };
+
   const handleSlotChange = (id: string) => {
     setSlotTypeId(id);
     const found = slotTypes.find((s) => s.id === id);
     if (found) {
       setStartTime(found.start_time);
       setEndTime(found.end_time);
+      setHasManualPointsEdit(false);
       setPointsOverridden(false);
+    } else {
+      const currentSubj = subjects.find((s) => s.id === subjectId);
+      const nextMode = getDefaultWeightModeForSubject(currentSubj?.name);
+      setCustomWeightMode(nextMode);
+      if (!hasManualPointsEdit) {
+        setPointsOverridden(false);
+        setPoints(String(computeDefaultPoints(nextMode, startTime, endTime)));
+      }
     }
   };
 
   const handleCreateSubjectInline = async () => {
     const trimmed = newSubjName.trim();
     if (!trimmed) return;
-    const created = await onQuickCreateSubject(trimmed);
-    setSubjectId(created.id);
+    const created = await onQuickCreateSubject(trimmed, newSubjColor);
+    handleSubjectChange(created.id, created);
     setNewSubjName('');
+    setNewSubjColor(pickNextSubjectColor([...subjects, created], '', statuses));
     setShowAddSubject(false);
   };
 
@@ -237,8 +280,7 @@ function SessionPopoverContent({
     setShowAddStatus(false);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSavePayload = async () => {
     setError('');
     if (!date) return setError('Please pick a date.');
     if (computeDurationHours(startTime, endTime) <= 0) {
@@ -263,6 +305,11 @@ function SessionPopoverContent({
       note,
     });
     onClose();
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await handleSavePayload();
   };
 
   return (
@@ -315,7 +362,16 @@ function SessionPopoverContent({
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-3">
+        <form
+          onSubmit={handleSubmit}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && (e.key === 'Enter' || e.key.toLowerCase() === 's')) {
+              e.preventDefault();
+              void handleSavePayload();
+            }
+          }}
+          className="space-y-3"
+        >
           {/* Date & Slot Type Preset */}
           <div className="grid grid-cols-2 gap-2">
             <div>
@@ -390,42 +446,64 @@ function SessionPopoverContent({
               </button>
             </div>
 
-            <select
-              value={subjectId}
-              onChange={(e) => setSubjectId(e.target.value)}
-              className="w-full h-9 px-2.5 rounded-lg border border-gcal-border bg-gcal-shell text-[13px] focus:outline-none focus:border-gcal-blue"
-            >
-              {subjects.length === 0 && <option value="">No subjects yet</option>}
-              {subjects.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                  {s.disabled_mode !== 'none' ? ' (Disabled)' : ''}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-2">
+              <span
+                className="w-3 h-3 rounded-full shrink-0 ring-1 ring-black/10"
+                style={{
+                  backgroundColor:
+                    subjects.find((s) => s.id === subjectId)?.color ??
+                    DEFAULT_SUBJECT_COLOR,
+                }}
+              />
+              <select
+                value={subjectId}
+                onChange={(e) => handleSubjectChange(e.target.value)}
+                className="flex-1 h-9 px-2.5 rounded-lg border border-gcal-border bg-gcal-shell text-[13px] focus:outline-none focus:border-gcal-blue"
+              >
+                {subjects.length === 0 && <option value="">No subjects yet</option>}
+                {subjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                    {s.disabled_mode !== 'none' ? ' (Disabled)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
 
             {showAddSubject && (
-              <div className="flex gap-1.5 pt-1">
-                <input
-                  type="text"
-                  value={newSubjName}
-                  onChange={(e) => setNewSubjName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      void handleCreateSubjectInline();
-                    }
-                  }}
-                  placeholder="e.g. DBMS or DBMS Lab"
-                  className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-gcal-border text-[12px] focus:outline-none focus:border-gcal-blue"
+              <div className="p-2 rounded-lg bg-gcal-shell border border-gcal-border space-y-2">
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={newSubjName}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewSubjName(val);
+                      setNewSubjColor(pickNextSubjectColor(subjects, val, statuses));
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleCreateSubjectInline();
+                      }
+                    }}
+                    placeholder="e.g. DBMS or DBMS Lab"
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-gcal-border bg-white text-[12px] focus:outline-none focus:border-gcal-blue"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleCreateSubjectInline()}
+                    className="h-8 px-2.5 rounded-lg bg-gcal-blue text-white text-[12px] font-medium"
+                  >
+                    Create
+                  </button>
+                </div>
+                <ColorSwatchPicker
+                  swatches={SUBJECT_SWATCHES}
+                  value={newSubjColor}
+                  onChange={setNewSubjColor}
+                  size="sm"
                 />
-                <button
-                  type="button"
-                  onClick={() => void handleCreateSubjectInline()}
-                  className="h-8 px-2.5 rounded-lg bg-gcal-blue text-white text-[12px] font-medium"
-                >
-                  Create
-                </button>
               </div>
             )}
           </div>
@@ -499,20 +577,13 @@ function SessionPopoverContent({
                 </div>
 
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex flex-wrap gap-1">
-                    {GCAL_SWATCHES.slice(0, 8).map((sw) => (
-                      <button
-                        key={sw.hex}
-                        type="button"
-                        onClick={() => setNewStatusColor(sw.hex)}
-                        title={sw.name}
-                        className={`w-5 h-5 rounded-full ${
-                          newStatusColor === sw.hex ? 'ring-2 ring-offset-1 ring-gcal-blue' : ''
-                        }`}
-                        style={{ backgroundColor: sw.hex }}
-                      />
-                    ))}
-                  </div>
+                  <ColorSwatchPicker
+                    swatches={STATUS_SWATCHES}
+                    value={newStatusColor}
+                    onChange={setNewStatusColor}
+                    size="sm"
+                    allowCustom={false}
+                  />
                   <button
                     type="button"
                     onClick={() => void handleCreateStatusInline()}
@@ -540,6 +611,7 @@ function SessionPopoverContent({
                     type="button"
                     onClick={() => {
                       setCustomWeightMode('FIXED');
+                      setHasManualPointsEdit(false);
                       setPointsOverridden(false);
                     }}
                     className={`px-2 py-0.5 ${
@@ -554,6 +626,7 @@ function SessionPopoverContent({
                     type="button"
                     onClick={() => {
                       setCustomWeightMode('PER_HOUR');
+                      setHasManualPointsEdit(false);
                       setPointsOverridden(false);
                     }}
                     className={`px-2 py-0.5 ${
@@ -576,6 +649,7 @@ function SessionPopoverContent({
                 value={points}
                 onChange={(e) => {
                   setPoints(e.target.value);
+                  setHasManualPointsEdit(true);
                   setPointsOverridden(true);
                 }}
                 className="w-24 h-8 px-2.5 rounded-lg border border-gcal-border bg-gcal-shell text-[13px] font-medium tabular-nums focus:outline-none focus:border-gcal-blue"
@@ -591,6 +665,7 @@ function SessionPopoverContent({
                 <button
                   type="button"
                   onClick={() => {
+                    setHasManualPointsEdit(false);
                     setPointsOverridden(false);
                     setPoints(String(autoPoints));
                   }}

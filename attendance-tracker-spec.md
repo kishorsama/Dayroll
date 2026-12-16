@@ -69,6 +69,7 @@ Overall % = Σ(points where status = ATTENDED, and session is not excluded by su
 |----------------|---------|--------------------------------------------------------------|
 | id             | string  | unique id                                                    |
 | name           | string  | e.g. "DBMS", "DBMS Lab"                                      |
+| color          | string  | hex color for pastel pill body & sidebar checkbox            |
 | disabled_mode  | enum    | `none` \| `all` \| `from_date` (default `none`)              |
 | disabled_from  | string? | `YYYY-MM-DD`, required when `disabled_mode = 'from_date'`    |
 
@@ -113,8 +114,9 @@ Overall % = Σ(points where status = ATTENDED, and session is not excluded by su
   - **Dates as rows** going down in a sticky left date rail (`SUN 13`, `MON 14`, today highlighted in a blue circle).
   - **Proportional continuous time ruler** across the top (`07:00` → `20:00`, configurable in settings) with hourly gridlines, subtle `SlotType` lane hints, and a live vertical red current-time marker on today's row.
   - **Top bar & left sidebar** modeled after Google Calendar: `+ Create` / `+ Log` pill button, mini month calendar for jumping dates, compact overall attendance card, and a **"Subjects"** checklist (showing each subject's `%`, toggling active vs. disabled with choice of *Exclude all history* or *Disable from date forward*).
-- **Event pills colored by Status**:
-  - Each logged session renders proportionally from `start_time` to `end_time`, colored by its `Status.color`, displaying Subject + Status label (and points if non-1 or customized).
+- **Event pills colored by Subject + vertical Status bar**:
+  - Each logged session renders proportionally from `start_time` to `end_time` with a soft pastel fill derived from `Subject.color`, dark readable text, and a bold left vertical stripe (`5px`) + badge colored by `Status.color`, displaying Subject + Status label (and points).
+  - Left sidebar subject checkboxes match each subject's `Subject.color`.
 - **Anchored popovers**:
   - Clicking empty timeline space opens a quick-entry popover pre-filled with that date & clicked time (snapping to an overlapping `SlotType` if configured).
   - Clicking a filled pill opens a detail popover to edit or delete it.
