@@ -59,9 +59,9 @@ function PillBody({
         }`}
         style={{ backgroundColor: statusColor }}
       />
-      <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex items-center gap-1 min-w-0">
         <span
-          className={`text-[12px] font-medium leading-tight truncate ${
+          className={`text-[12px] font-medium leading-tight truncate min-w-[26px] ${
             isExcluded ? 'text-gcal-textMuted' : 'text-[#1f1f1f]'
           }`}
         >
@@ -69,7 +69,7 @@ function PillBody({
         </span>
         {statusLabel && (
           <span
-            className="text-[10px] font-semibold px-1.5 py-[1px] rounded shrink-0 leading-tight"
+            className="text-[10px] font-semibold px-1 py-[1px] rounded shrink-[2] min-w-0 max-w-[56%] truncate leading-tight"
             style={badgeStyle}
           >
             {statusLabel}
@@ -207,7 +207,7 @@ export function HorizontalTimeline({
   const showNowLine = nowMinutes >= startTotalMin && nowMinutes <= endTotalMin;
   const nowPct = ((nowMinutes - startTotalMin) / totalMinutes) * 100;
 
-  const minTimelineWidthPx = Math.max(760, (endHour - startHour) * 72);
+  const minTimelineWidthPx = Math.max(880, (endHour - startHour) * 84);
 
   const clientXToRawMinutes = (clientX: number, rect: DOMRect): number => {
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
@@ -552,9 +552,9 @@ export function HorizontalTimeline({
           style={{ minWidth: `${minTimelineWidthPx + 88}px` }}
         >
           {/* Sticky Top Time Ruler (matches Google Calendar hour labels) */}
-          <div className="sticky top-0 z-20 bg-white border-b border-gcal-border flex">
+          <div className="sticky top-0 z-30 bg-white border-b border-gcal-border flex">
             {/* Sticky Top-Left Corner ("IST" / Timezone label like GCal) */}
-            <div className="w-[76px] sm:w-[88px] shrink-0 sticky left-0 z-30 bg-white border-r border-gcal-border flex flex-col justify-end items-center pb-1.5 px-1">
+            <div className="w-[72px] sm:w-[88px] shrink-0 sticky left-0 z-40 bg-white border-r border-gcal-border flex flex-col justify-end items-center pb-1.5 px-1">
               <span className="text-[10px] font-medium text-gcal-textSubtle tracking-wider uppercase">
                 {Intl.DateTimeFormat().resolvedOptions().timeZone.includes('Calcutta') ||
                 Intl.DateTimeFormat().resolvedOptions().timeZone.includes('Kolkata')
@@ -641,7 +641,7 @@ export function HorizontalTimeline({
                 >
                   {/* Left Sticky Date Cell (SUN 13, MON 14, WED 16...) */}
                   <div
-                    className={`group/day w-[76px] sm:w-[88px] shrink-0 sticky left-0 z-10 border-r border-gcal-border flex flex-col items-center justify-center py-2 px-1 relative ${
+                    className={`group/day w-[72px] sm:w-[88px] shrink-0 sticky left-0 z-20 border-r border-gcal-border flex flex-col items-center justify-center py-2 px-1 relative ${
                       isToday ? 'bg-[#f4f8ff]' : 'bg-white'
                     }`}
                   >
@@ -794,7 +794,7 @@ export function HorizontalTimeline({
 
                       return (
                         <div
-                          className="absolute top-1.5 bottom-1.5 z-20 rounded-[6px] shadow-gcal-event-active pointer-events-none pl-3 pr-2 py-1 flex flex-col justify-center overflow-hidden transition-colors"
+                          className="absolute top-1.5 bottom-1.5 z-[14] rounded-[6px] shadow-gcal-event-active pointer-events-none pl-3 pr-2 py-1 flex flex-col justify-center overflow-hidden transition-colors"
                           style={{
                             left: `calc(${leftPct}% + 2px)`,
                             width: `calc(${widthPct}% - 4px)`,
@@ -819,7 +819,7 @@ export function HorizontalTimeline({
                     {/* Current-time vertical red line on Today's row */}
                     {isToday && showNowLine && (
                       <div
-                        className="absolute inset-y-0 z-20 pointer-events-none"
+                        className="absolute inset-y-0 z-[15] pointer-events-none"
                         style={{ left: `${nowPct}%` }}
                       >
                         <div className="absolute -top-[5px] -left-[4px] w-2.5 h-2.5 rounded-full bg-gcal-red" />
@@ -898,10 +898,10 @@ export function HorizontalTimeline({
                           title={`${subject?.name ?? 'Unknown'} • ${status?.label ?? 'Status'} (${session.start_time}–${session.end_time}, ${formatPoints(session.points)} pt) — Drag to move · Ctrl+Drag to duplicate · Drag edges to resize${
                             excludedBySubj ? ' [Excluded by disabled subject]' : ''
                           }${session.note ? ` — ${session.note}` : ''}`}
-                          className={`group/pill absolute text-left rounded-[6px] pl-3 pr-2 py-1 transition-all hover:brightness-[0.97] focus:outline-none flex flex-col justify-center overflow-hidden cursor-grab active:cursor-grabbing ${
+                          className={`group/pill absolute text-left rounded-[6px] pl-2.5 pr-1.5 py-1 transition-all hover:brightness-[0.97] focus:outline-none flex flex-col justify-center overflow-hidden cursor-grab active:cursor-grabbing ${
                             isEditingThis
-                              ? 'z-20 shadow-gcal-event-active'
-                              : 'z-10 shadow-gcal-event'
+                              ? 'z-[12] shadow-gcal-event-active'
+                              : 'z-[5] shadow-gcal-event'
                           } ${
                             isBeingDragged
                               ? 'opacity-30'
@@ -976,7 +976,7 @@ export function HorizontalTimeline({
 
                         return (
                           <div
-                            className={`absolute top-1.5 bottom-1.5 z-30 rounded-[6px] shadow-gcal-event-active pointer-events-none pl-3 pr-2 py-1 flex flex-col justify-center overflow-hidden ${
+                            className={`absolute top-1.5 bottom-1.5 z-[18] rounded-[6px] shadow-gcal-event-active pointer-events-none pl-2.5 pr-1.5 py-1 flex flex-col justify-center overflow-hidden ${
                               sessionDragPreview.isDuplicate ? 'ring-2 ring-[#0b8043]/70' : ''
                             }`}
                             style={{

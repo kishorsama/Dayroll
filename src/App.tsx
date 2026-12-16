@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Plus } from 'lucide-react';
 import { BackupModal } from './components/BackupModal';
 import { DashboardView } from './components/DashboardView';
 import { GoToDateModal } from './components/GoToDateModal';
@@ -72,6 +73,25 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
+  const wasDesktopRef = useRef<boolean>(
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const desktopSidebarPrefRef = useRef<boolean>(sidebarOpen);
+
+  useEffect(() => {
+    const onResize = () => {
+      const isDesktop = window.innerWidth >= 1024;
+      if (wasDesktopRef.current && !isDesktop) {
+        // Auto-collapse sidebar when shrinking below desktop width so mobile drawer doesn't block screen
+        setSidebarOpen(false);
+      } else if (!wasDesktopRef.current && isDesktop) {
+        setSidebarOpen(desktopSidebarPrefRef.current);
+      }
+      wasDesktopRef.current = isDesktop;
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const [popoverState, setPopoverState] = useState<SessionPopoverState | null>(null);
   const [draftSelection, setDraftSelection] = useState<TimelineDraftSelection | null>(null);
@@ -453,7 +473,15 @@ export function App() {
         viewMode={viewMode}
         sidebarOpen={sidebarOpen}
         fileSync={fileSync}
-        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onToggleSidebar={() =>
+          setSidebarOpen((v) => {
+            const next = !v;
+            if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+              desktopSidebarPrefRef.current = next;
+            }
+            return next;
+          })
+        }
         onToday={handleToday}
         onPrevPeriod={handlePrevPeriod}
         onNextPeriod={handleNextPeriod}
@@ -557,6 +585,19 @@ export function App() {
           )}
         </main>
       </div>
+
+      {/* Floating + Log session FAB on narrow screens when sidebar is collapsed */}
+      {!sidebarOpen && viewMode !== 'dashboard' && (
+        <button
+          type="button"
+          onClick={() => openQuickCreate(todayStr)}
+          title="Log session (c)"
+          aria-label="Log session"
+          className="lg:hidden fixed right-4 bottom-5 z-30 w-14 h-14 rounded-2xl bg-white hover:bg-[#edf2fa] shadow-gcal-fab text-gcal-blueBright flex items-center justify-center transition-transform active:scale-95 border border-gcal-borderLight"
+        >
+          <Plus className="w-6 h-6" />
+        </button>
+      )}
 
       {/* Anchored Google Calendar-style Session Create/Edit Popover */}
       <SessionPopover

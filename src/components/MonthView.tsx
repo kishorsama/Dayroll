@@ -690,7 +690,7 @@ export function MonthView({
               left: `${overflowDay.anchorRect.left}px`,
               top: `${overflowDay.anchorRect.top}px`,
             }}
-            className="fixed z-40 w-[290px] max-h-[340px] flex flex-col rounded-[20px] bg-white shadow-gcal-popover ring-1 ring-black/[0.06] overflow-hidden"
+            className="fixed z-40 w-[min(290px,calc(100vw-24px))] max-h-[340px] flex flex-col rounded-[20px] bg-white shadow-gcal-popover ring-1 ring-black/[0.06] overflow-hidden"
           >
             <div className="px-4 pt-3 pb-2 border-b border-gcal-borderLight flex items-center justify-between gap-2 bg-gcal-shell/60">
               <div>

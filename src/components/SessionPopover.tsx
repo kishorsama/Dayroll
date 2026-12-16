@@ -374,7 +374,7 @@ function SessionPopoverContent({
         >
           {/* Date & Slot Type Preset */}
           <div className="grid grid-cols-2 gap-2">
-            <div>
+            <div className="min-w-0">
               <label className="block text-[11px] font-medium text-gcal-textMuted mb-1">
                 Date
               </label>
@@ -382,18 +382,18 @@ function SessionPopoverContent({
                 type="date"
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="w-full h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                className="w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
               />
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label className="block text-[11px] font-medium text-gcal-textMuted mb-1">
                 Slot preset
               </label>
               <select
                 value={slotTypeId}
                 onChange={(e) => handleSlotChange(e.target.value)}
-                className="w-full h-9 px-2 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                className="w-full min-w-0 h-9 px-2 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
               >
                 <option value="">Custom time</option>
                 {slotTypes.map((sl) => (
@@ -407,7 +407,7 @@ function SessionPopoverContent({
 
           {/* Start / End Time */}
           <div className="grid grid-cols-2 gap-2">
-            <div>
+            <div className="min-w-0">
               <label className="block text-[11px] font-medium text-gcal-textMuted mb-1">
                 Start time
               </label>
@@ -415,10 +415,10 @@ function SessionPopoverContent({
                 type="time"
                 value={startTime}
                 onChange={(e) => setStartTime(e.target.value)}
-                className="w-full h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                className="w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
               />
             </div>
-            <div>
+            <div className="min-w-0">
               <label className="block text-[11px] font-medium text-gcal-textMuted mb-1">
                 End time
               </label>
@@ -426,7 +426,7 @@ function SessionPopoverContent({
                 type="time"
                 value={endTime}
                 onChange={(e) => setEndTime(e.target.value)}
-                className="w-full h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
+                className="w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
               />
             </div>
           </div>

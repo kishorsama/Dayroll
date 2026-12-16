@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   BarChart3,
@@ -11,6 +12,7 @@ import {
   HelpCircle,
   Loader2,
   Menu,
+  MoreVertical,
   Settings,
 } from 'lucide-react';
 import type { FileSyncState } from '../db/fileSync';
@@ -35,6 +37,36 @@ interface TopBarProps {
   onRetryFileSync: () => void;
 }
 
+const MONTH_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+function formatCompactTitle(isMonth: boolean, anchorDate: Date, weekDates: Date[]): string {
+  if (isMonth || weekDates.length === 0) {
+    return `${MONTH_SHORT[anchorDate.getMonth()]} ${anchorDate.getFullYear()}`;
+  }
+  const first = weekDates[0];
+  const last = weekDates[weekDates.length - 1];
+  if (first.getMonth() === last.getMonth() && first.getFullYear() === last.getFullYear()) {
+    return `${MONTH_SHORT[first.getMonth()]} ${first.getFullYear()}`;
+  }
+  if (first.getFullYear() === last.getFullYear()) {
+    return `${MONTH_SHORT[first.getMonth()]}–${MONTH_SHORT[last.getMonth()]} ${last.getFullYear()}`;
+  }
+  return `${MONTH_SHORT[first.getMonth()]} ${String(first.getFullYear()).slice(-2)}–${MONTH_SHORT[last.getMonth()]} ${String(last.getFullYear()).slice(-2)}`;
+}
+
 export function TopBar({
   todayDate,
   anchorDate,
@@ -52,35 +84,47 @@ export function TopBar({
   onOpenShortcuts,
   onRetryFileSync,
 }: TopBarProps) {
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [moreMenuOpen]);
+
   const weekNum = weekDates[3] ? getISOWeekNumber(weekDates[3]) : getISOWeekNumber(todayDate);
   const isMonth = viewMode === 'month';
   const titleText = isMonth ? formatMonthYear(anchorDate) : formatWeekRangeTitle(weekDates);
+  const compactTitleText = formatCompactTitle(isMonth, anchorDate, weekDates);
   const prevLabel = isMonth ? 'Previous month' : 'Previous week';
   const nextLabel = isMonth ? 'Next month' : 'Next week';
 
   return (
-    <header className="h-16 px-3 sm:px-4 flex items-center justify-between gap-2 bg-gcal-shell shrink-0 select-none">
+    <header className="h-14 sm:h-16 px-2 sm:px-4 flex items-center justify-between gap-2 bg-gcal-shell shrink-0 select-none">
       {/* Left cluster: Hamburger + Calendar Logo + Today + Arrows + Month Title */}
-      <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
+      <div className="flex-1 min-w-0 flex items-center gap-1 sm:gap-2.5 overflow-hidden">
         <button
           type="button"
           onClick={onToggleSidebar}
           aria-expanded={sidebarOpen}
           aria-label="Toggle sidebar"
-          className="w-10 h-10 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors shrink-0"
+          className="w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors shrink-0"
         >
           <Menu className="w-5 h-5" />
         </button>
 
-        {/* GCal-style date tile icon + title */}
-        <div className="flex items-center gap-2.5 pr-1 sm:pr-4 shrink-0">
+        {/* GCal-style date tile icon + title (hidden on narrow windows to keep header spacious) */}
+        <div className="hidden md:flex items-center gap-2.5 pr-1 lg:pr-3 shrink-0">
           <div className="w-9 h-9 rounded-lg bg-white border border-gcal-border shadow-xs flex flex-col overflow-hidden">
             <div className="h-2.5 bg-gcal-blueBright w-full" />
             <div className="flex-1 flex items-center justify-center text-[13px] font-semibold text-gcal-blue leading-none tabular-nums">
               {todayDate.getDate()}
             </div>
           </div>
-          <span className="hidden md:inline text-[21px] text-[#3c4043] font-normal tracking-tight">
+          <span className="hidden xl:inline text-[21px] text-[#3c4043] font-normal tracking-tight">
             Attendance
           </span>
         </div>
@@ -90,7 +134,7 @@ export function TopBar({
           type="button"
           onClick={onToday}
           title="Today (t)"
-          className="h-9 px-3.5 sm:px-4 rounded-full border border-[#747775]/45 bg-transparent hover:bg-gcal-hover text-[13px] font-medium text-gcal-text transition-colors shrink-0"
+          className="h-8 sm:h-9 px-2.5 sm:px-4 rounded-full border border-[#747775]/45 bg-transparent hover:bg-gcal-hover text-[12px] sm:text-[13px] font-medium text-gcal-text transition-colors shrink-0"
         >
           Today
         </button>
@@ -101,49 +145,50 @@ export function TopBar({
             onClick={onPrevPeriod}
             aria-label={prevLabel}
             title={`${prevLabel} (k or p)`}
-            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+            className="w-7 h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
           >
-            <ChevronLeft className="w-5 h-5" />
+            <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
           <button
             type="button"
             onClick={onNextPeriod}
             aria-label={nextLabel}
             title={`${nextLabel} (j or n)`}
-            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+            className="w-7 h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
           >
-            <ChevronRight className="w-5 h-5" />
+            <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         </div>
 
         <div className="flex items-center gap-2 min-w-0">
-          <h1 className="text-[16px] sm:text-[21px] font-normal text-[#3c4043] truncate">
-            {titleText}
+          <h1 className="text-[15px] sm:text-[19px] lg:text-[21px] font-normal text-[#3c4043] truncate">
+            <span className="sm:hidden">{compactTitleText}</span>
+            <span className="hidden sm:inline">{titleText}</span>
           </h1>
           {!isMonth && (
-            <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded bg-gcal-surfaceAlt text-gcal-textMuted text-[11px] font-medium shrink-0">
+            <span className="hidden xl:inline-flex items-center px-2 py-0.5 rounded bg-gcal-surfaceAlt text-gcal-textMuted text-[11px] font-medium shrink-0">
               Week {weekNum}
             </span>
           )}
         </div>
       </div>
 
-      {/* Right cluster: File sync status, Backup, Settings, Segmented Grid/Summary Toggle */}
-      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+      {/* Right cluster: File sync status, Backup, Settings, Segmented View Toggle */}
+      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
         {fileSync.status === 'error' ? (
           <button
             type="button"
             onClick={onRetryFileSync}
             title={fileSync.error ?? 'Failed to save data/attendance.json — click to retry'}
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-red-50 text-red-700 border border-red-200 text-[11px] font-medium hover:bg-red-100 transition-colors"
+            className="inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-full bg-red-50 text-red-700 border border-red-200 text-[11px] font-medium hover:bg-red-100 transition-colors"
           >
             <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">Retry save</span>
+            <span className="hidden md:inline">Retry save</span>
           </button>
         ) : fileSync.status === 'saving' ? (
           <span
             title="Saving to data/attendance.json..."
-            className="hidden md:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-gcal-surfaceAlt text-gcal-textMuted text-[11px] font-medium"
+            className="hidden xl:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-gcal-surfaceAlt text-gcal-textMuted text-[11px] font-medium"
           >
             <Loader2 className="w-3.5 h-3.5 animate-spin text-gcal-blue" />
             <span>Saving…</span>
@@ -151,7 +196,7 @@ export function TopBar({
         ) : fileSync.status === 'synced' ? (
           <span
             title="Auto-saving to data/attendance.json"
-            className="hidden md:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-white border border-gcal-borderLight text-gcal-textMuted text-[11px] font-medium"
+            className="hidden xl:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-white border border-gcal-borderLight text-gcal-textMuted text-[11px] font-medium"
           >
             <HardDrive className="w-3.5 h-3.5 text-[#0b8043]" />
             <span>attendance.json</span>
@@ -163,7 +208,7 @@ export function TopBar({
           onClick={onOpenShortcuts}
           title="Keyboard shortcuts (?)"
           aria-label="Keyboard shortcuts"
-          className="w-9 h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+          className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
         >
           <HelpCircle className="w-[18px] h-[18px]" />
         </button>
@@ -173,7 +218,7 @@ export function TopBar({
           onClick={onOpenBackup}
           title="Backup & Restore (JSON / CSV)"
           aria-label="Backup and Restore"
-          className="w-9 h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+          className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
         >
           <Download className="w-[18px] h-[18px]" />
         </button>
@@ -183,75 +228,139 @@ export function TopBar({
           onClick={onOpenSettings}
           title="Manage Slots, Statuses & Preferences (s)"
           aria-label="Settings"
-          className="w-9 h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+          className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
         >
           <Settings className="w-[19px] h-[19px]" />
         </button>
+
+        {/* Compact overflow menu on extra-narrow (< 640px) windows */}
+        <div className="relative sm:hidden">
+          <button
+            type="button"
+            onClick={() => setMoreMenuOpen((v) => !v)}
+            aria-label="More options"
+            aria-expanded={moreMenuOpen}
+            className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+          >
+            <MoreVertical className="w-4 h-4" />
+          </button>
+
+          {moreMenuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setMoreMenuOpen(false)}
+                aria-hidden="true"
+              />
+              <div className="absolute right-0 top-10 z-50 w-52 rounded-2xl bg-white shadow-gcal-popover ring-1 ring-black/[0.06] py-1.5 text-[13px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenSettings();
+                  }}
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left text-gcal-text hover:bg-gcal-hover"
+                >
+                  <Settings className="w-4 h-4 text-gcal-textMuted" />
+                  <span>Settings &amp; Slots</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenBackup();
+                  }}
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left text-gcal-text hover:bg-gcal-hover"
+                >
+                  <Download className="w-4 h-4 text-gcal-textMuted" />
+                  <span>Backup &amp; Restore</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenShortcuts();
+                  }}
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left text-gcal-text hover:bg-gcal-hover"
+                >
+                  <HelpCircle className="w-4 h-4 text-gcal-textMuted" />
+                  <span>Keyboard shortcuts</span>
+                </button>
+              </div>
+            </>
+          )}
+        </div>
 
         {/* Google Calendar style segmented pill toggle */}
         <div
           role="tablist"
           aria-label="View mode"
-          className="inline-flex items-center rounded-full border border-[#747775]/45 overflow-hidden bg-transparent ml-1"
+          className="inline-flex items-center rounded-full border border-[#747775]/45 overflow-hidden bg-transparent ml-0.5 sm:ml-1"
         >
           <button
             type="button"
             role="tab"
             aria-selected={viewMode === 'grid'}
+            aria-label="Timeline view"
             onClick={() => onChangeView('grid')}
-            className={`h-9 px-3 sm:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors border-r border-[#747775]/45 ${
+            className={`h-8 sm:h-9 px-2.5 lg:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors border-r border-[#747775]/45 ${
               viewMode === 'grid'
                 ? 'bg-[#c2e7ff] text-[#001d35]'
                 : 'text-gcal-textMuted hover:bg-gcal-hover'
             }`}
             title="Horizontal Timeline (w or 1)"
           >
-            {viewMode === 'grid' ? (
-              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-            ) : (
-              <CalendarRange className="w-4 h-4" />
+            {viewMode === 'grid' && (
+              <Check className="hidden lg:block w-3.5 h-3.5 stroke-[2.5]" />
             )}
-            <span className="hidden sm:inline">Timeline</span>
+            <CalendarRange
+              className={`w-4 h-4 ${viewMode === 'grid' ? 'lg:hidden' : ''}`}
+            />
+            <span className="hidden lg:inline">Timeline</span>
           </button>
 
           <button
             type="button"
             role="tab"
             aria-selected={viewMode === 'month'}
+            aria-label="Month view"
             onClick={() => onChangeView('month')}
-            className={`h-9 px-3 sm:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors border-r border-[#747775]/45 ${
+            className={`h-8 sm:h-9 px-2.5 lg:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors border-r border-[#747775]/45 ${
               viewMode === 'month'
                 ? 'bg-[#c2e7ff] text-[#001d35]'
                 : 'text-gcal-textMuted hover:bg-gcal-hover'
             }`}
             title="Month view with daily attendance % (m or 2)"
           >
-            {viewMode === 'month' ? (
-              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-            ) : (
-              <CalendarDays className="w-4 h-4" />
+            {viewMode === 'month' && (
+              <Check className="hidden lg:block w-3.5 h-3.5 stroke-[2.5]" />
             )}
-            <span className="hidden sm:inline">Month</span>
+            <CalendarDays
+              className={`w-4 h-4 ${viewMode === 'month' ? 'lg:hidden' : ''}`}
+            />
+            <span className="hidden lg:inline">Month</span>
           </button>
 
           <button
             type="button"
             role="tab"
             aria-selected={viewMode === 'dashboard'}
+            aria-label="Summary view"
             onClick={() => onChangeView('dashboard')}
-            className={`h-9 px-3 sm:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors ${
+            className={`h-8 sm:h-9 px-2.5 lg:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors ${
               viewMode === 'dashboard'
                 ? 'bg-[#c2e7ff] text-[#001d35]'
                 : 'text-gcal-textMuted hover:bg-gcal-hover'
             }`}
             title="Attendance Summary (a or 3)"
           >
-            {viewMode === 'dashboard' ? (
-              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-            ) : (
-              <BarChart3 className="w-4 h-4" />
+            {viewMode === 'dashboard' && (
+              <Check className="hidden lg:block w-3.5 h-3.5 stroke-[2.5]" />
             )}
-            <span className="hidden sm:inline">Summary</span>
+            <BarChart3
+              className={`w-4 h-4 ${viewMode === 'dashboard' ? 'lg:hidden' : ''}`}
+            />
+            <span className="hidden lg:inline">Summary</span>
           </button>
         </div>
       </div>
