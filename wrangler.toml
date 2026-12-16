@@ -1,0 +1,8 @@
+name = "attendance-tracker"
+compatibility_date = "2026-12-01"
+pages_build_output_dir = "./dist"
+
+# Configure bindings in the Cloudflare Pages Dashboard -> Settings -> Bindings:
+# 1. D1 database binding named DB (e.g. linked to your attendance D1 database)
+# 2. Secret environment variable named SYNC_PASSCODE (your personal sync password)
+

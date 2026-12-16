@@ -17,6 +17,8 @@ vite.config.d.ts
 .env.*.local
 *.local
 data/*.tmp.*
+.dev.vars
+.wrangler/
 
 # OS & editor
 .DS_Store

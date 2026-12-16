@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Download, FileSpreadsheet, HardDrive, Upload, X } from 'lucide-react';
+import { Cloud, Download, FileSpreadsheet, HardDrive, Lock, Upload, X } from 'lucide-react';
 import { exportBackupData, importBackupData } from '../db/database';
 import { scheduleFileSync, type FileSyncState } from '../db/fileSync';
 import type { Session, SlotType, Status, Subject } from '../types';
@@ -13,6 +13,7 @@ interface BackupModalProps {
   statuses: Status[];
   slotTypes: SlotType[];
   onClose: () => void;
+  onOpenSyncModal: () => void;
 }
 
 export function BackupModal({
@@ -23,6 +24,7 @@ export function BackupModal({
   statuses,
   slotTypes,
   onClose,
+  onOpenSyncModal,
 }: BackupModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -133,17 +135,76 @@ export function BackupModal({
         </div>
 
         <div className="mb-4 px-3 py-2.5 rounded-xl bg-gcal-shell border border-gcal-borderLight flex items-start gap-2.5 text-[12px] text-gcal-textMuted">
-          <HardDrive
-            className={`w-4 h-4 mt-0.5 shrink-0 ${
-              fileSync.status === 'synced' || fileSync.status === 'saving'
-                ? 'text-[#0b8043]'
-                : fileSync.status === 'error'
-                  ? 'text-red-600'
-                  : 'text-gcal-textSubtle'
-            }`}
-          />
-          <div>
-            {fileSync.status === 'synced' || fileSync.status === 'saving' ? (
+          {fileSync.status === 'locked' ? (
+            <Lock className="w-4 h-4 mt-0.5 shrink-0 text-gcal-blue" />
+          ) : fileSync.storage === 'cloud' ? (
+            <Cloud
+              className={`w-4 h-4 mt-0.5 shrink-0 ${
+                fileSync.status === 'synced' || fileSync.status === 'saving'
+                  ? 'text-[#0b8043]'
+                  : fileSync.status === 'error' || fileSync.status === 'conflict'
+                    ? 'text-red-600'
+                    : 'text-gcal-textSubtle'
+              }`}
+            />
+          ) : (
+            <HardDrive
+              className={`w-4 h-4 mt-0.5 shrink-0 ${
+                fileSync.status === 'synced' || fileSync.status === 'saving'
+                  ? 'text-[#0b8043]'
+                  : fileSync.status === 'error'
+                    ? 'text-red-600'
+                    : 'text-gcal-textSubtle'
+              }`}
+            />
+          )}
+          <div className="min-w-0 flex-1">
+            {fileSync.status === 'locked' ? (
+              <>
+                <span className="font-medium text-gcal-text">Cloud sync is locked</span>
+                <p className="mt-0.5">
+                  Unlock with your passcode to sync your attendance across devices.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenSyncModal();
+                  }}
+                  className="mt-1.5 text-[12px] font-medium text-gcal-blue hover:underline"
+                >
+                  Unlock cloud sync →
+                </button>
+              </>
+            ) : fileSync.status === 'conflict' ? (
+              <>
+                <span className="font-medium text-amber-800">Sync conflict detected</span>
+                <p className="mt-0.5">
+                  This browser has offline edits while the cloud copy changed elsewhere.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenSyncModal();
+                  }}
+                  className="mt-1.5 text-[12px] font-medium text-gcal-blue hover:underline"
+                >
+                  Resolve conflict →
+                </button>
+              </>
+            ) : (fileSync.status === 'synced' || fileSync.status === 'saving') &&
+              fileSync.storage === 'cloud' ? (
+              <>
+                <span className="font-medium text-gcal-text">
+                  Auto-syncing with Cloudflare D1
+                </span>
+                <p className="mt-0.5">
+                  Every change saves to your cloud database and caches locally in
+                  IndexedDB. You can also export a snapshot or CSV anytime.
+                </p>
+              </>
+            ) : fileSync.status === 'synced' || fileSync.status === 'saving' ? (
               <>
                 <span className="font-medium text-gcal-text">
                   Auto-saving to <code className="font-mono">data/attendance.json</code>
@@ -156,7 +217,7 @@ export function BackupModal({
             ) : fileSync.status === 'error' ? (
               <>
                 <span className="font-medium text-red-700">
-                  File sync error: {fileSync.error}
+                  Sync error: {fileSync.error}
                 </span>
                 <p className="mt-0.5">
                   Your changes are safe in IndexedDB; export a JSON snapshot below if needed.
@@ -166,9 +227,8 @@ export function BackupModal({
               <>
                 <span className="font-medium text-gcal-text">Browser-only mode</span>
                 <p className="mt-0.5">
-                  Run via <code className="font-mono">npm run dev</code> or{' '}
-                  <code className="font-mono">npm start</code> to auto-save to{' '}
-                  <code className="font-mono">data/attendance.json</code>.
+                  Data is stored locally in this browser. Run locally or deploy with
+                  Cloudflare D1 to sync across devices.
                 </p>
               </>
             )}

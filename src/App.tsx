@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { BackupModal } from './components/BackupModal';
+import { CloudSyncModal } from './components/CloudSyncModal';
 import { DashboardView } from './components/DashboardView';
 import { GoToDateModal } from './components/GoToDateModal';
 import {
@@ -110,9 +111,25 @@ export function App() {
     tab: 'slots',
   });
   const [backupOpen, setBackupOpen] = useState(false);
+  const [cloudSyncOpen, setCloudSyncOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [goToDateOpen, setGoToDateOpen] = useState(false);
   const [undoToast, setUndoToast] = useState<UndoToastItem | null>(null);
+  const autoPromptedSyncRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (fileSync.status === 'conflict' && autoPromptedSyncRef.current !== 'conflict') {
+      autoPromptedSyncRef.current = 'conflict';
+      setCloudSyncOpen(true);
+    } else if (
+      fileSync.status === 'locked' &&
+      !fileSync.stayOfflineOptOut &&
+      autoPromptedSyncRef.current !== 'locked'
+    ) {
+      autoPromptedSyncRef.current = 'locked';
+      setCloudSyncOpen(true);
+    }
+  }, [fileSync.status, fileSync.stayOfflineOptOut]);
 
   const showUndo = useCallback((message: string, onUndo: () => Promise<void>) => {
     setUndoToast({ id: Date.now() + Math.random(), message, onUndo });
@@ -340,6 +357,7 @@ export function App() {
         popoverState ||
           manageState.open ||
           backupOpen ||
+          cloudSyncOpen ||
           shortcutsOpen ||
           goToDateOpen
       );
@@ -361,6 +379,9 @@ export function App() {
           } else if (goToDateOpen) {
             e.preventDefault();
             setGoToDateOpen(false);
+          } else if (cloudSyncOpen) {
+            e.preventDefault();
+            setCloudSyncOpen(false);
           } else if (backupOpen) {
             e.preventDefault();
             setBackupOpen(false);
@@ -477,6 +498,7 @@ export function App() {
   }, [
     anchorDate,
     backupOpen,
+    cloudSyncOpen,
     goToDateOpen,
     handleChangeView,
     handleNextPeriod,
@@ -517,6 +539,7 @@ export function App() {
         onOpenBackup={() => setBackupOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onRetryFileSync={() => void retryFileSync()}
+        onOpenSyncModal={() => setCloudSyncOpen(true)}
       />
 
       <div className="flex-1 min-h-0 flex gap-0 lg:gap-2 px-2 sm:px-3 pb-3">
@@ -715,6 +738,14 @@ export function App() {
         statuses={statuses}
         slotTypes={slotTypes}
         onClose={() => setBackupOpen(false)}
+        onOpenSyncModal={() => setCloudSyncOpen(true)}
+      />
+
+      {/* Cloud Sync Unlock / Conflict / Status Modal */}
+      <CloudSyncModal
+        open={cloudSyncOpen}
+        fileSync={fileSync}
+        onClose={() => setCloudSyncOpen(false)}
       />
 
       {/* Go to Date Modal (g) */}

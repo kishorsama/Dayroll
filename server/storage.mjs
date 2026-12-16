@@ -1,20 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-
-const MAX_BODY_BYTES = 10 * 1024 * 1024; // 10 MB
-
-function isValidPayload(data) {
-  return (
-    Boolean(data) &&
-    typeof data === 'object' &&
-    data.version === 1 &&
-    Array.isArray(data.subjects) &&
-    Array.isArray(data.statuses) &&
-    Array.isArray(data.slotTypes) &&
-    Array.isArray(data.sessions) &&
-    (data.semesters === undefined || Array.isArray(data.semesters))
-  );
-}
+import { isValidBackupPayload, MAX_BACKUP_BYTES } from '../shared/backupPayload.mjs';
 
 function sendJson(res, statusCode, body) {
   const json = JSON.stringify(body);
@@ -31,7 +17,7 @@ function readRequestBody(req) {
 
     req.on('data', (chunk) => {
       totalBytes += chunk.length;
-      if (totalBytes > MAX_BODY_BYTES) {
+      if (totalBytes > MAX_BACKUP_BYTES) {
         reject(new Error('Payload too large'));
         req.destroy();
         return;
@@ -69,7 +55,7 @@ export function createAttendanceFileHandler(rootDir) {
       try {
         const raw = await fs.readFile(dataFilePath, 'utf8');
         const data = JSON.parse(raw);
-        if (!isValidPayload(data)) {
+        if (!isValidBackupPayload(data)) {
           sendJson(res, 500, { error: 'Stored attendance.json has invalid schema.' });
           return;
         }
@@ -90,7 +76,7 @@ export function createAttendanceFileHandler(rootDir) {
       try {
         const text = await readRequestBody(req);
         const parsed = JSON.parse(text);
-        if (!isValidPayload(parsed)) {
+        if (!isValidBackupPayload(parsed)) {
           sendJson(res, 400, { error: 'Invalid attendance backup payload.' });
           return;
         }

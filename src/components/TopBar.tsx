@@ -7,10 +7,12 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Cloud,
   Download,
   HardDrive,
   HelpCircle,
   Loader2,
+  Lock,
   Menu,
   MoreVertical,
   Settings,
@@ -41,6 +43,7 @@ interface TopBarProps {
   onOpenBackup: () => void;
   onOpenShortcuts: () => void;
   onRetryFileSync: () => void;
+  onOpenSyncModal: () => void;
 }
 
 const MONTH_SHORT = [
@@ -89,6 +92,7 @@ export function TopBar({
   onOpenBackup,
   onOpenShortcuts,
   onRetryFileSync,
+  onOpenSyncModal,
 }: TopBarProps) {
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
@@ -192,11 +196,38 @@ export function TopBar({
 
       {/* Right cluster: File sync status, Backup, Settings, Segmented View Toggle */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-        {fileSync.status === 'error' ? (
+        {fileSync.status === 'locked' ? (
           <button
             type="button"
-            onClick={onRetryFileSync}
-            title={fileSync.error ?? 'Failed to save data/attendance.json — click to retry'}
+            onClick={onOpenSyncModal}
+            title="Unlock cloud sync with your passcode"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-gcal-blueTint/60 text-gcal-blue border border-gcal-blue/25 text-[11px] font-medium hover:bg-gcal-blueTint transition-colors"
+          >
+            <Lock className="w-3.5 h-3.5 shrink-0" />
+            <span>Unlock sync</span>
+          </button>
+        ) : fileSync.status === 'conflict' ? (
+          <button
+            type="button"
+            onClick={onOpenSyncModal}
+            title="Offline changes conflict with cloud — click to choose which to keep"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-amber-50 text-amber-800 border border-amber-300 text-[11px] font-medium hover:bg-amber-100 transition-colors"
+          >
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>Sync conflict</span>
+          </button>
+        ) : fileSync.status === 'error' ? (
+          <button
+            type="button"
+            onClick={
+              fileSync.storage === 'cloud' ? onOpenSyncModal : onRetryFileSync
+            }
+            title={
+              fileSync.error ??
+              (fileSync.storage === 'cloud'
+                ? 'Cloud sync error — click for details'
+                : 'Failed to save data/attendance.json — click to retry')
+            }
             className="inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-full bg-red-50 text-red-700 border border-red-200 text-[11px] font-medium hover:bg-red-100 transition-colors"
           >
             <AlertCircle className="w-3.5 h-3.5 shrink-0" />
@@ -204,20 +235,36 @@ export function TopBar({
           </button>
         ) : fileSync.status === 'saving' ? (
           <span
-            title="Saving to data/attendance.json..."
-            className="hidden xl:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-gcal-surfaceAlt text-gcal-textMuted text-[11px] font-medium"
+            title={
+              fileSync.storage === 'cloud'
+                ? 'Saving to Cloudflare D1...'
+                : 'Saving to data/attendance.json...'
+            }
+            className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-gcal-surfaceAlt text-gcal-textMuted text-[11px] font-medium"
           >
             <Loader2 className="w-3.5 h-3.5 animate-spin text-gcal-blue" />
             <span>Saving…</span>
           </span>
         ) : fileSync.status === 'synced' ? (
-          <span
-            title="Auto-saving to data/attendance.json"
-            className="hidden xl:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-white border border-gcal-borderLight text-gcal-textMuted text-[11px] font-medium"
-          >
-            <HardDrive className="w-3.5 h-3.5 text-[#0b8043]" />
-            <span>attendance.json</span>
-          </span>
+          fileSync.storage === 'cloud' ? (
+            <button
+              type="button"
+              onClick={onOpenSyncModal}
+              title="Synced with Cloudflare D1 — click to manage"
+              className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-white border border-gcal-borderLight text-gcal-textMuted hover:bg-gcal-hover text-[11px] font-medium transition-colors"
+            >
+              <Cloud className="w-3.5 h-3.5 text-[#0b8043]" />
+              <span className="hidden md:inline">Cloud synced</span>
+            </button>
+          ) : (
+            <span
+              title="Auto-saving to data/attendance.json"
+              className="hidden xl:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-white border border-gcal-borderLight text-gcal-textMuted text-[11px] font-medium"
+            >
+              <HardDrive className="w-3.5 h-3.5 text-[#0b8043]" />
+              <span>attendance.json</span>
+            </span>
+          )
         ) : null}
 
         <button
@@ -303,6 +350,19 @@ export function TopBar({
                   <HelpCircle className="w-4 h-4 text-gcal-textMuted" />
                   <span>Keyboard shortcuts</span>
                 </button>
+                {fileSync.storage === 'cloud' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onOpenSyncModal();
+                    }}
+                    className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left text-gcal-text hover:bg-gcal-hover"
+                  >
+                    <Cloud className="w-4 h-4 text-gcal-blue" />
+                    <span>Cloud Sync</span>
+                  </button>
+                )}
               </div>
             </>
           )}
