@@ -25,6 +25,7 @@ import {
   DEFAULT_SUBJECT_COLOR,
   getReadableTextColor,
   pickNextSubjectColor,
+  STATUS_CATEGORIES,
   STATUS_SWATCHES,
   SUBJECT_SWATCHES,
 } from '../utils/colors';
@@ -653,9 +654,11 @@ function SessionPopoverContent({
                     }}
                     className="h-8 px-1.5 rounded-lg border border-gcal-border bg-white text-[12px] focus:outline-none focus:border-gcal-blue"
                   >
-                    <option value="ATTENDED">Attended (+/+)</option>
-                    <option value="HELD_NOT_ATTENDED">Held Only (0/+)</option>
-                    <option value="EXCLUDED">Excluded (0/0)</option>
+                    {STATUS_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {CATEGORY_META[cat].label}
+                      </option>
+                    ))}
                   </select>
                 </div>
 

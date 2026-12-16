@@ -20,6 +20,7 @@ import {
   DEFAULT_SUBJECT_COLOR,
   getReadableTextColor,
   pickNextSubjectColor,
+  STATUS_CATEGORIES,
   STATUS_SWATCHES,
   SUBJECT_SWATCHES,
 } from '../utils/colors';
@@ -460,9 +461,11 @@ export function ManageModal({
                     }}
                     className="h-9 px-2.5 rounded-xl border border-gcal-border bg-white text-[13px] focus:outline-none focus:border-gcal-blue"
                   >
-                    <option value="ATTENDED">Attended (numerator + denominator)</option>
-                    <option value="HELD_NOT_ATTENDED">Held · Not Attended (denominator only)</option>
-                    <option value="EXCLUDED">Excluded (neither)</option>
+                    {STATUS_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {CATEGORY_META[cat].label}
+                      </option>
+                    ))}
                   </select>
                 </div>
 

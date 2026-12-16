@@ -46,17 +46,23 @@ export const CATEGORY_DEFAULT_COLOR: Record<StatusCategory, string> = {
   EXCLUDED: '#80868b',
 };
 
+export const STATUS_CATEGORIES: readonly StatusCategory[] = [
+  'ATTENDED',
+  'HELD_NOT_ATTENDED',
+  'EXCLUDED',
+];
+
 export const CATEGORY_META: Record<
   StatusCategory,
   { label: string; shortDesc: string }
 > = {
   ATTENDED: {
     label: 'Attended',
-    shortDesc: 'Counts toward numerator & denominator',
+    shortDesc: 'Counts as attended in percentage (e.g. Present)',
   },
   HELD_NOT_ATTENDED: {
     label: 'Held · Not Attended',
-    shortDesc: 'Counts toward denominator only (e.g. Absent)',
+    shortDesc: 'Counts as missed in percentage (e.g. Absent)',
   },
   EXCLUDED: {
     label: 'Excluded',
