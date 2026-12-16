@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {
   autoUpdate,
   flip,
@@ -34,6 +34,7 @@ interface SessionPopoverProps {
   statuses: Status[];
   slotTypes: SlotType[];
   onClose: () => void;
+  onDraftChange?: (draft: { date: string; start_time: string; end_time: string }) => void;
   onSave: (payload: {
     id?: string;
     date: string;
@@ -54,27 +55,59 @@ interface SessionPopoverProps {
   }) => Promise<Status>;
 }
 
-export function SessionPopover({
+export function SessionPopover(props: SessionPopoverProps) {
+  if (!props.state) return null;
+  const openKey = `${props.state.mode}:${props.state.session?.id ?? ''}:${props.state.date}:${props.state.start_time}:${props.state.end_time}:${props.state.anchorRect.left}:${props.state.anchorRect.top}`;
+  return <SessionPopoverContent key={openKey} {...props} state={props.state} />;
+}
+
+type SessionPopoverContentProps = Omit<SessionPopoverProps, 'state'> & {
+  state: SessionPopoverState;
+};
+
+function SessionPopoverContent({
   state,
   subjects,
   statuses,
   slotTypes,
   onClose,
+  onDraftChange,
   onSave,
   onDelete,
   onQuickCreateSubject,
   onQuickCreateStatus,
-}: SessionPopoverProps) {
-  const [date, setDate] = useState('');
-  const [startTime, setStartTime] = useState('09:00');
-  const [endTime, setEndTime] = useState('10:00');
-  const [slotTypeId, setSlotTypeId] = useState<string>('');
-  const [customWeightMode, setCustomWeightMode] = useState<WeightingMode>('PER_HOUR');
-  const [subjectId, setSubjectId] = useState<string>('');
-  const [statusId, setStatusId] = useState<string>('');
-  const [points, setPoints] = useState<string>('1');
-  const [pointsOverridden, setPointsOverridden] = useState(false);
-  const [note, setNote] = useState('');
+}: SessionPopoverContentProps) {
+  const isEdit = state.mode === 'edit' && Boolean(state.session);
+  const editSession = state.session;
+
+  const initialSlotId = isEdit ? editSession?.slot_type_id ?? '' : state.slot_type_id ?? '';
+  const initialSlot = slotTypes.find((sl) => sl.id === initialSlotId);
+  const initialStart = isEdit ? editSession!.start_time : state.start_time;
+  const initialEnd = isEdit ? editSession!.end_time : state.end_time;
+  const initialWeightMode: WeightingMode = initialSlot
+    ? initialSlot.weighting_mode
+    : 'PER_HOUR';
+
+  const [date, setDate] = useState(() => (isEdit ? editSession!.date : state.date));
+  const [startTime, setStartTime] = useState(initialStart);
+  const [endTime, setEndTime] = useState(initialEnd);
+  const [slotTypeId, setSlotTypeId] = useState<string>(initialSlotId);
+  const [customWeightMode, setCustomWeightMode] = useState<WeightingMode>(initialWeightMode);
+  const [subjectId, setSubjectId] = useState<string>(() =>
+    isEdit
+      ? editSession!.subject_id
+      : subjects.find((s) => s.disabled_mode === 'none')?.id ?? subjects[0]?.id ?? ''
+  );
+  const [statusId, setStatusId] = useState<string>(() =>
+    isEdit ? editSession!.status_id : statuses[0]?.id ?? ''
+  );
+  const [points, setPoints] = useState<string>(() =>
+    isEdit
+      ? String(editSession!.points)
+      : String(computeDefaultPoints(initialWeightMode, initialStart, initialEnd))
+  );
+  const [pointsOverridden, setPointsOverridden] = useState(isEdit);
+  const [note, setNote] = useState(() => (isEdit ? editSession?.note ?? '' : ''));
   const [error, setError] = useState('');
 
   // Inline quick-add subject
@@ -101,42 +134,6 @@ export function SessionPopover({
     [effectiveWeightMode, startTime, endTime]
   );
 
-  useEffect(() => {
-    if (!state) return;
-    setError('');
-    setShowAddSubject(false);
-    setShowAddStatus(false);
-    setNewSubjName('');
-    setNewStatusLabel('');
-
-    if (state.mode === 'edit' && state.session) {
-      const s = state.session;
-      setDate(s.date);
-      setStartTime(s.start_time);
-      setEndTime(s.end_time);
-      setSlotTypeId(s.slot_type_id ?? '');
-      setSubjectId(s.subject_id);
-      setStatusId(s.status_id);
-      setPoints(String(s.points));
-      setPointsOverridden(true);
-      setNote(s.note ?? '');
-    } else {
-      setDate(state.date);
-      setStartTime(state.start_time);
-      setEndTime(state.end_time);
-      const initSlotId = state.slot_type_id ?? '';
-      setSlotTypeId(initSlotId);
-      const initSlot = slotTypes.find((sl) => sl.id === initSlotId);
-      const mode: WeightingMode = initSlot ? initSlot.weighting_mode : 'PER_HOUR';
-      setCustomWeightMode(mode);
-      setPoints(String(computeDefaultPoints(mode, state.start_time, state.end_time)));
-      setPointsOverridden(false);
-      setSubjectId(subjects.find((s) => s.disabled_mode === 'none')?.id ?? subjects[0]?.id ?? '');
-      setStatusId(statuses[0]?.id ?? '');
-      setNote('');
-    }
-  }, [state]);
-
   // Keep auto-points synced when not manually overridden
   useEffect(() => {
     if (!pointsOverridden) {
@@ -144,20 +141,16 @@ export function SessionPopover({
     }
   }, [autoPoints, pointsOverridden]);
 
-  const { refs, floatingStyles, context } = useFloating({
-    open: Boolean(state),
-    onOpenChange: (open) => {
-      if (!open) onClose();
-    },
-    placement: 'bottom-start',
-    middleware: [offset(8), flip({ padding: 16 }), shift({ padding: 16 })],
-    whileElementsMounted: autoUpdate,
-  });
-
+  // Keep timeline draft preview synced while create popover is open
   useEffect(() => {
-    if (!state) return;
+    if (state.mode === 'create' && onDraftChange && date) {
+      onDraftChange({ date, start_time: startTime, end_time: endTime });
+    }
+  }, [state.mode, date, startTime, endTime, onDraftChange]);
+
+  const virtualReference = useMemo(() => {
     const { left, top, width, height } = state.anchorRect;
-    refs.setReference({
+    return {
       getBoundingClientRect: () => ({
         x: left,
         y: top,
@@ -168,13 +161,33 @@ export function SessionPopover({
         width,
         height,
       }),
-    });
-  }, [state, refs]);
+    };
+  }, [state.anchorRect]);
 
-  const dismiss = useDismiss(context);
+  const { refs, floatingStyles, context, isPositioned } = useFloating({
+    open: true,
+    onOpenChange: (open) => {
+      if (!open) onClose();
+    },
+    strategy: 'fixed',
+    placement: 'bottom-start',
+    middleware: [
+      offset(8),
+      flip({
+        fallbackPlacements: ['top-start', 'right-start', 'left-start', 'bottom-end', 'top-end'],
+        padding: 16,
+      }),
+      shift({ padding: 16, crossAxis: true }),
+    ],
+    whileElementsMounted: autoUpdate,
+  });
+
+  useLayoutEffect(() => {
+    refs.setPositionReference(virtualReference);
+  }, [refs, virtualReference]);
+
+  const dismiss = useDismiss(context, { outsidePressEvent: 'pointerdown' });
   const { getFloatingProps } = useInteractions([dismiss]);
-
-  if (!state) return null;
 
   const handleSlotChange = (id: string) => {
     setSlotTypeId(id);
@@ -240,12 +253,18 @@ export function SessionPopover({
     <>
       <div
         className="fixed inset-0 z-40 bg-black/15 sm:bg-transparent"
-        onClick={onClose}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
         aria-hidden="true"
       />
       <div
         ref={refs.setFloating}
-        style={floatingStyles}
+        style={{
+          ...floatingStyles,
+          visibility: isPositioned ? 'visible' : 'hidden',
+        }}
         {...getFloatingProps()}
         className="z-50 w-[min(94vw,410px)] max-h-[88vh] overflow-y-auto gcal-scroll rounded-[24px] bg-[#f0f4f9] shadow-gcal-popover border border-gcal-border p-4 max-sm:fixed max-sm:!left-1/2 max-sm:!top-1/2 max-sm:!-translate-x-1/2 max-sm:!-translate-y-1/2 max-sm:!transform"
       >

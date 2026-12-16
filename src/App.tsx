@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BackupModal } from './components/BackupModal';
 import { DashboardView } from './components/DashboardView';
 import { DisableSubjectModal } from './components/DisableSubjectModal';
-import { HorizontalTimeline } from './components/HorizontalTimeline';
+import {
+  HorizontalTimeline,
+  type TimelineDraftSelection,
+} from './components/HorizontalTimeline';
 import { ManageModal, type ManageTab } from './components/ManageModal';
 import { SessionPopover, type SessionPopoverState } from './components/SessionPopover';
 import { Sidebar } from './components/Sidebar';
@@ -53,6 +56,7 @@ export function App() {
   );
 
   const [popoverState, setPopoverState] = useState<SessionPopoverState | null>(null);
+  const [draftSelection, setDraftSelection] = useState<TimelineDraftSelection | null>(null);
   const [disablingSubject, setDisablingSubject] = useState<Subject | null>(null);
   const [manageState, setManageState] = useState<{ open: boolean; tab: ManageTab }>({
     open: false,
@@ -65,13 +69,27 @@ export function App() {
     [anchorDate, settings.week_starts_on]
   );
 
+  const handleDraftChange = useCallback((draft: TimelineDraftSelection) => {
+    setDraftSelection((prev) =>
+      prev &&
+      prev.date === draft.date &&
+      prev.start_time === draft.start_time &&
+      prev.end_time === draft.end_time
+        ? prev
+        : draft
+    );
+  }, []);
+
   const openQuickCreate = (targetDateStr = formatLocalDate(anchorDate)) => {
     const firstSlot = slotTypes[0];
+    const start_time = firstSlot ? firstSlot.start_time : '09:00';
+    const end_time = firstSlot ? firstSlot.end_time : '10:00';
+    setDraftSelection({ date: targetDateStr, start_time, end_time });
     setPopoverState({
       mode: 'create',
       date: targetDateStr,
-      start_time: firstSlot ? firstSlot.start_time : '09:00',
-      end_time: firstSlot ? firstSlot.end_time : '10:00',
+      start_time,
+      end_time,
       slot_type_id: firstSlot?.id ?? null,
       anchorRect: {
         left: typeof window !== 'undefined' ? Math.min(280, window.innerWidth / 2) : 200,
@@ -141,7 +159,13 @@ export function App() {
               subjectMap={subjectMap}
               statusMap={statusMap}
               slotTypes={slotTypes}
-              onRequestCreate={(req) =>
+              draftSelection={popoverState?.mode === 'create' ? draftSelection : null}
+              onRequestCreate={(req) => {
+                setDraftSelection({
+                  date: req.date,
+                  start_time: req.start_time,
+                  end_time: req.end_time,
+                });
                 setPopoverState({
                   mode: 'create',
                   date: req.date,
@@ -149,9 +173,10 @@ export function App() {
                   end_time: req.end_time,
                   slot_type_id: req.slot_type_id,
                   anchorRect: req.anchorRect,
-                })
-              }
-              onRequestEdit={(req) =>
+                });
+              }}
+              onRequestEdit={(req) => {
+                setDraftSelection(null);
                 setPopoverState({
                   mode: 'edit',
                   session: req.session,
@@ -160,8 +185,8 @@ export function App() {
                   end_time: req.session.end_time,
                   slot_type_id: req.session.slot_type_id,
                   anchorRect: req.anchorRect,
-                })
-              }
+                });
+              }}
             />
           ) : (
             <DashboardView
@@ -186,7 +211,11 @@ export function App() {
         subjects={subjects}
         statuses={statuses}
         slotTypes={slotTypes}
-        onClose={() => setPopoverState(null)}
+        onClose={() => {
+          setPopoverState(null);
+          setDraftSelection(null);
+        }}
+        onDraftChange={handleDraftChange}
         onSave={async (payload) => {
           await saveSession(payload);
         }}

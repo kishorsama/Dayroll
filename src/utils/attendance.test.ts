@@ -7,9 +7,12 @@ import {
 } from './attendance';
 import {
   computeDefaultPoints,
+  computeDragRange,
+  formatDurationCompact,
   formatLocalDate,
   packDaySessions,
   parseLocalDate,
+  snapMinutes,
 } from './time';
 
 const subjects: Subject[] = [
@@ -138,6 +141,31 @@ describe('attendance calculation engine', () => {
     expect(a.lane).not.toBe(b.lane);
     expect(c.laneCount).toBe(1);
     expect(c.lane).toBe(0);
+  });
+
+  it('computes snapped forward and backward drag time ranges', () => {
+    expect(snapMinutes(492, 15, 'floor')).toBe(480); // 08:12 -> 08:00
+    expect(snapMinutes(503, 15, 'round')).toBe(510); // 08:23 -> 08:30
+
+    // Forward drag 08:15 -> 10:15
+    expect(computeDragRange(495, 615, 420, 1200)).toEqual({
+      startMinutes: 495,
+      endMinutes: 615,
+    });
+    // Backward drag 10:30 -> 08:30
+    expect(computeDragRange(630, 510, 420, 1200)).toEqual({
+      startMinutes: 510,
+      endMinutes: 630,
+    });
+    // Zero-length drag enforces minimum 15-min span
+    expect(computeDragRange(540, 540, 420, 1200)).toEqual({
+      startMinutes: 540,
+      endMinutes: 555,
+    });
+
+    expect(formatDurationCompact(495, 615)).toBe('2h');
+    expect(formatDurationCompact(540, 630)).toBe('1h 30m');
+    expect(formatDurationCompact(540, 585)).toBe('45m');
   });
 });
 

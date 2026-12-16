@@ -104,6 +104,56 @@ export function minutesToTime(totalMinutes: number): string {
   return `${pad2(h)}:${pad2(m)}`;
 }
 
+export function snapMinutes(
+  rawMinutes: number,
+  step = 15,
+  mode: 'floor' | 'round' = 'floor'
+): number {
+  if (mode === 'round') {
+    return Math.round(rawMinutes / step) * step;
+  }
+  return Math.floor(rawMinutes / step) * step;
+}
+
+export function computeDragRange(
+  anchorMinutes: number,
+  currentMinutes: number,
+  minBoundMinutes: number,
+  maxBoundMinutes: number,
+  step = 15
+): { startMinutes: number; endMinutes: number } {
+  const clampedAnchor = Math.max(
+    minBoundMinutes,
+    Math.min(maxBoundMinutes - step, anchorMinutes)
+  );
+  const clampedCurrent = Math.max(
+    minBoundMinutes,
+    Math.min(maxBoundMinutes, currentMinutes)
+  );
+
+  let startMinutes = Math.min(clampedAnchor, clampedCurrent);
+  let endMinutes = Math.max(clampedAnchor, clampedCurrent);
+
+  if (endMinutes - startMinutes < step) {
+    if (clampedCurrent >= clampedAnchor) {
+      endMinutes = Math.min(maxBoundMinutes, startMinutes + step);
+    } else {
+      startMinutes = Math.max(minBoundMinutes, endMinutes - step);
+    }
+  }
+
+  return { startMinutes, endMinutes };
+}
+
+export function formatDurationCompact(startMinutes: number, endMinutes: number): string {
+  const diff = Math.max(0, endMinutes - startMinutes);
+  const hrs = Math.floor(diff / 60);
+  const mins = diff % 60;
+  if (hrs > 0 && mins > 0) return `${hrs}h ${mins}m`;
+  if (hrs > 0) return `${hrs}h`;
+  return `${mins}m`;
+}
+
 export function computeDurationHours(startTime: string, endTime: string): number {
   const start = parseTimeToMinutes(startTime);
   const end = parseTimeToMinutes(endTime);

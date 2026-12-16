@@ -1,16 +1,25 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { Session, SlotType, Status, Subject } from '../types';
 import { formatPoints, isSessionExcludedBySubject } from '../utils/attendance';
 import { getReadableTextColor } from '../utils/colors';
 import {
+  computeDragRange,
   findMatchingSlotType,
+  formatDurationCompact,
   formatLocalDate,
   formatWeekdayShort,
   minutesToTime,
   packDaySessions,
   parseTimeToMinutes,
+  snapMinutes,
 } from '../utils/time';
+
+export interface TimelineDraftSelection {
+  date: string;
+  start_time: string;
+  end_time: string;
+}
 
 export interface TimelineCreateRequest {
   date: string;
@@ -34,6 +43,7 @@ interface HorizontalTimelineProps {
   subjectMap: Map<string, Subject>;
   statusMap: Map<string, Status>;
   slotTypes: SlotType[];
+  draftSelection?: TimelineDraftSelection | null;
   onRequestCreate: (req: TimelineCreateRequest) => void;
   onRequestEdit: (req: TimelineEditRequest) => void;
 }
@@ -47,20 +57,25 @@ export function HorizontalTimeline({
   subjectMap,
   statusMap,
   slotTypes,
+  draftSelection,
   onRequestCreate,
   onRequestEdit,
 }: HorizontalTimelineProps) {
   const [now, setNow] = useState(() => new Date());
-  const [hoverGhost, setHoverGhost] = useState<{
+  const [dragPreview, setDragPreview] = useState<{
     dateStr: string;
     startMin: number;
     endMin: number;
-    label?: string;
   } | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 60000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      cleanupDragRef.current?.();
+    };
   }, []);
 
   // Automatically widen visible window if any session or slotType in the current week extends outside settings
@@ -103,13 +118,17 @@ export function HorizontalTimeline({
 
   const minTimelineWidthPx = Math.max(760, (endHour - startHour) * 72);
 
+  const clientXToRawMinutes = (clientX: number, rect: DOMRect): number => {
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    return startTotalMin + ratio * totalMinutes;
+  };
+
   const computeClickWindow = (
     clientX: number,
     rect: DOMRect
   ): { startMin: number; endMin: number; slot?: SlotType } => {
-    const ratio = Math.max(0, Math.min(0.999, (clientX - rect.left) / rect.width));
-    const rawMin = startTotalMin + ratio * totalMinutes;
-    const snappedMin = Math.floor(rawMin / 15) * 15;
+    const rawMin = clientXToRawMinutes(clientX, rect);
+    const snappedMin = snapMinutes(rawMin, 15, 'floor');
     const matchedSlot = findMatchingSlotType(slotTypes, rawMin);
     if (matchedSlot) {
       return {
@@ -121,6 +140,125 @@ export function HorizontalTimeline({
     const clampedStart = Math.max(startTotalMin, Math.min(endTotalMin - 30, snappedMin));
     const clampedEnd = Math.min(endTotalMin, clampedStart + 60);
     return { startMin: clampedStart, endMin: clampedEnd };
+  };
+
+  const makeSelectionRect = (
+    rect: DOMRect,
+    selStartMin: number,
+    selEndMin: number
+  ) => {
+    const left = rect.left + ((selStartMin - startTotalMin) / totalMinutes) * rect.width;
+    const width = Math.max(
+      24,
+      ((selEndMin - selStartMin) / totalMinutes) * rect.width
+    );
+    return {
+      left,
+      top: rect.top,
+      width,
+      height: rect.height,
+    };
+  };
+
+  const handleCanvasPointerDown = (
+    e: React.PointerEvent<HTMLDivElement>,
+    dateStr: string
+  ) => {
+    // Only drag-select with primary mouse button; touch screens keep native horizontal scroll + tap onClick
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    e.preventDefault();
+    cleanupDragRef.current?.();
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const startClientX = e.clientX;
+    const rawStartMin = clientXToRawMinutes(e.clientX, rect);
+    const anchorMin = Math.max(
+      startTotalMin,
+      Math.min(endTotalMin - 15, snapMinutes(rawStartMin, 15, 'floor'))
+    );
+
+    let hasDragged = false;
+    let currentRange = {
+      startMinutes: anchorMin,
+      endMinutes: Math.min(endTotalMin, anchorMin + 60),
+    };
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      if (!hasDragged && Math.abs(moveEvent.clientX - startClientX) >= 5) {
+        hasDragged = true;
+      }
+      if (!hasDragged) return;
+
+      const rawMoveMin = clientXToRawMinutes(moveEvent.clientX, rect);
+      const snappedMoveMin = snapMinutes(rawMoveMin, 15, 'round');
+      currentRange = computeDragRange(
+        anchorMin,
+        snappedMoveMin,
+        startTotalMin,
+        endTotalMin,
+        15
+      );
+      setDragPreview({
+        dateStr,
+        startMin: currentRange.startMinutes,
+        endMin: currentRange.endMinutes,
+      });
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      cleanupDragRef.current = null;
+    };
+
+    const onPointerCancel = () => {
+      cleanup();
+      setDragPreview(null);
+    };
+
+    const onPointerUp = (upEvent: PointerEvent) => {
+      cleanup();
+      setDragPreview(null);
+      suppressNextClickRef.current = true;
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 0);
+
+      if (hasDragged) {
+        const startStr = minutesToTime(currentRange.startMinutes);
+        const endStr = minutesToTime(currentRange.endMinutes);
+        const exactSlot = slotTypes.find(
+          (sl) => sl.start_time === startStr && sl.end_time === endStr
+        );
+        onRequestCreate({
+          date: dateStr,
+          start_time: startStr,
+          end_time: endStr,
+          slot_type_id: exactSlot?.id ?? null,
+          anchorRect: makeSelectionRect(
+            rect,
+            currentRange.startMinutes,
+            currentRange.endMinutes
+          ),
+        });
+        return;
+      }
+
+      const win = computeClickWindow(upEvent.clientX, rect);
+      onRequestCreate({
+        date: dateStr,
+        start_time: minutesToTime(win.startMin),
+        end_time: minutesToTime(win.endMin),
+        slot_type_id: win.slot?.id ?? null,
+        anchorRect: makeSelectionRect(rect, win.startMin, win.endMin),
+      });
+    };
+
+    cleanupDragRef.current = cleanup;
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
   };
 
   return (
@@ -268,21 +406,13 @@ export function HorizontalTimeline({
 
                   {/* Proportional Timeline Canvas for this Day */}
                   <div
-                    className="flex-1 relative cursor-pointer"
-                    onMouseMove={(e) => {
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      const win = computeClickWindow(e.clientX, rect);
-                      setHoverGhost({
-                        dateStr,
-                        startMin: win.startMin,
-                        endMin: win.endMin,
-                        label: win.slot?.name,
-                      });
-                    }}
-                    onMouseLeave={() => {
-                      setHoverGhost((prev) => (prev?.dateStr === dateStr ? null : prev));
-                    }}
+                    className="flex-1 relative cursor-pointer select-none"
+                    onPointerDown={(e) => handleCanvasPointerDown(e, dateStr)}
                     onClick={(e) => {
+                      if (suppressNextClickRef.current) {
+                        suppressNextClickRef.current = false;
+                        return;
+                      }
                       const rect = e.currentTarget.getBoundingClientRect();
                       const win = computeClickWindow(e.clientX, rect);
                       onRequestCreate({
@@ -290,12 +420,7 @@ export function HorizontalTimeline({
                         start_time: minutesToTime(win.startMin),
                         end_time: minutesToTime(win.endMin),
                         slot_type_id: win.slot?.id ?? null,
-                        anchorRect: {
-                          left: e.clientX,
-                          top: e.clientY,
-                          width: 1,
-                          height: 1,
-                        },
+                        anchorRect: makeSelectionRect(rect, win.startMin, win.endMin),
                       });
                     }}
                   >
@@ -339,20 +464,47 @@ export function HorizontalTimeline({
                       );
                     })}
 
-                    {/* Hover Ghost Preview (GCal click target hint) */}
-                    {hoverGhost?.dateStr === dateStr && (
-                      <div
-                        className="absolute top-1.5 bottom-1.5 rounded-lg border border-dashed border-gcal-blueBright/45 bg-gcal-blueTint/25 pointer-events-none flex items-center px-2 overflow-hidden"
-                        style={{
-                          left: `${((Math.max(startTotalMin, hoverGhost.startMin) - startTotalMin) / totalMinutes) * 100}%`,
-                          width: `${((Math.min(endTotalMin, hoverGhost.endMin) - Math.max(startTotalMin, hoverGhost.startMin)) / totalMinutes) * 100}%`,
-                        }}
-                      >
-                        <span className="text-[11px] text-gcal-blue/80 font-medium truncate">
-                          + {hoverGhost.label ?? `${minutesToTime(hoverGhost.startMin)}–${minutesToTime(hoverGhost.endMin)}`}
-                        </span>
-                      </div>
-                    )}
+                    {/* Active Drag Selection or Open Create Draft Block (Google Calendar style) */}
+                    {(() => {
+                      const activeSelection =
+                        dragPreview && dragPreview.dateStr === dateStr
+                          ? dragPreview
+                          : !dragPreview && draftSelection && draftSelection.date === dateStr
+                            ? {
+                                dateStr,
+                                startMin: parseTimeToMinutes(draftSelection.start_time),
+                                endMin: parseTimeToMinutes(draftSelection.end_time),
+                              }
+                            : null;
+                      if (!activeSelection) return null;
+                      const selStart = Math.max(startTotalMin, activeSelection.startMin);
+                      const selEnd = Math.min(endTotalMin, activeSelection.endMin);
+                      if (selEnd <= selStart) return null;
+
+                      const leftPct = ((selStart - startTotalMin) / totalMinutes) * 100;
+                      const widthPct = Math.max(
+                        ((selEnd - selStart) / totalMinutes) * 100,
+                        2
+                      );
+
+                      return (
+                        <div
+                          className="absolute top-1.5 bottom-1.5 z-20 rounded-[6px] bg-[#039be5]/90 text-white shadow-md ring-2 ring-[#0b57d0]/30 pointer-events-none px-2 py-1 flex flex-col justify-center overflow-hidden"
+                          style={{
+                            left: `calc(${leftPct}% + 2px)`,
+                            width: `calc(${widthPct}% - 4px)`,
+                          }}
+                        >
+                          <div className="text-[12px] font-medium leading-tight truncate">
+                            (New session)
+                          </div>
+                          <div className="text-[10px] opacity-95 truncate leading-tight mt-0.5 tabular-nums">
+                            {minutesToTime(selStart)}–{minutesToTime(selEnd)} ·{' '}
+                            {formatDurationCompact(selStart, selEnd)}
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {/* Current-time vertical red line on Today's row */}
                     {isToday && showNowLine && (
@@ -389,10 +541,7 @@ export function HorizontalTimeline({
                         <button
                           key={session.id}
                           type="button"
-                          onMouseMove={(e) => {
-                            e.stopPropagation();
-                            setHoverGhost(null);
-                          }}
+                          onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
                             const rect = e.currentTarget.getBoundingClientRect();
