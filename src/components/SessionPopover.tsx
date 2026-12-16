@@ -642,7 +642,7 @@ function SessionPopoverContent({
                     type="text"
                     value={newStatusLabel}
                     onChange={(e) => setNewStatusLabel(e.target.value)}
-                    placeholder="Label (e.g. AB, AAI-PR)"
+                    placeholder="Label (e.g. Present, Absent, Off)"
                     className="h-8 px-2 rounded-lg border border-gcal-border bg-white text-[12px] focus:outline-none focus:border-gcal-blue"
                   />
                   <select

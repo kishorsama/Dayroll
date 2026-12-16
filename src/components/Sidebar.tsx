@@ -5,7 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Cloud,
-  Download,
+  DatabaseBackup,
   HelpCircle,
   MoreVertical,
   Plus,
@@ -404,7 +404,7 @@ export function Sidebar({
           <div className="mt-1 px-2 flex flex-wrap gap-1.5">
             {statuses.length === 0 ? (
               <p className="text-[12px] text-gcal-textSubtle py-1">
-                No statuses yet. Add labels like P, AB, H in Settings or when logging.
+                No statuses yet. Add labels like Present, Absent, Off in Settings or when logging.
               </p>
             ) : (
               statuses.map((st) => (
@@ -431,7 +431,7 @@ export function Sidebar({
       <div className="sm:hidden mt-2 pt-3 border-t border-gcal-borderLight space-y-0.5">
         {[
           { label: 'Settings & Slots', Icon: Settings, onClick: onOpenSettings },
-          { label: 'Backup & Restore', Icon: Download, onClick: onOpenBackup },
+          { label: 'Backup & Restore', Icon: DatabaseBackup, onClick: onOpenBackup },
           { label: 'Keyboard shortcuts', Icon: HelpCircle, onClick: onOpenShortcuts },
         ].map(({ label, Icon, onClick }) => (
           <button

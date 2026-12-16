@@ -7,7 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Cloud,
-  Download,
+  DatabaseBackup,
   HardDrive,
   HelpCircle,
   Loader2,
@@ -277,7 +277,7 @@ export function TopBar({
           aria-label="Backup and Restore"
           className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
         >
-          <Download className="w-[18px] h-[18px]" />
+          <DatabaseBackup className="w-[18px] h-[18px]" />
         </button>
 
         <button

@@ -35,6 +35,15 @@
   background: #bdc1c6;
 }
 
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 @keyframes gcal-slide-next {
   from {
     opacity: 0.2;
