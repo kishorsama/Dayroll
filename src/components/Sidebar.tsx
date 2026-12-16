@@ -4,10 +4,15 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Cloud,
+  Download,
+  HelpCircle,
   MoreVertical,
   Plus,
+  Settings,
   SlidersHorizontal,
 } from 'lucide-react';
+import type { FileSyncState } from '../db/fileSync';
 import type { Semester, Status, Subject } from '../types';
 import type { AttendanceSummary } from '../utils/attendance';
 import { formatPercentage, formatPoints, getAttendanceGrade } from '../utils/attendance';
@@ -32,6 +37,7 @@ interface SidebarProps {
   semesters: Semester[];
   activeSemester: Semester | null;
   summary: AttendanceSummary;
+  fileSync: FileSyncState;
   onCloseMobile: () => void;
   onSelectDate: (date: Date) => void;
   onQuickCreate: () => void;
@@ -41,6 +47,10 @@ interface SidebarProps {
   onEnableSubject: (subject: Subject) => Promise<void>;
   onSelectSemester: (semesterId: string | null) => void | Promise<void>;
   onOpenManageTab: (tab: ManageTab) => void;
+  onOpenSettings: () => void;
+  onOpenBackup: () => void;
+  onOpenShortcuts: () => void;
+  onOpenSyncModal: () => void;
 }
 
 export function Sidebar({
@@ -54,6 +64,7 @@ export function Sidebar({
   semesters,
   activeSemester,
   summary,
+  fileSync,
   onCloseMobile,
   onSelectDate,
   onQuickCreate,
@@ -63,6 +74,10 @@ export function Sidebar({
   onEnableSubject,
   onSelectSemester,
   onOpenManageTab,
+  onOpenSettings,
+  onOpenBackup,
+  onOpenShortcuts,
+  onOpenSyncModal,
 }: SidebarProps) {
   const [subjectsExpanded, setSubjectsExpanded] = useState(true);
   const [statusesExpanded, setStatusesExpanded] = useState(true);
@@ -409,6 +424,50 @@ export function Sidebar({
               ))
             )}
           </div>
+        )}
+      </div>
+
+      {/* Mobile-only settings & account actions (moved out of top bar on < 640px) */}
+      <div className="sm:hidden mt-2 pt-3 border-t border-gcal-borderLight space-y-0.5">
+        {[
+          { label: 'Settings & Slots', Icon: Settings, onClick: onOpenSettings },
+          { label: 'Backup & Restore', Icon: Download, onClick: onOpenBackup },
+          { label: 'Keyboard shortcuts', Icon: HelpCircle, onClick: onOpenShortcuts },
+        ].map(({ label, Icon, onClick }) => (
+          <button
+            key={label}
+            type="button"
+            onClick={() => {
+              onCloseMobile();
+              onClick();
+            }}
+            className="w-full px-2 py-2 rounded-lg flex items-center gap-2.5 text-left text-[13px] text-gcal-text hover:bg-gcal-hover/70 transition-colors"
+          >
+            <Icon className="w-4 h-4 text-gcal-textMuted shrink-0" />
+            <span>{label}</span>
+          </button>
+        ))}
+        {fileSync.storage === 'cloud' && (
+          <button
+            type="button"
+            onClick={() => {
+              onCloseMobile();
+              onOpenSyncModal();
+            }}
+            className="w-full px-2 py-2 rounded-lg flex items-center justify-between gap-2 text-left text-[13px] text-gcal-text hover:bg-gcal-hover/70 transition-colors"
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <Cloud className="w-4 h-4 text-gcal-blue shrink-0" />
+              <span className="truncate">
+                {fileSync.status === 'locked' ? 'Sign in & Sync' : 'Cloud Account'}
+              </span>
+            </span>
+            {fileSync.status === 'synced' && fileSync.user && (
+              <span className="text-[11px] text-gcal-textSubtle truncate max-w-[80px]">
+                {fileSync.user.displayName}
+              </span>
+            )}
+          </button>
         )}
       </div>
     </div>

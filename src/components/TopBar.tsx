@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   BarChart3,
@@ -14,7 +13,6 @@ import {
   Loader2,
   LogIn,
   Menu,
-  MoreVertical,
   Settings,
 } from 'lucide-react';
 import type { FileSyncState } from '../db/fileSync';
@@ -94,17 +92,6 @@ export function TopBar({
   onRetryFileSync,
   onOpenSyncModal,
 }: TopBarProps) {
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-
-  useEffect(() => {
-    if (!moreMenuOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMoreMenuOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [moreMenuOpen]);
-
   const weekNum = weekDates[3] ? getISOWeekNumber(weekDates[3]) : getISOWeekNumber(todayDate);
   const isMonth = viewMode === 'month';
   const periodKey = isMonth
@@ -302,79 +289,6 @@ export function TopBar({
         >
           <Settings className="w-[19px] h-[19px]" />
         </button>
-
-        {/* Compact overflow menu on extra-narrow (< 640px) windows */}
-        <div className="relative sm:hidden">
-          <button
-            type="button"
-            onClick={() => setMoreMenuOpen((v) => !v)}
-            aria-label="More options"
-            aria-expanded={moreMenuOpen}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
-          >
-            <MoreVertical className="w-4 h-4" />
-          </button>
-
-          {moreMenuOpen && (
-            <>
-              <div
-                className="fixed inset-0 z-40"
-                onClick={() => setMoreMenuOpen(false)}
-                aria-hidden="true"
-              />
-              <div className="absolute right-0 top-10 z-50 w-52 rounded-2xl bg-white shadow-gcal-popover ring-1 ring-black/[0.06] py-1.5 text-[13px]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    onOpenSettings();
-                  }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left text-gcal-text hover:bg-gcal-hover"
-                >
-                  <Settings className="w-4 h-4 text-gcal-textMuted" />
-                  <span>Settings &amp; Slots</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    onOpenBackup();
-                  }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left text-gcal-text hover:bg-gcal-hover"
-                >
-                  <Download className="w-4 h-4 text-gcal-textMuted" />
-                  <span>Backup &amp; Restore</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    onOpenShortcuts();
-                  }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left text-gcal-text hover:bg-gcal-hover"
-                >
-                  <HelpCircle className="w-4 h-4 text-gcal-textMuted" />
-                  <span>Keyboard shortcuts</span>
-                </button>
-                {fileSync.storage === 'cloud' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      onOpenSyncModal();
-                    }}
-                    className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left text-gcal-text hover:bg-gcal-hover"
-                  >
-                    <Cloud className="w-4 h-4 text-gcal-blue" />
-                    <span>
-                      {fileSync.status === 'locked' ? 'Sign in & Sync' : 'Cloud Account'}
-                    </span>
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-        </div>
 
         {/* Google Calendar style segmented pill toggle */}
         <div

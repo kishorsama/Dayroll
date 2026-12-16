@@ -554,6 +554,7 @@ export function App() {
           semesters={semesters}
           activeSemester={activeSemester}
           summary={summary}
+          fileSync={fileSync}
           onCloseMobile={() => {
             if (typeof window !== 'undefined' && window.innerWidth < 1024) {
               setSidebarOpen(false);
@@ -576,6 +577,10 @@ export function App() {
           onEnableSubject={handleEnableSubject}
           onSelectSemester={handleSelectSemester}
           onOpenManageTab={(tab) => setManageState({ open: true, tab })}
+          onOpenSettings={() => setManageState({ open: true, tab: 'slots' })}
+          onOpenBackup={() => setBackupOpen(true)}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenSyncModal={() => setCloudSyncOpen(true)}
         />
 
         <main className="flex-1 min-w-0 min-h-0 flex flex-col">
