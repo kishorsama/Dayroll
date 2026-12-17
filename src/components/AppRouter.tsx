@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import App from '../App';
+import { initAnalytics, trackPageView } from '../utils/analytics';
 import {
   APP_NAVIGATE_EVENT,
   resolveAppRoute,
@@ -12,8 +13,23 @@ function readRoute(): AppRoute {
   return resolveAppRoute(window.location.pathname);
 }
 
+const ROUTE_PAGE_META: Record<AppRoute, { path: string; title: string }> = {
+  app: { path: '/', title: 'Dayroll' },
+  privacy: { path: '/privacy', title: 'Privacy Policy — Dayroll' },
+  terms: { path: '/terms', title: 'Terms of Service — Dayroll' },
+};
+
 export function AppRouter() {
   const [route, setRoute] = useState<AppRoute>(readRoute);
+
+  useEffect(() => {
+    initAnalytics();
+  }, []);
+
+  useEffect(() => {
+    const meta = ROUTE_PAGE_META[route];
+    trackPageView(meta.path, meta.title);
+  }, [route]);
 
   useEffect(() => {
     const syncRoute = () => setRoute(readRoute());

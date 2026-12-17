@@ -1190,7 +1190,7 @@ export function ManageModal({
                       Privacy &amp; Terms
                     </div>
                     <div className="text-[11px] text-gcal-textSubtle">
-                      How Dayroll stores local IndexedDB &amp; optional Cloud Account data
+                      How Dayroll handles offline browser storage and optional Cloud Sync data
                     </div>
                   </div>
                 </div>

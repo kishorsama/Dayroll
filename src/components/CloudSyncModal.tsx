@@ -479,8 +479,8 @@ export function CloudSyncModal({
           <div className="space-y-4">
             <div className="p-3.5 rounded-2xl bg-gcal-greenBg/55 border border-gcal-green/25 text-[13px] text-gcal-text leading-relaxed">
               {deletedResult.clearedLocal
-                ? 'Your Cloud Account, synced attendance snapshot, profile photo, recovery codes, sessions, and local browser data on this device have been permanently deleted.'
-                : 'Your Cloud Account, synced attendance snapshot, profile photo, recovery codes, and sessions have been permanently deleted from the cloud. Your local copy remains on this browser for offline use.'}
+                ? 'Your Cloud Account, synced attendance backup, profile photo, recovery codes, sessions, and local browser data on this device have been permanently deleted.'
+                : 'Your Cloud Account, synced attendance backup, profile photo, recovery codes, and sessions have been permanently deleted from the cloud. Your local copy remains on this browser for offline use.'}
             </div>
             <button
               type="button"
@@ -1060,8 +1060,8 @@ export function CloudSyncModal({
                       <Trash2 className="w-4 h-4 mt-0.5 text-red-600 dark:text-red-400 shrink-0" />
                       <div className="text-[12px] text-red-950 dark:text-red-100 leading-relaxed">
                         <strong>Delete Cloud Account &amp; Data?</strong> This permanently
-                        deletes your account, synced attendance snapshot, cached avatar,
-                        recovery codes, and sessions from Cloudflare D1.
+                        deletes your cloud account, synced attendance backup, profile
+                        photo, recovery codes, and active sessions.
                       </div>
                     </div>
 

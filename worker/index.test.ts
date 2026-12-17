@@ -92,7 +92,12 @@ describe('Cloudflare Worker entrypoint', () => {
     });
     expect(res.status).toBe(200);
     expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
-    expect(res.headers.get('content-security-policy')).toContain("script-src 'self'");
+    expect(res.headers.get('content-security-policy')).toContain(
+      "script-src 'self' https://www.googletagmanager.com"
+    );
+    expect(res.headers.get('content-security-policy')).toContain(
+      'https://www.google-analytics.com'
+    );
     expect(res.headers.get('x-frame-options')).toBe('DENY');
     expect(res.headers.get('strict-transport-security')).toBe('max-age=31536000');
     expect(await res.text()).toBe('<html>SPA</html>');

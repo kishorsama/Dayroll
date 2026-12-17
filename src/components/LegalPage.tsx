@@ -177,22 +177,22 @@ export function LegalPage({ page }: LegalPageProps) {
               <ul className="space-y-2 text-[13px] text-gcal-textMuted leading-relaxed list-disc pl-5">
                 <li>
                   <strong className="text-gcal-text font-medium">
-                    IndexedDB (<code className="text-[12px]">attendance_tracker_db</code>):
+                    Attendance &amp; schedule data:
                   </strong>{' '}
-                  subjects (names, colors, semester links, disable state), attendance
-                  statuses (labels, counting categories, colors), slot presets (names,
-                  start/end times, weighting modes), logged sessions (dates, times,
-                  points, optional notes, repeat rules), semesters, and app preferences
-                  (timeline hours, target percentage, week start day, active semester).
+                  subjects (names, colors, semester links), attendance statuses, time-slot
+                  presets, logged sessions (dates, times, points, optional notes, and
+                  repeat schedules), semesters, and app preferences (timeline hours,
+                  target percentage, and week start day) are stored locally in your
+                  browser&apos;s offline database.
                 </li>
                 <li>
                   <strong className="text-gcal-text font-medium">
-                    Browser <code className="text-[12px]">localStorage</code>:
+                    Display &amp; sync preferences:
                   </strong>{' '}
-                  display theme preference (System, Light, or Dark), quick-start card
-                  dismissal state, and sync status metadata (such as unsynced-change flag,
-                  stay-offline choice, last sync timestamp, and last signed-in user ID to
-                  prevent data mixing between accounts on a shared browser).
+                  your theme choice (System, Light, or Dark), onboarding dismissal state,
+                  and basic sync state (such as whether there are unsynced edits or
+                  whether you chose to stay offline) are saved in your browser&apos;s
+                  local storage.
                 </li>
               </ul>
             </section>
@@ -209,61 +209,40 @@ export function LegalPage({ page }: LegalPageProps) {
                 <strong className="text-gcal-text font-medium">
                   Continue with Google
                 </strong>
-                , Dayroll stores your account and sync snapshot in{' '}
-                <strong className="text-gcal-text font-medium">Cloudflare D1</strong>{' '}
-                across these records:
+                , Dayroll stores only what is needed to sign you in and sync your
+                attendance across devices:
               </p>
               <ul className="space-y-2 text-[13px] text-gcal-textMuted leading-relaxed list-disc pl-5">
                 <li>
                   <strong className="text-gcal-text font-medium">
-                    Account profile (<code className="text-[12px]">users</code>):
+                    Account profile:
                   </strong>{' '}
-                  internal account UUID, username, display name, creation timestamp,
-                  salted PBKDF2-SHA256 password hash (for password accounts), and — if you
-                  use Google Sign-In — your verified Google email address and Google
-                  subject ID (<code className="text-[12px]">google_sub</code>).
+                  your username, display name, account creation date, a one-way encrypted
+                  password (for password accounts), and — if you use Google Sign-In — your
+                  verified Google email address, Google account identifier, and optional
+                  profile photo.
                 </li>
                 <li>
                   <strong className="text-gcal-text font-medium">
-                    Synced snapshot (<code className="text-[12px]">user_attendance</code>):
+                    Synced attendance backup:
                   </strong>{' '}
-                  a JSON copy of your subjects, statuses, slot presets, sessions,
-                  semesters, and app preferences, plus the last-updated timestamp.
+                  a cloud copy of your subjects, statuses, slot presets, sessions,
+                  semesters, and app preferences so your devices stay in sync.
                 </li>
                 <li>
                   <strong className="text-gcal-text font-medium">
-                    Profile photo cache (<code className="text-[12px]">user_avatars</code>):
+                    Recovery codes:
                   </strong>{' '}
-                  when signing in with Google, Dayroll may cache your Google profile
-                  image (up to 512 KB) in D1 and serve it only to your authenticated
-                  session.
+                  for password accounts, hashed copies of your 10 single-use password
+                  reset codes (the readable codes are shown only once when generated).
                 </li>
                 <li>
                   <strong className="text-gcal-text font-medium">
-                    Recovery codes (<code className="text-[12px]">recovery_codes</code>):
+                    Sign-in sessions &amp; security:
                   </strong>{' '}
-                  for password accounts, salted SHA-256 hashes of your 10 single-use
-                  password reset codes (plaintext codes are shown only once when generated
-                  and never stored).
-                </li>
-                <li>
-                  <strong className="text-gcal-text font-medium">
-                    Sessions &amp; abuse protection (
-                    <code className="text-[12px]">auth_sessions</code>,{' '}
-                    <code className="text-[12px]">auth_rate_limits</code>):
-                  </strong>{' '}
-                  active session IDs/expiry (30-day TTL) and temporary rate-limit counters
-                  to block brute-force login, password-reset, or account-deletion
-                  attempts.
-                </li>
-                <li>
-                  <strong className="text-gcal-text font-medium">Cookies:</strong> an{' '}
-                  <code className="text-[12px]">HttpOnly</code>,{' '}
-                  <code className="text-[12px]">SameSite=Lax</code> session cookie (
-                  <code className="text-[12px]">att_session</code>) to keep you signed
-                  in, plus a temporary 10-minute CSRF state cookie (
-                  <code className="text-[12px]">att_oauth_state</code>) used only during
-                  the Google Sign-In redirect.
+                  strictly necessary sign-in cookies and active session records to keep
+                  you logged in, along with temporary rate-limit checks to protect
+                  against repeated failed sign-in, password-reset, or deletion attempts.
                 </li>
               </ul>
             </section>
@@ -277,26 +256,31 @@ export function LegalPage({ page }: LegalPageProps) {
               </div>
               <ul className="space-y-2 text-[13px] text-gcal-textMuted leading-relaxed list-disc pl-5">
                 <li>
-                  <strong className="text-gcal-text font-medium">Google OAuth:</strong>{' '}
+                  <strong className="text-gcal-text font-medium">Google Sign-In:</strong>{' '}
                   Google is contacted only when you click{' '}
-                  <em>Continue with Google</em> (or <em>Sync photo</em>). Dayroll requests
-                  only <code className="text-[12px]">openid email profile</code> scopes to
-                  identify your account, display name, verified email, and optional
-                  profile photo.
+                  <em>Continue with Google</em> (or <em>Sync photo</em>), solely to
+                  verify your identity and retrieve your basic profile name, email, and
+                  optional profile picture.
+                </li>
+                <li>
+                  <strong className="text-gcal-text font-medium">Google Analytics:</strong>{' '}
+                  Dayroll uses Google Analytics (GA4) to count visitors, active users, and
+                  basic page views and device/region summaries. Google Analytics uses
+                  cookies and receives standard technical visit information — never your
+                  subjects, attendance logs, notes, or account passwords.
                 </li>
                 <li>
                   <strong className="text-gcal-text font-medium">
-                    No ads or tracking:
+                    No ads or data selling:
                   </strong>{' '}
-                  Dayroll displays no ads, loads no third-party analytics or tracking
-                  scripts, and never sells or shares your data with third parties.
+                  Dayroll displays no ads and never sells, rents, or shares your data with
+                  advertisers or third parties.
                 </li>
                 <li>
-                  <strong className="text-gcal-text font-medium">Infrastructure:</strong>{' '}
-                  Cloud-synced deployments run on Cloudflare Workers and Cloudflare D1
-                  solely to deliver the application and store your optional sync backup.
-                  Any JSON or CSV exports you download via Backup &amp; Restore stay on
-                  your own device.
+                  <strong className="text-gcal-text font-medium">Hosting &amp; exports:</strong>{' '}
+                  Cloud-synced deployments are hosted on Cloudflare solely to serve the
+                  app and store your optional backup. Any JSON or CSV backups you export
+                  via <em>Backup &amp; Restore</em> stay directly on your device.
                 </li>
               </ul>
             </section>
@@ -315,13 +299,13 @@ export function LegalPage({ page }: LegalPageProps) {
               <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-700/60 text-[13px] text-amber-950 dark:text-amber-100 leading-relaxed">
                 <strong>Connected with Google?</strong> Clicking{' '}
                 <strong>&ldquo;Delete all&rdquo;</strong> in your Google Account
-                permissions page revokes Google&apos;s OAuth link on Google&apos;s servers,{' '}
+                permissions page disconnects Google&apos;s link on Google&apos;s side,{' '}
                 <strong>
                   but it does not automatically erase attendance data already saved in
                   Dayroll.
                 </strong>{' '}
                 Use the button below to delete your Dayroll Cloud Account and all stored
-                cloud records directly.
+                cloud data directly.
               </div>
 
               <p className="text-[13px] text-gcal-textMuted leading-relaxed">
@@ -329,10 +313,9 @@ export function LegalPage({ page }: LegalPageProps) {
                 <strong className="text-gcal-text font-medium">
                   Cloud Account &amp; Sync → Delete Cloud Account &amp; Data
                 </strong>{' '}
-                to permanently delete your account row, synced attendance snapshot, cached
-                profile photo, recovery codes, active sessions, and user-specific rate
-                limit records from Cloudflare D1. You can also choose whether to erase
-                or keep your local offline IndexedDB data on this browser, and export a
+                to permanently delete your cloud account, synced attendance backup,
+                profile photo, recovery codes, and active sessions. You can also choose
+                whether to erase or keep your offline copy on this browser, and export a
                 JSON or CSV backup beforehand via <em>Backup &amp; Restore</em>.
               </p>
 
