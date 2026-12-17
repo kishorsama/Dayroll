@@ -330,6 +330,7 @@ export function AppTourOverlay({
   // from scrolling the underlying sidebar/page out from under the spotlight.
   useEffect(() => {
     if (!open || subDialogOpen || !targetEl || isSelfScrollableTarget) return;
+    if (currentStep?.id === 'gestures') return;
 
     let touchStartX = 0;
     let touchStartY = 0;

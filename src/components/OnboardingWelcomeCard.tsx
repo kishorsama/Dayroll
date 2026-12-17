@@ -127,7 +127,7 @@ export function OnboardingWelcomeCard({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[12px]">
             {[
               { num: '1', text: 'Pick subjects & statuses' },
-              { num: '2', text: 'Click or drag any day to log' },
+              { num: '2', text: 'Tap, click, or drag to log' },
               { num: '3', text: 'Track % & target buffer' },
             ].map((step) => (
               <div

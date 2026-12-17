@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   isEditableEventTarget,
   resolveGlobalShortcut,
+  TOUCH_GESTURE_ITEMS,
   type ShortcutMatchContext,
 } from './shortcuts';
 
@@ -68,6 +69,13 @@ describe('Google Calendar keyboard shortcut resolver', () => {
     expect(resolveGlobalShortcut({ key: 'c' }, modalCtx)).toBeNull();
     expect(resolveGlobalShortcut({ key: 'Escape' }, modalCtx)).toBe('DISMISS');
     expect(resolveGlobalShortcut({ key: '?', shiftKey: true }, modalCtx)).toBe('SHOW_SHORTCUTS');
+  });
+
+  it('documents mobile touch and swipe gestures accurately', () => {
+    expect(TOUCH_GESTURE_ITEMS.length).toBeGreaterThanOrEqual(5);
+    const gestures = TOUCH_GESTURE_ITEMS.map((g) => g.gesture.toLowerCase()).join(' ');
+    expect(gestures).toContain('swipe');
+    expect(gestures).toContain('hold & drag');
   });
 });
 

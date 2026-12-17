@@ -24,6 +24,45 @@ export interface ShortcutGroup {
   items: ShortcutItem[];
 }
 
+export interface GestureGuideItem {
+  gesture: string;
+  description: string;
+  context?: string;
+}
+
+export const TOUCH_GESTURE_ITEMS: GestureGuideItem[] = [
+  {
+    gesture: 'Swipe ← / →',
+    description: 'Previous or next week / month',
+    context: 'Header title, timeline date rail, or month summary bar',
+  },
+  {
+    gesture: 'Tap',
+    description: 'Log session at slot or day cell',
+    context: 'Empty timeline row or month calendar cell',
+  },
+  {
+    gesture: 'Hold & drag',
+    description: 'Select custom time window to log',
+    context: 'Press & hold ~0.2s on empty timeline space, then drag',
+  },
+  {
+    gesture: 'Hold & drag pill',
+    description: 'Move session across days or times',
+    context: 'Timeline session pills and month calendar pills',
+  },
+  {
+    gesture: 'Hold & drag edge',
+    description: 'Resize session start or end time',
+    context: 'Left or right edges on timeline pills (45m+)',
+  },
+  {
+    gesture: 'Tap date',
+    description: 'Jump from Month cell to Week timeline',
+    context: 'Day number badge inside any month cell',
+  },
+];
+
 export const CALENDAR_SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Navigation',

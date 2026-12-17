@@ -518,7 +518,7 @@ export function Sidebar({
             },
             { label: 'Backup & Restore', Icon: DatabaseBackup, onClick: onOpenBackup },
             { label: 'Quick app tour', Icon: Compass, onClick: onOpenTour },
-            { label: 'Keyboard shortcuts', Icon: HelpCircle, onClick: onOpenShortcuts },
+            { label: 'Gestures & shortcuts', Icon: HelpCircle, onClick: onOpenShortcuts },
           ] as const
         ).map((item) => {
           const { label, Icon, onClick } = item;

@@ -123,6 +123,11 @@ export function App() {
   const [isDrawerLayout, setIsDrawerLayout] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false
   );
+  const [isCoarsePointer, setIsCoarsePointer] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse)').matches
+      : false
+  );
   const wasDesktopRef = useRef<boolean>(
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
@@ -141,7 +146,18 @@ export function App() {
       wasDesktopRef.current = isDesktop;
     };
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+
+    const coarseQuery =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(pointer: coarse)')
+        : null;
+    const onPointerChange = (ev: MediaQueryListEvent) => setIsCoarsePointer(ev.matches);
+    coarseQuery?.addEventListener?.('change', onPointerChange);
+
+    return () => {
+      window.removeEventListener('resize', onResize);
+      coarseQuery?.removeEventListener?.('change', onPointerChange);
+    };
   }, []);
 
   const [popoverState, setPopoverState] = useState<SessionPopoverState | null>(null);
@@ -167,6 +183,7 @@ export function App() {
   const [tourFeedback, setTourFeedback] = useState<Record<string, string>>({});
   const preTourSidebarOpenRef = useRef<boolean | null>(null);
   const preTourViewModeRef = useRef<ViewMode | null>(null);
+  const preTourAnchorDateRef = useRef<Date | null>(null);
   const autoPromptedSyncRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -306,30 +323,55 @@ export function App() {
       if (preTourViewModeRef.current !== null) {
         setViewMode(preTourViewModeRef.current);
       }
+      if (preTourAnchorDateRef.current !== null) {
+        setAnchorDate(preTourAnchorDateRef.current);
+      }
     }
     preTourSidebarOpenRef.current = null;
     preTourViewModeRef.current = null;
+    preTourAnchorDateRef.current = null;
   }, []);
 
   const isTourSummaryVisible = tourState.open && viewMode === 'dashboard';
+  const isTouchOrMobile = isDrawerLayout || isCoarsePointer;
 
   const tourSteps: TourStep[] = useMemo(
     () => [
       {
         id: 'timeline',
-        title: 'Click or drag any day to log',
-        description:
-          'This weekly horizontal grid lets you click or drag any time window to log a class. Empty space stays neutral and never lowers your percentage.',
+        title: isTouchOrMobile ? 'Tap or hold & drag to log' : 'Click or drag any day to log',
+        description: isTouchOrMobile
+          ? 'Tap any empty space on a day row to log a class, or hold & drag horizontally to select a custom time window. Empty space stays neutral and never lowers your percentage.'
+          : 'This weekly horizontal grid lets you click or drag any time window to log a class. Empty space stays neutral and never lowers your percentage.',
         tryPrompt: 'Try it: Tap an empty space on Today’s row to log a demo class.',
         feedbackText: tourFeedback.timeline,
         subDialogHint:
           'Pick a Subject & Status (Present / Absent / Off), then tap Save to see it on the grid.',
-        tip: "Tip: Press 'c' anytime to quick-log a session for today.",
+        tip: isTouchOrMobile
+          ? undefined
+          : "Tip: Press 'c' anytime to quick-log a session for today.",
         targetSelectors: ['[data-tour="timeline-active-row"]', '[data-tour="timeline-canvas"]'],
         sidebarMode: 'closed',
         avoidTopSelector: '[data-tour="timeline-header"]',
         preferredPlacement: 'bottom',
       },
+      ...(isTouchOrMobile
+        ? [
+            {
+              id: 'gestures',
+              title: 'Touch & swipe gestures',
+              description:
+                'Hold & drag any session pill to move it across days or times, or drag pill edges (45m+) to resize. Swipe left or right on the header title or left date column to switch weeks.',
+              tryPrompt:
+                'Try it: Hold & drag a demo pill to move it, or swipe the left date column to switch weeks.',
+              feedbackText: tourFeedback.gestures,
+              tip: 'Open Menu → Gestures & shortcuts anytime to review all gestures.',
+              targetSelectors: ['[data-tour="timeline-canvas"]'],
+              sidebarMode: 'closed' as const,
+              preferredPlacement: 'bottom' as const,
+            },
+          ]
+        : []),
       ...(isDrawerLayout
         ? [
             {
@@ -428,7 +470,7 @@ export function App() {
             },
       },
     ],
-    [isBlankWorkspace, isDrawerLayout, isTourSummaryVisible, tourFeedback]
+    [isBlankWorkspace, isDrawerLayout, isTouchOrMobile, isTourSummaryVisible, tourFeedback]
   );
 
   const syncUiForTourStep = useCallback((step: TourStep | undefined) => {
@@ -475,6 +517,7 @@ export function App() {
 
     preTourSidebarOpenRef.current = sidebarOpen;
     preTourViewModeRef.current = viewMode;
+    preTourAnchorDateRef.current = anchorDate;
 
     setTourDemoRaw(
       createInitialTourDemoSeed({
@@ -490,6 +533,7 @@ export function App() {
     setTourState({ open: true, stepIndex: 0 });
     syncUiForTourStep(tourSteps[0]);
   }, [
+    anchorDate,
     dismissOnboarding,
     settings.target_percentage,
     settings.timeline_end_hour,
@@ -506,11 +550,15 @@ export function App() {
   const handleTourStepChange = useCallback(
     (nextIndex: number) => {
       const bounded = Math.max(0, Math.min(tourSteps.length - 1, nextIndex));
+      const nextStep = tourSteps[bounded];
+      if (nextStep?.id !== 'gestures' && preTourAnchorDateRef.current !== null) {
+        setAnchorDate(preTourAnchorDateRef.current);
+      }
       setPopoverState(null);
       setDraftSelection(null);
       setManageState((s) => ({ ...s, open: false }));
       setTourState({ open: true, stepIndex: bounded });
-      syncUiForTourStep(tourSteps[bounded]);
+      syncUiForTourStep(nextStep);
     },
     [syncUiForTourStep, tourSteps]
   );
@@ -563,13 +611,27 @@ export function App() {
     setPopoverState(null);
     setDraftSelection(null);
     setAnchorDate((d) => (viewMode === 'month' ? shiftMonths(d, -1) : addDays(d, -7)));
-  }, [viewMode]);
+    if (isTourActive) {
+      setTourFeedback((prev) => ({
+        ...prev,
+        gestures:
+          'Nice! Switched to the previous week — swipe the other direction or tap Next to continue.',
+      }));
+    }
+  }, [isTourActive, viewMode]);
 
   const handleNextPeriod = useCallback(() => {
     setPopoverState(null);
     setDraftSelection(null);
     setAnchorDate((d) => (viewMode === 'month' ? shiftMonths(d, 1) : addDays(d, 7)));
-  }, [viewMode]);
+    if (isTourActive) {
+      setTourFeedback((prev) => ({
+        ...prev,
+        gestures:
+          'Nice! Switched to the next week — swipe back anytime or tap Next to continue.',
+      }));
+    }
+  }, [isTourActive, viewMode]);
 
   const handleSelectSemester = useCallback(
     async (semesterId: string | null) => {
@@ -1055,6 +1117,13 @@ export function App() {
           points: nextPoints,
           note: session.note,
         });
+        setTourFeedback((prev) => ({
+          ...prev,
+          gestures:
+            mode === 'resize'
+              ? 'Nice! Demo session resized — you can also hold & drag pills across days or swipe the date rail.'
+              : 'Nice! Demo session moved — try swiping the left date rail to switch weeks too.',
+        }));
         return;
       }
 

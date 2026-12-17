@@ -1,5 +1,8 @@
-import { Compass, Keyboard, X } from 'lucide-react';
-import { CALENDAR_SHORTCUT_GROUPS } from '../utils/shortcuts';
+import { Compass, Hand, Keyboard, Smartphone, X } from 'lucide-react';
+import {
+  CALENDAR_SHORTCUT_GROUPS,
+  TOUCH_GESTURE_ITEMS,
+} from '../utils/shortcuts';
 
 interface ShortcutsModalProps {
   open: boolean;
@@ -22,34 +25,65 @@ export function ShortcutsModal({ open, onClose, onOpenTour }: ShortcutsModalProp
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-[28px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 overflow-hidden"
       >
-        <div className="px-6 pt-5 pb-3 border-b border-gcal-border flex items-center justify-between">
+        <div className="px-5 sm:px-6 pt-5 pb-3 border-b border-gcal-border flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-full bg-gcal-blueTint/55 text-gcal-blue flex items-center justify-center">
-              <Keyboard className="w-4 h-4" />
+            <div className="w-9 h-9 rounded-full bg-gcal-blueTint/55 text-gcal-blue flex items-center justify-center shrink-0">
+              <Keyboard className="w-4 h-4 hidden md:block" />
+              <Smartphone className="w-4 h-4 md:hidden" />
             </div>
             <div>
               <h2
                 id="shortcuts-modal-title"
                 className="text-[18px] font-medium text-gcal-text leading-tight"
               >
-                Keyboard shortcuts
+                Shortcuts &amp; gestures
               </h2>
               <p className="text-[12px] text-gcal-textSubtle">
-                Google Calendar-style quick navigation and session logging
+                Quick keyboard navigation and mobile touch gestures
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close keyboard shortcuts"
+            aria-label="Close shortcuts and gestures"
             className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto gcal-scroll p-6 grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div className="flex-1 overflow-y-auto gcal-scroll p-5 sm:p-6 grid grid-cols-1 md:grid-cols-2 gap-6">
+          {/* Touch & Mobile Gestures: shown first on mobile, bottom on desktop */}
+          <div className="order-first md:order-last md:col-span-2">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-gcal-textSubtle mb-2.5 inline-flex items-center gap-1.5">
+              <Hand className="w-3.5 h-3.5 text-gcal-blue" />
+              <span>Touch &amp; Mobile Gestures</span>
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 rounded-2xl border border-gcal-borderLight bg-gcal-shell/40 divide-y divide-gcal-borderLight/70 md:divide-y-0">
+              {TOUCH_GESTURE_ITEMS.map((item) => (
+                <div
+                  key={item.gesture + item.description}
+                  className="px-3.5 py-2.5 flex items-start justify-between gap-3 md:border-b md:border-gcal-borderLight/70 md:[&:nth-last-child(-n+2)]:border-b-0"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium text-gcal-text leading-snug">
+                      {item.description}
+                    </div>
+                    {item.context && (
+                      <div className="text-[11px] text-gcal-textSubtle mt-0.5 leading-snug">
+                        {item.context}
+                      </div>
+                    )}
+                  </div>
+                  <span className="min-w-[68px] h-6 px-2 inline-flex items-center justify-center rounded-md bg-gcal-surface border border-gcal-border text-[11px] font-medium text-gcal-blue shrink-0 shadow-[0_1px_0_rgb(var(--gcal-border))] whitespace-nowrap">
+                    {item.gesture}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
           {CALENDAR_SHORTCUT_GROUPS.map((group, idx) => (
             <div
               key={group.title}
@@ -90,8 +124,8 @@ export function ShortcutsModal({ open, onClose, onOpenTour }: ShortcutsModalProp
           ))}
         </div>
 
-        <div className="px-6 py-3 border-t border-gcal-borderLight bg-gcal-shell/40 flex flex-wrap items-center justify-between gap-2 text-[12px] text-gcal-textSubtle">
-          <span>Shortcuts are paused while typing in form fields.</span>
+        <div className="px-5 sm:px-6 py-3 border-t border-gcal-borderLight bg-gcal-shell/40 flex flex-wrap items-center justify-between gap-2 text-[12px] text-gcal-textSubtle">
+          <span>Keyboard shortcuts pause while typing in form fields.</span>
           <div className="flex items-center gap-2 ml-auto">
             {onOpenTour && (
               <button
@@ -119,4 +153,3 @@ export function ShortcutsModal({ open, onClose, onOpenTour }: ShortcutsModalProp
     </div>
   );
 }
-

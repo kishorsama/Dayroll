@@ -347,8 +347,8 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenShortcuts}
-          title="Keyboard shortcuts (?)"
-          aria-label="Keyboard shortcuts"
+          title="Shortcuts & gestures (?)"
+          aria-label="Shortcuts and gestures"
           className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
         >
           <HelpCircle className="w-[18px] h-[18px]" />
