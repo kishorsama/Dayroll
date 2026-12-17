@@ -525,7 +525,7 @@ export function Sidebar({
               onClick: onOpenSettings,
               dataTour: 'sidebar-settings',
             },
-            { label: 'Backup & Restore', Icon: DatabaseBackup, onClick: onOpenBackup },
+            { label: 'Backup & Templates', Icon: DatabaseBackup, onClick: onOpenBackup },
             { label: 'Quick app tour', Icon: Compass, onClick: onOpenTour },
             { label: 'Gestures & shortcuts', Icon: HelpCircle, onClick: onOpenShortcuts },
           ] as const

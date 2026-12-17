@@ -2,6 +2,7 @@ import {
   Calendar,
   CalendarOff,
   CheckCircle2,
+  LayoutTemplate,
   Plus,
   RotateCcw,
   TrendingDown,
@@ -36,6 +37,7 @@ interface DashboardViewProps {
   onOpenManageSubjects: () => void;
   onQuickLog: () => void;
   onApplyStarter?: () => Promise<void>;
+  onApplyPresetTemplate?: () => Promise<void>;
   tourBottomPadding?: boolean;
 }
 
@@ -53,6 +55,7 @@ export function DashboardView({
   onOpenManageSubjects,
   onQuickLog,
   onApplyStarter,
+  onApplyPresetTemplate,
   tourBottomPadding = false,
 }: DashboardViewProps) {
   const { overall, bySubject } = summary;
@@ -397,6 +400,16 @@ export function DashboardView({
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Use starter (DBMS, ML, IOT)</span>
+                  </button>
+                )}
+                {onApplyPresetTemplate && (
+                  <button
+                    type="button"
+                    onClick={() => void onApplyPresetTemplate()}
+                    className="h-9 px-4 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-gcal-text text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <LayoutTemplate className="w-3.5 h-3.5 text-gcal-blue" />
+                    <span>Load Sem 8 template</span>
                   </button>
                 )}
               </div>

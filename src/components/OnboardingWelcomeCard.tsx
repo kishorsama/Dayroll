@@ -1,6 +1,19 @@
 import { useMemo, useState } from 'react';
-import { CalendarDays, CalendarPlus, Check, Compass, X } from 'lucide-react';
+import {
+  CalendarDays,
+  CalendarPlus,
+  Check,
+  Compass,
+  Download,
+  LayoutTemplate,
+  X,
+} from 'lucide-react';
 import { pickNextSubjectColor } from '../utils/colors';
+import {
+  ATTENDANCE_PRESET_TEMPLATES,
+  downloadPresetTemplate,
+  SEM8_TEMPLATE_ID,
+} from '../utils/presetTemplates';
 import {
   STARTER_STATUS_PRESETS,
   STARTER_SUBJECT_PRESETS,
@@ -13,6 +26,10 @@ interface OnboardingWelcomeCardProps {
     subjectKeys: string[];
     statusKeys: string[];
   }) => Promise<void>;
+  onApplyPresetTemplate?: (
+    templateId: string,
+    options: { includeSessions: boolean }
+  ) => Promise<void>;
   onStartTour: () => void;
   onDismissBlank: () => void;
 }
@@ -21,10 +38,14 @@ export function OnboardingWelcomeCard({
   open,
   variant = 'initial',
   onApplyStarter,
+  onApplyPresetTemplate,
   onStartTour,
   onDismissBlank,
 }: OnboardingWelcomeCardProps) {
   const isPostTour = variant === 'post-tour';
+  const [setupTab, setSetupTab] = useState<'starter' | 'preset'>('starter');
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(SEM8_TEMPLATE_ID);
+  const [includeSampleSessions, setIncludeSampleSessions] = useState(true);
   const [selectedSubjects, setSelectedSubjects] = useState<string[]>(() =>
     STARTER_SUBJECT_PRESETS.map((s) => s.key)
   );
@@ -32,6 +53,10 @@ export function OnboardingWelcomeCard({
     STARTER_STATUS_PRESETS.map((s) => s.key)
   );
   const [applying, setApplying] = useState(false);
+
+  const activePreset =
+    ATTENDANCE_PRESET_TEMPLATES.find((t) => t.id === selectedPresetId) ??
+    ATTENDANCE_PRESET_TEMPLATES[0];
 
   const previewSubjectColors = useMemo(() => {
     const colorMap = new Map<string, string>();
@@ -59,9 +84,22 @@ export function OnboardingWelcomeCard({
   };
 
   const selectedCount = selectedSubjects.length + selectedStatuses.length;
+  const isPresetMode = Boolean(onApplyPresetTemplate && activePreset && setupTab === 'preset');
 
   const handleApply = async () => {
-    if (selectedCount === 0 || applying) return;
+    if (applying) return;
+    if (isPresetMode && activePreset && onApplyPresetTemplate) {
+      setApplying(true);
+      try {
+        await onApplyPresetTemplate(activePreset.id, {
+          includeSessions: includeSampleSessions,
+        });
+      } finally {
+        setApplying(false);
+      }
+      return;
+    }
+    if (selectedCount === 0) return;
     setApplying(true);
     try {
       await onApplyStarter({
@@ -143,112 +181,281 @@ export function OnboardingWelcomeCard({
           </div>
         )}
 
-        {/* Starter Template Selector */}
+        {/* Starter / Template Selector */}
         <div className="rounded-2xl bg-gcal-surfaceAlt/70 border border-gcal-borderLight p-4 space-y-3.5">
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[12px] font-medium text-gcal-text">
-                Starter subjects
-              </span>
-              <span className="text-[11px] text-gcal-textSubtle">
-                Editable &amp; recolorable anytime
-              </span>
+          {onApplyPresetTemplate && activePreset && (
+            <div
+              role="tablist"
+              aria-label="Setup template option"
+              className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-gcal-shell/80 border border-gcal-borderLight"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={setupTab === 'starter'}
+                onClick={() => setSetupTab('starter')}
+                className={`h-8 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
+                  setupTab === 'starter'
+                    ? 'bg-gcal-surface text-gcal-text shadow-xs border border-gcal-borderLight'
+                    : 'text-gcal-textMuted hover:text-gcal-text'
+                }`}
+              >
+                <CalendarPlus className="w-3.5 h-3.5 text-gcal-blue shrink-0" />
+                <span>Quick starter</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={setupTab === 'preset'}
+                onClick={() => setSetupTab('preset')}
+                className={`h-8 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
+                  setupTab === 'preset'
+                    ? 'bg-gcal-surface text-gcal-text shadow-xs border border-gcal-borderLight'
+                    : 'text-gcal-textMuted hover:text-gcal-text'
+                }`}
+              >
+                <LayoutTemplate className="w-3.5 h-3.5 text-gcal-blue shrink-0" />
+                <span>{activePreset.shortName}</span>
+              </button>
             </div>
-            <div className="flex flex-wrap gap-2">
-              {STARTER_SUBJECT_PRESETS.map((subj) => {
-                const selected = selectedSubjects.includes(subj.key);
-                const swatch = previewSubjectColors.get(subj.key) ?? '#1a73e8';
-                return (
-                  <button
-                    key={subj.key}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => toggleSubject(subj.key)}
-                    className={`h-8 px-3 rounded-full text-[13px] font-medium inline-flex items-center gap-2 border transition-colors ${
-                      selected
-                        ? 'bg-gcal-surface border-gcal-blue text-gcal-text ring-1 ring-gcal-blue/30'
-                        : 'bg-gcal-shell/60 border-gcal-border text-gcal-textSubtle opacity-75 hover:opacity-100'
-                    }`}
-                  >
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: swatch }}
-                    />
-                    <span>{subj.name}</span>
-                    {selected && <Check className="w-3.5 h-3.5 text-gcal-blue" />}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          )}
 
-          <div className="pt-2 border-t border-gcal-borderLight">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[12px] font-medium text-gcal-text">
-                Starter statuses
-              </span>
-              <span className="text-[11px] text-gcal-textSubtle">
-                Off is Excluded by default
-              </span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {STARTER_STATUS_PRESETS.map((st) => {
-                const selected = selectedStatuses.includes(st.key);
-                return (
-                  <button
-                    key={st.key}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => toggleStatus(st.key)}
-                    className={`text-left px-3 py-2 rounded-xl border transition-colors flex items-start justify-between gap-2 ${
-                      selected
-                        ? 'bg-gcal-surface border-gcal-blue ring-1 ring-gcal-blue/30'
-                        : 'bg-gcal-shell/60 border-gcal-border opacity-75 hover:opacity-100'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+          {isPresetMode && activePreset ? (
+            <div className="space-y-3">
+              {ATTENDANCE_PRESET_TEMPLATES.length > 1 && (
+                <select
+                  aria-label="Select template"
+                  value={activePreset.id}
+                  onChange={(e) => setSelectedPresetId(e.target.value)}
+                  className="w-full h-8 px-2.5 rounded-lg border border-gcal-border bg-gcal-surface text-[12px] text-gcal-text"
+                >
+                  {ATTENDANCE_PRESET_TEMPLATES.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-[13px] font-medium text-gcal-text">
+                    {activePreset.name}
+                  </div>
+                  <p className="text-[11px] text-gcal-textSubtle mt-0.5 leading-snug">
+                    {activePreset.description}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadPresetTemplate(activePreset, {
+                      includeSessions: includeSampleSessions,
+                    })
+                  }
+                  title="Download template JSON"
+                  className="h-7 px-2.5 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[11px] font-medium text-gcal-textMuted inline-flex items-center gap-1 shrink-0 transition-colors"
+                >
+                  <Download className="w-3 h-3 text-gcal-blue" />
+                  <span>JSON</span>
+                </button>
+              </div>
+
+              <div>
+                <div className="text-[11px] font-medium text-gcal-textMuted mb-1.5">
+                  Subjects ({activePreset.payload.subjects.length})
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {activePreset.payload.subjects.map((subj) => (
+                    <span
+                      key={subj.id}
+                      className="h-7 px-2.5 rounded-full bg-gcal-surface border border-gcal-borderLight text-[12px] font-medium text-gcal-text inline-flex items-center gap-1.5"
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: subj.color }}
+                      />
+                      <span>{subj.name}</span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-gcal-borderLight">
+                <div>
+                  <div className="text-[11px] font-medium text-gcal-textMuted mb-1">
+                    Slot presets ({activePreset.payload.slotTypes.length})
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {activePreset.payload.slotTypes.map((slot) => (
+                      <span
+                        key={slot.id}
+                        className="px-2 py-0.5 rounded-md bg-gcal-surface border border-gcal-borderLight text-[11px] text-gcal-textMuted tabular-nums"
+                      >
+                        {slot.name} ({slot.start_time})
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-medium text-gcal-textMuted mb-1">
+                    Semesters ({activePreset.payload.semesters?.length ?? 0}) &amp; Statuses
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {(activePreset.payload.semesters ?? []).map((sem) => (
+                      <span
+                        key={sem.id}
+                        className="px-2 py-0.5 rounded-md bg-gcal-surface border border-gcal-borderLight text-[11px] text-gcal-text"
+                      >
+                        {sem.name}
+                      </span>
+                    ))}
+                    {activePreset.payload.statuses.map((st) => (
+                      <span
+                        key={st.id}
+                        className="px-2 py-0.5 rounded-md bg-gcal-surface border border-gcal-borderLight text-[11px] text-gcal-text inline-flex items-center gap-1"
+                      >
                         <span
-                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          className="w-2 h-2 rounded-full"
                           style={{ backgroundColor: st.color }}
                         />
-                        <span className="text-[13px] font-medium text-gcal-text truncate">
-                          {st.label}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-gcal-textSubtle mt-0.5 leading-snug">
-                        {st.category === 'ATTENDED'
-                          ? 'Attended'
-                          : st.category === 'HELD_NOT_ATTENDED'
-                            ? 'Missed'
-                            : 'Excluded'}
-                      </div>
-                    </div>
-                    {selected && (
-                      <Check className="w-3.5 h-3.5 text-gcal-blue shrink-0 mt-0.5" />
-                    )}
-                  </button>
-                );
-              })}
+                        {st.label}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <label className="pt-2 border-t border-gcal-borderLight flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeSampleSessions}
+                  onChange={(e) => setIncludeSampleSessions(e.target.checked)}
+                  className="w-4 h-4 rounded accent-gcal-blue"
+                />
+                <span className="text-[12px] text-gcal-text">
+                  Include {activePreset.payload.sessions.length} sample sessions
+                  <span className="text-gcal-textSubtle">
+                    {' '}
+                    (uncheck for empty schedule)
+                  </span>
+                </span>
+              </label>
             </div>
-          </div>
+          ) : (
+            <>
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[12px] font-medium text-gcal-text">
+                    Starter subjects
+                  </span>
+                  <span className="text-[11px] text-gcal-textSubtle">
+                    Editable &amp; recolorable anytime
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {STARTER_SUBJECT_PRESETS.map((subj) => {
+                    const selected = selectedSubjects.includes(subj.key);
+                    const swatch = previewSubjectColors.get(subj.key) ?? '#1a73e8';
+                    return (
+                      <button
+                        key={subj.key}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => toggleSubject(subj.key)}
+                        className={`h-8 px-3 rounded-full text-[13px] font-medium inline-flex items-center gap-2 border transition-colors ${
+                          selected
+                            ? 'bg-gcal-surface border-gcal-blue text-gcal-text ring-1 ring-gcal-blue/30'
+                            : 'bg-gcal-shell/60 border-gcal-border text-gcal-textSubtle opacity-75 hover:opacity-100'
+                        }`}
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: swatch }}
+                        />
+                        <span>{subj.name}</span>
+                        {selected && <Check className="w-3.5 h-3.5 text-gcal-blue" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-gcal-borderLight">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[12px] font-medium text-gcal-text">
+                    Starter statuses
+                  </span>
+                  <span className="text-[11px] text-gcal-textSubtle">
+                    Off is Excluded by default
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {STARTER_STATUS_PRESETS.map((st) => {
+                    const selected = selectedStatuses.includes(st.key);
+                    return (
+                      <button
+                        key={st.key}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => toggleStatus(st.key)}
+                        className={`text-left px-3 py-2 rounded-xl border transition-colors flex items-start justify-between gap-2 ${
+                          selected
+                            ? 'bg-gcal-surface border-gcal-blue ring-1 ring-gcal-blue/30'
+                            : 'bg-gcal-shell/60 border-gcal-border opacity-75 hover:opacity-100'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: st.color }}
+                            />
+                            <span className="text-[13px] font-medium text-gcal-text truncate">
+                              {st.label}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-gcal-textSubtle mt-0.5 leading-snug">
+                            {st.category === 'ATTENDED'
+                              ? 'Attended'
+                              : st.category === 'HELD_NOT_ATTENDED'
+                                ? 'Missed'
+                                : 'Excluded'}
+                          </div>
+                        </div>
+                        {selected && (
+                          <Check className="w-3.5 h-3.5 text-gcal-blue shrink-0 mt-0.5" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Footer Actions */}
         <div className="grid grid-cols-2 gap-2.5 pt-1">
           <button
             type="button"
-            disabled={selectedCount === 0 || applying}
+            disabled={(!isPresetMode && selectedCount === 0) || applying}
             onClick={() => void handleApply()}
             className="col-span-2 w-full h-10 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright disabled:opacity-50 disabled:pointer-events-none text-gcal-onBlue text-[13px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
           >
-            <CalendarPlus className="w-4 h-4" />
+            {isPresetMode ? (
+              <LayoutTemplate className="w-4 h-4" />
+            ) : (
+              <CalendarPlus className="w-4 h-4" />
+            )}
             <span>
               {applying
-                ? 'Adding…'
-                : selectedCount > 0
-                  ? `Use starter setup (${selectedCount})`
-                  : 'Select items above'}
+                ? 'Loading…'
+                : isPresetMode && activePreset
+                  ? `Use ${activePreset.shortName}`
+                  : selectedCount > 0
+                    ? `Use starter setup (${selectedCount})`
+                    : 'Select items above'}
             </span>
           </button>
 

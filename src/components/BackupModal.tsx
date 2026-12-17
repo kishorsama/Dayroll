@@ -1,9 +1,23 @@
-import { useRef, useState } from 'react';
-import { Cloud, Download, FileSpreadsheet, HardDrive, LogIn, Upload, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  Cloud,
+  Download,
+  FileSpreadsheet,
+  HardDrive,
+  LayoutTemplate,
+  LogIn,
+  Upload,
+  X,
+} from 'lucide-react';
 import { MAX_BACKUP_BYTES } from '../../shared/backupPayload.mjs';
 import { exportBackupData, importBackupData } from '../db/database';
 import { scheduleFileSync, type FileSyncState } from '../db/fileSync';
 import type { Session, SlotType, Status, Subject } from '../types';
+import {
+  ATTENDANCE_PRESET_TEMPLATES,
+  downloadJsonFile,
+  downloadPresetTemplate,
+} from '../utils/presetTemplates';
 import { formatLocalDate } from '../utils/time';
 
 interface BackupModalProps {
@@ -13,8 +27,13 @@ interface BackupModalProps {
   subjects: Subject[];
   statuses: Status[];
   slotTypes: SlotType[];
+  semestersCount?: number;
   onClose: () => void;
   onOpenSyncModal: () => void;
+  onApplyPresetTemplate?: (
+    templateId: string,
+    options: { includeSessions: boolean }
+  ) => Promise<void>;
 }
 
 export function BackupModal({
@@ -24,15 +43,38 @@ export function BackupModal({
   subjects,
   statuses,
   slotTypes,
+  semestersCount = 0,
   onClose,
   onOpenSyncModal,
+  onApplyPresetTemplate,
 }: BackupModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [includeTemplateSessions, setIncludeTemplateSessions] = useState(true);
+  const [confirmTemplateId, setConfirmTemplateId] = useState<string | null>(null);
+  const [applyingTemplate, setApplyingTemplate] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setConfirmTemplateId(null);
+      setMessage(null);
+    }
+  }, [open]);
 
   if (!open) return null;
 
+  const hasExistingData =
+    subjects.length > 0 ||
+    statuses.length > 0 ||
+    slotTypes.length > 0 ||
+    sessions.length > 0 ||
+    semestersCount > 0;
+
   const triggerDownload = (content: string, filename: string, mime: string) => {
+    if (mime === 'application/json') {
+      downloadJsonFile(content, filename);
+      return;
+    }
     const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -40,6 +82,29 @@ export function BackupModal({
     a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleLoadTemplate = async (templateId: string) => {
+    if (!onApplyPresetTemplate || applyingTemplate) return;
+    if (hasExistingData && confirmTemplateId !== templateId) {
+      setConfirmTemplateId(templateId);
+      return;
+    }
+    setApplyingTemplate(true);
+    try {
+      await onApplyPresetTemplate(templateId, {
+        includeSessions: includeTemplateSessions,
+      });
+      setConfirmTemplateId(null);
+      onClose();
+    } catch (err) {
+      setMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to load template.',
+      });
+    } finally {
+      setApplyingTemplate(false);
+    }
   };
 
   const handleExportJson = async () => {
@@ -122,14 +187,14 @@ export function BackupModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-[28px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 p-5"
+        className="w-full max-w-md max-h-[90vh] overflow-y-auto gcal-scroll rounded-[28px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 p-5"
         role="dialog"
         aria-modal="true"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-2">
           <h2 className="text-[17px] font-medium text-gcal-text">
-            Backup & Restore
+            Backup &amp; Templates
           </h2>
           <button
             type="button"
@@ -280,6 +345,114 @@ export function BackupModal({
               <Upload className="w-4 h-4" />
               Restore from JSON backup (replaces current data)
             </button>
+          </div>
+
+          <div className="pt-3 border-t border-gcal-borderLight space-y-2.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-gcal-textSubtle">
+              <LayoutTemplate className="w-3.5 h-3.5 text-gcal-blue" />
+              <span>Ready-to-use Templates</span>
+            </div>
+
+            {ATTENDANCE_PRESET_TEMPLATES.map((template) => {
+              const isConfirming = confirmTemplateId === template.id;
+              return (
+                <div
+                  key={template.id}
+                  className="rounded-2xl border border-gcal-borderLight bg-gcal-shell/60 p-3.5 space-y-2.5"
+                >
+                  <div>
+                    <div className="text-[13px] font-medium text-gcal-text">
+                      {template.name}
+                    </div>
+                    <p className="text-[11px] text-gcal-textSubtle mt-0.5 leading-snug">
+                      {template.description}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {template.payload.subjects.map((subj) => (
+                      <span
+                        key={subj.id}
+                        className="h-6 px-2 rounded-full bg-gcal-surface border border-gcal-borderLight text-[11px] text-gcal-text inline-flex items-center gap-1"
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: subj.color }}
+                        />
+                        {subj.name}
+                      </span>
+                    ))}
+                  </div>
+
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={includeTemplateSessions}
+                      onChange={(e) => setIncludeTemplateSessions(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded accent-gcal-blue"
+                    />
+                    <span className="text-[12px] text-gcal-textMuted">
+                      Include {template.payload.sessions.length} sample sessions
+                    </span>
+                  </label>
+
+                  {isConfirming ? (
+                    <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-amber-700 dark:text-amber-300 font-medium">
+                        Replace current data? (Undo available)
+                      </span>
+                      <div className="flex items-center gap-1.5 ml-auto">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmTemplateId(null)}
+                          className="h-8 px-3 rounded-full text-[12px] font-medium text-gcal-textMuted hover:bg-gcal-hover"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={applyingTemplate}
+                          onClick={() => void handleLoadTemplate(template.id)}
+                          className="h-8 px-3.5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[12px] font-medium disabled:opacity-60"
+                        >
+                          {applyingTemplate ? 'Loading…' : 'Confirm & load'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2 pt-0.5">
+                      {onApplyPresetTemplate && (
+                        <button
+                          type="button"
+                          disabled={applyingTemplate}
+                          onClick={() => void handleLoadTemplate(template.id)}
+                          className="flex-1 h-9 px-3.5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[12px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60"
+                        >
+                          <LayoutTemplate className="w-3.5 h-3.5" />
+                          <span>{applyingTemplate ? 'Loading…' : 'Load template'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          downloadPresetTemplate(template, {
+                            includeSessions: includeTemplateSessions,
+                          });
+                          setMessage({
+                            type: 'ok',
+                            text: `${template.filename} downloaded.`,
+                          });
+                        }}
+                        className="h-9 px-3.5 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-gcal-text text-[12px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5 text-gcal-blue" />
+                        <span>Download JSON</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
 

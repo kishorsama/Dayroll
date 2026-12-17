@@ -23,8 +23,8 @@ import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { UndoSnackbar, type UndoToastItem } from './components/UndoSnackbar';
-import { createId, db } from './db/database';
-import { initFileSync, retryFileSync, useFileSyncState } from './db/fileSync';
+import { createId, db, exportBackupData, importBackupData } from './db/database';
+import { initFileSync, retryFileSync, scheduleFileSync, useFileSyncState } from './db/fileSync';
 import {
   addSubject,
   applyStarterTemplate,
@@ -67,6 +67,12 @@ import { filterSubjectsBySemester, isDateInSemester } from './utils/attendance';
 import { pickNextSubjectColor } from './utils/colors';
 import { planSeriesReconciliation } from './utils/recurrence';
 import { isEditableEventTarget, resolveGlobalShortcut } from './utils/shortcuts';
+import {
+  buildPresetTemplatePayload,
+  getPresetTemplateById,
+  resolveTemplateAnchorDate,
+  SEM8_TEMPLATE_ID,
+} from './utils/presetTemplates';
 import {
   readOnboardingDismissed,
   shouldShowWelcomeOnboarding,
@@ -402,6 +408,32 @@ export function App() {
     }
     return createdStatuses;
   }, [dismissOnboarding, showUndo]);
+
+  const handleApplyPresetTemplate = useCallback(
+    async (templateId: string, options: { includeSessions: boolean }) => {
+      const template = getPresetTemplateById(templateId);
+      if (!template) return;
+      const previousBackup = await exportBackupData();
+      const payload = buildPresetTemplatePayload(template, options);
+      const counts = await importBackupData(payload);
+      scheduleFileSync();
+      dismissOnboarding();
+      const nextAnchor = resolveTemplateAnchorDate(payload, todayStr);
+      if (nextAnchor) {
+        setAnchorDate(nextAnchor);
+      }
+      showUndo(
+        `Loaded ${template.shortName} (${counts.subjects} subjects, ${counts.slotTypes} slots${
+          counts.sessions > 0 ? `, ${counts.sessions} sessions` : ''
+        })`,
+        async () => {
+          await importBackupData(previousBackup);
+          scheduleFileSync();
+        }
+      );
+    },
+    [dismissOnboarding, showUndo, todayStr]
+  );
 
   const closeTour = useCallback((restoreState = true) => {
     setPopoverState(null);
@@ -1818,6 +1850,14 @@ export function App() {
               }
               onQuickLog={() => openQuickCreate(todayStr)}
               onApplyStarter={() => handleApplyStarterSetup()}
+              onApplyPresetTemplate={
+                isBlankWorkspace
+                  ? () =>
+                      handleApplyPresetTemplate(SEM8_TEMPLATE_ID, {
+                        includeSessions: true,
+                      })
+                  : undefined
+              }
               tourBottomPadding={isTourActive}
             />
           )}
@@ -2191,11 +2231,13 @@ export function App() {
         subjects={subjects}
         statuses={statuses}
         slotTypes={slotTypes}
+        semestersCount={semesters.length}
         onClose={() => setBackupOpen(false)}
         onOpenSyncModal={() => {
           setCloudSyncIntent('default');
           setCloudSyncOpen(true);
         }}
+        onApplyPresetTemplate={handleApplyPresetTemplate}
       />
 
       {/* Cloud Sync Unlock / Conflict / Status Modal */}
@@ -2235,6 +2277,7 @@ export function App() {
         open={welcomeOpen}
         variant={welcomeVariant}
         onApplyStarter={handleApplyStarterSetup}
+        onApplyPresetTemplate={handleApplyPresetTemplate}
         onStartTour={startTour}
         onDismissBlank={dismissOnboarding}
       />
