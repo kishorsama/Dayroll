@@ -101,7 +101,7 @@ export function OnboardingWelcomeCard({
               >
                 {isPostTour
                   ? 'How would you like to start?'
-                  : 'Welcome to Attendance Tracker'}
+                  : 'Welcome to Dayroll'}
               </h2>
               <p className="text-[13px] text-gcal-textMuted mt-1 leading-relaxed">
                 {isPostTour

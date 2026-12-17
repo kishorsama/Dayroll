@@ -193,7 +193,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
     if (!freshRecoveryCodes) return;
     const accountLabel = fileSync.user?.username || username.trim() || 'account';
     const content = [
-      'Attendance Tracker — Recovery Codes',
+      'Dayroll — Recovery Codes',
       `Account: ${accountLabel}`,
       `Generated: ${new Date().toISOString()}`,
       '',

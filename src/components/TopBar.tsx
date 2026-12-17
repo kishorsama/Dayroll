@@ -142,7 +142,7 @@ export function TopBar({
             </div>
           </div>
           <span className="hidden xl:inline text-[21px] text-gcal-text font-normal tracking-tight">
-            Attendance
+            Dayroll
           </span>
         </div>
 
