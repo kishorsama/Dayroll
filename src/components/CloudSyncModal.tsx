@@ -33,6 +33,7 @@ import {
   signUpCloudAccount,
   type FileSyncState,
 } from '../db/fileSync';
+import { UserAvatar } from './UserAvatar';
 
 interface CloudSyncModalProps {
   open: boolean;
@@ -741,9 +742,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
           <div className="space-y-3.5">
             {fileSync.user && (
               <div className="px-3.5 py-2.5 rounded-2xl bg-gcal-blueTint/35 border border-gcal-blue/15 flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-full bg-gcal-blue text-gcal-onBlue flex items-center justify-center text-[13px] font-semibold shrink-0">
-                  {fileSync.user.displayName.slice(0, 1).toUpperCase()}
-                </div>
+                <UserAvatar user={fileSync.user} size="md" />
                 <div className="min-w-0">
                   <div className="text-[13px] font-medium text-gcal-text truncate">
                     {fileSync.user.displayName}

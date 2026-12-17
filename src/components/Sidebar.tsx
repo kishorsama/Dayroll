@@ -29,6 +29,7 @@ import { useTheme, type ThemePreference } from '../utils/theme';
 import { formatShortDateLabel } from '../utils/time';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { MiniCalendar } from './MiniCalendar';
+import { UserAvatar } from './UserAvatar';
 import type { ManageTab } from './ManageModal';
 
 interface SidebarProps {
@@ -549,7 +550,11 @@ export function Sidebar({
             className="w-full px-2 py-2 rounded-lg flex items-center justify-between gap-2 text-left text-[13px] text-gcal-text hover:bg-gcal-hover/70 transition-colors"
           >
             <span className="flex items-center gap-2.5 min-w-0">
-              <Cloud className="w-4 h-4 text-gcal-blue shrink-0" />
+              {fileSync.status === 'synced' && fileSync.user ? (
+                <UserAvatar user={fileSync.user} size="xs" />
+              ) : (
+                <Cloud className="w-4 h-4 text-gcal-blue shrink-0" />
+              )}
               <span className="truncate">
                 {fileSync.status === 'locked' ? 'Sign in & Sync' : 'Cloud Account'}
               </span>

@@ -31,6 +31,7 @@ export interface AuthUser {
   email: string | null;
   displayName: string;
   hasPassword?: boolean;
+  avatarUrl?: string | null;
 }
 
 interface SessionPayload {
@@ -64,7 +65,14 @@ interface SessionJoinRow {
   email: string | null;
   display_name: string;
   password_hash: string | null;
+  avatar_updated_at?: string | null;
   expires_at: number;
+}
+
+interface AvatarRow {
+  mime_type: string;
+  data_base64: string;
+  updated_at: string;
 }
 
 interface RecoveryRow {
@@ -90,6 +98,13 @@ const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_LENGTH = 128;
 const MIN_AUTH_SECRET_LENGTH = 32;
 const MAX_AUTH_BODY_BYTES = 16 * 1024;
+const MAX_AVATAR_BYTES = 128 * 1024;
+const ALLOWED_AVATAR_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
 const RECOVERY_CODE_COUNT = 10;
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 chars (no 0/O/1/I)
 const DUMMY_PASSWORD_HASH =
@@ -134,6 +149,15 @@ const CREATE_RATE_LIMITS_TABLE_SQL = `
   )
 `;
 
+const CREATE_AVATARS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS user_avatars (
+    user_id TEXT PRIMARY KEY,
+    mime_type TEXT NOT NULL,
+    data_base64 TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )
+`;
+
 const initializedAuthDbs = new WeakSet<object>();
 
 export function jsonResponse(
@@ -167,6 +191,7 @@ export async function ensureUsersTable(db: D1DatabaseLike): Promise<void> {
   await db.prepare(CREATE_RECOVERY_TABLE_SQL).run();
   await db.prepare(CREATE_SESSIONS_TABLE_SQL).run();
   await db.prepare(CREATE_RATE_LIMITS_TABLE_SQL).run();
+  await db.prepare(CREATE_AVATARS_TABLE_SQL).run();
   initializedAuthDbs.add(db);
 }
 
@@ -431,9 +456,10 @@ export async function authenticateSession(
   await ensureUsersTable(env.DB);
   const row = await env.DB
     .prepare(
-      `SELECT u.id, u.username, u.email, u.display_name, u.password_hash, s.expires_at
+      `SELECT u.id, u.username, u.email, u.display_name, u.password_hash, a.updated_at AS avatar_updated_at, s.expires_at
        FROM auth_sessions s
        JOIN users u ON u.id = s.user_id
+       LEFT JOIN user_avatars a ON a.user_id = u.id
        WHERE s.id = ? AND s.user_id = ?`
     )
     .bind(payload.sid, payload.sub)
@@ -449,6 +475,7 @@ export async function authenticateSession(
     email: row.email,
     displayName: row.display_name || row.username,
     hasPassword: Boolean(row.password_hash),
+    avatarUrl: buildAvatarUrl(row.avatar_updated_at),
   };
 }
 
@@ -565,14 +592,149 @@ async function readJsonBody(request: Request): Promise<{
   }
 }
 
-function toAuthUser(row: UserRow): AuthUser {
+function buildAvatarUrl(updatedAt: string | null | undefined): string | null {
+  return updatedAt ? `/api/auth/avatar?v=${encodeURIComponent(updatedAt)}` : null;
+}
+
+function toAuthUser(row: UserRow, avatarUpdatedAt?: string | null): AuthUser {
   return {
     id: row.id,
     username: row.username,
     email: row.email,
     displayName: row.display_name,
     hasPassword: Boolean(row.password_hash),
+    avatarUrl: buildAvatarUrl(avatarUpdatedAt),
   };
+}
+
+function isAllowedGoogleAvatarUrl(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'lh3.googleusercontent.com' || host.endsWith('.googleusercontent.com')) {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function detectRasterImageMime(bytes: Uint8Array): string | null {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) {
+    return 'image/gif';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+async function getUserAvatarUpdatedAt(
+  db: D1DatabaseLike,
+  userId: string
+): Promise<string | null> {
+  const row = await db
+    .prepare('SELECT updated_at FROM user_avatars WHERE user_id = ?')
+    .bind(userId)
+    .first<{ updated_at: string }>();
+  return row?.updated_at ?? null;
+}
+
+async function syncGoogleUserAvatar(
+  db: D1DatabaseLike,
+  userId: string,
+  rawPictureUrl: unknown
+): Promise<string | null> {
+  const safeUrl = isAllowedGoogleAvatarUrl(rawPictureUrl);
+  if (!safeUrl) {
+    return getUserAvatarUpdatedAt(db, userId);
+  }
+
+  try {
+    const res = await fetchWithTimeout(safeUrl, { redirect: 'error' }, 3000);
+    if (!res.ok) {
+      return getUserAvatarUpdatedAt(db, userId);
+    }
+
+    const declaredMime = (res.headers.get('content-type') || '')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    if (declaredMime && !ALLOWED_AVATAR_MIMES.has(declaredMime)) {
+      return getUserAvatarUpdatedAt(db, userId);
+    }
+
+    const lenHeader = Number(res.headers.get('content-length') || 0);
+    if (Number.isFinite(lenHeader) && lenHeader > MAX_AVATAR_BYTES) {
+      return getUserAvatarUpdatedAt(db, userId);
+    }
+
+    const buffer = await res.arrayBuffer();
+    if (buffer.byteLength === 0 || buffer.byteLength > MAX_AVATAR_BYTES) {
+      return getUserAvatarUpdatedAt(db, userId);
+    }
+
+    const bytes = new Uint8Array(buffer);
+    const detectedMime = detectRasterImageMime(bytes);
+    if (!detectedMime || !ALLOWED_AVATAR_MIMES.has(detectedMime)) {
+      return getUserAvatarUpdatedAt(db, userId);
+    }
+
+    const updatedAt = new Date().toISOString();
+    await db
+      .prepare(
+        `INSERT INTO user_avatars (user_id, mime_type, data_base64, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           mime_type = excluded.mime_type,
+           data_base64 = excluded.data_base64,
+           updated_at = excluded.updated_at`
+      )
+      .bind(userId, detectedMime, toBase64Url(bytes), updatedAt)
+      .run();
+    return updatedAt;
+  } catch {
+    return getUserAvatarUpdatedAt(db, userId);
+  }
 }
 
 function normalizeRecoveryCode(raw: unknown): string | null {
@@ -993,7 +1155,7 @@ async function handleResetPassword(
 
   await clearRateLimit(db, userKey);
 
-  const user = toAuthUser(row);
+  const user = toAuthUser(row, await getUserAvatarUpdatedAt(db, row.id));
   const cookie = await createSessionCookieHeader(
     user,
     secret,
@@ -1185,7 +1347,7 @@ async function handleLogin(
       .run();
   }
 
-  const user = toAuthUser(row);
+  const user = toAuthUser(row, await getUserAvatarUpdatedAt(db, row.id));
   const cookie = await createSessionCookieHeader(
     user,
     secret,
@@ -1386,6 +1548,7 @@ async function handleGoogleCallback(
     email?: string;
     email_verified?: boolean;
     name?: string;
+    picture?: string;
   };
   try {
     profile = (await profileRes.json()) as typeof profile;
@@ -1486,12 +1649,14 @@ async function handleGoogleCallback(
     };
   }
 
+  const avatarUpdatedAt = await syncGoogleUserAvatar(db, row.id, profile.picture);
+
   const headers = new Headers();
   headers.set('Location', `${url.origin}/`);
   headers.set('Cache-Control', 'no-store');
   headers.append(
     'Set-Cookie',
-    await createSessionCookieHeader(toAuthUser(row), secret, isHttps, db)
+    await createSessionCookieHeader(toAuthUser(row, avatarUpdatedAt), secret, isHttps, db)
   );
   headers.append('Set-Cookie', clearStateCookie);
 
@@ -1511,6 +1676,39 @@ async function revokeSessionFromRequest(
   if (!payload?.sid) return;
   await ensureUsersTable(env.DB);
   await env.DB.prepare('DELETE FROM auth_sessions WHERE id = ?').bind(payload.sid).run();
+}
+
+async function handleGetAvatar(
+  request: Request,
+  db: D1DatabaseLike,
+  env: CloudEnv
+): Promise<Response> {
+  const user = await authenticateSession(request, env);
+  if (!user) {
+    return jsonResponse({ error: 'Authentication required.' }, 401);
+  }
+
+  const avatar = await db
+    .prepare('SELECT mime_type, data_base64, updated_at FROM user_avatars WHERE user_id = ?')
+    .bind(user.id)
+    .first<AvatarRow>();
+
+  if (!avatar || !ALLOWED_AVATAR_MIMES.has(avatar.mime_type)) {
+    return jsonResponse({ error: 'Avatar not found.' }, 404);
+  }
+
+  const bytes = fromBase64Url(avatar.data_base64);
+  if (!bytes || bytes.byteLength === 0) {
+    return jsonResponse({ error: 'Avatar not found.' }, 404);
+  }
+
+  return new Response(bytes as BodyInit, {
+    status: 200,
+    headers: {
+      'Content-Type': avatar.mime_type,
+      'Cache-Control': 'private, max-age=86400',
+    },
+  });
 }
 
 export async function handleAuthRequest(
@@ -1544,6 +1742,13 @@ export async function handleAuthRequest(
       },
       200
     );
+  }
+  if (path === '/api/auth/avatar' && method === 'GET') {
+    if (!env.DB || !getSigningSecret(env)) {
+      return jsonResponse({ error: 'Authentication required.' }, 401);
+    }
+    await ensureUsersTable(env.DB);
+    return handleGetAvatar(request, env.DB, env);
   }
 
   if (!env.DB) {

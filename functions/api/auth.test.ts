@@ -41,7 +41,12 @@ function createMockAuthD1(): D1DatabaseLike {
   let sessionsTable = false;
   let rateLimitsTable = false;
   let attendanceTable = false;
+  let avatarsTable = false;
   const users = new Map<string, MockUserRow>();
+  const userAvatars = new Map<
+    string,
+    { user_id: string; mime_type: string; data_base64: string; updated_at: string }
+  >();
   const recovery = new Map<
     string,
     { user_id: string; salt: string; hashes_json: string; updated_at: string }
@@ -74,12 +79,14 @@ function createMockAuthD1(): D1DatabaseLike {
         if (!sess || sess.user_id !== uid) return null;
         const user = users.get(uid);
         if (!user) return null;
+        const avatar = userAvatars.get(uid);
         return {
           id: user.id,
           username: user.username,
           email: user.email,
           display_name: user.display_name,
           password_hash: user.password_hash,
+          avatar_updated_at: avatar?.updated_at ?? null,
           expires_at: sess.expires_at,
         } as unknown as T;
       }
@@ -124,6 +131,20 @@ function createMockAuthD1(): D1DatabaseLike {
           return (users.get(id) ?? null) as T | null;
         }
       }
+      if (query.includes('FROM user_avatars')) {
+        if (!avatarsTable) throw new Error('no such table: user_avatars');
+        const userId = String(bound[0] ?? '');
+        const avatar = userAvatars.get(userId);
+        if (!avatar) return null;
+        if (query.includes('SELECT updated_at')) {
+          return { updated_at: avatar.updated_at } as unknown as T;
+        }
+        return {
+          mime_type: avatar.mime_type,
+          data_base64: avatar.data_base64,
+          updated_at: avatar.updated_at,
+        } as unknown as T;
+      }
       if (query.includes('FROM recovery_codes')) {
         if (!recoveryTable) throw new Error('no such table: recovery_codes');
         const userId = String(bound[0] ?? '');
@@ -154,6 +175,26 @@ function createMockAuthD1(): D1DatabaseLike {
       }
       if (query.includes('CREATE TABLE IF NOT EXISTS auth_rate_limits')) {
         rateLimitsTable = true;
+        return { success: true };
+      }
+      if (query.includes('CREATE TABLE IF NOT EXISTS user_avatars')) {
+        avatarsTable = true;
+        return { success: true };
+      }
+      if (query.includes('INSERT INTO user_avatars')) {
+        if (!avatarsTable) throw new Error('no such table: user_avatars');
+        const [userId, mimeType, dataBase64, updatedAt] = bound as [
+          string,
+          string,
+          string,
+          string,
+        ];
+        userAvatars.set(userId, {
+          user_id: userId,
+          mime_type: mimeType,
+          data_base64: dataBase64,
+          updated_at: updatedAt,
+        });
         return { success: true };
       }
       if (query.includes('CREATE TABLE IF NOT EXISTS user_attendance')) {
@@ -791,5 +832,164 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     );
     expect(rateLimited.status).toBe(429);
     expect(Number(rateLimited.headers.get('retry-after'))).toBeGreaterThan(0);
+  });
+
+  it('stores validated Google profile avatar in D1 and serves it only to the authenticated user', async () => {
+    const db = createMockAuthD1();
+    const env = {
+      DB: db,
+      AUTH_SECRET: TEST_SECRET,
+      GOOGLE_CLIENT_ID: 'client-id',
+      GOOGLE_CLIENT_SECRET: 'client-secret',
+    };
+
+    // Unauthenticated avatar request is rejected
+    const unauthRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/avatar'),
+      env
+    );
+    expect(unauthRes.status).toBe(401);
+
+    const startRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/google'),
+      env
+    );
+    const location = new URL(startRes.headers.get('location')!);
+    const state = location.searchParams.get('state')!;
+    const stateCookie = extractCookiePair(startRes.headers.get('set-cookie'));
+
+    const tinyPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const urlStr = String(input);
+        if (urlStr.includes('oauth2.googleapis.com/token')) {
+          return new Response(JSON.stringify({ access_token: 'tok' }), { status: 200 });
+        }
+        if (urlStr.includes('openidconnect.googleapis.com/v1/userinfo')) {
+          return new Response(
+            JSON.stringify({
+              sub: 'google-sub-avatar',
+              email: 'avatar@example.com',
+              email_verified: true,
+              name: 'Avatar User',
+              picture: 'https://lh3.googleusercontent.com/a/test-photo=s96-c',
+            }),
+            { status: 200 }
+          );
+        }
+        if (urlStr.startsWith('https://lh3.googleusercontent.com/')) {
+          return new Response(tinyPng, {
+            status: 200,
+            headers: { 'Content-Type': 'image/png' },
+          });
+        }
+        return new Response('not found', { status: 404 });
+      })
+    );
+
+    const cbRes = await handleAuthRequest(
+      new Request(
+        `https://example.workers.dev/api/auth/callback?code=ok&state=${encodeURIComponent(state)}`,
+        { headers: { Cookie: stateCookie } }
+      ),
+      env
+    );
+    expect(cbRes.status).toBe(302);
+    const sessionCookie = extractCookiePair(cbRes.headers.get('set-cookie'));
+
+    const meRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/me', {
+        headers: { Cookie: sessionCookie },
+      }),
+      env
+    );
+    expect(meRes.status).toBe(200);
+    const meJson = (await meRes.json()) as {
+      authenticated: boolean;
+      user: { displayName: string; avatarUrl: string | null } | null;
+    };
+    expect(meJson.authenticated).toBe(true);
+    expect(meJson.user?.avatarUrl).toMatch(/^\/api\/auth\/avatar\?v=/);
+
+    const avatarRes = await handleAuthRequest(
+      new Request(`https://example.workers.dev${meJson.user!.avatarUrl}`, {
+        headers: { Cookie: sessionCookie },
+      }),
+      env
+    );
+    expect(avatarRes.status).toBe(200);
+    expect(avatarRes.headers.get('content-type')).toBe('image/png');
+    expect(avatarRes.headers.get('cache-control')).toBe('private, max-age=86400');
+    const returnedBytes = new Uint8Array(await avatarRes.arrayBuffer());
+    expect(Array.from(returnedBytes)).toEqual(Array.from(tinyPng));
+  });
+
+  it('ignores untrusted or non-raster avatar URLs without blocking Google sign-in', async () => {
+    const db = createMockAuthD1();
+    const env = {
+      DB: db,
+      AUTH_SECRET: TEST_SECRET,
+      GOOGLE_CLIENT_ID: 'client-id',
+      GOOGLE_CLIENT_SECRET: 'client-secret',
+    };
+
+    const startRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/google'),
+      env
+    );
+    const location = new URL(startRes.headers.get('location')!);
+    const state = location.searchParams.get('state')!;
+    const stateCookie = extractCookiePair(startRes.headers.get('set-cookie'));
+
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const urlStr = String(input);
+      if (urlStr.includes('oauth2.googleapis.com/token')) {
+        return new Response(JSON.stringify({ access_token: 'tok' }), { status: 200 });
+      }
+      if (urlStr.includes('openidconnect.googleapis.com/v1/userinfo')) {
+        return new Response(
+          JSON.stringify({
+            sub: 'google-sub-untrusted',
+            email: 'untrusted@example.com',
+            email_verified: true,
+            name: 'Safe Fallback',
+            picture: 'https://evil.example/avatar.svg',
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const cbRes = await handleAuthRequest(
+      new Request(
+        `https://example.workers.dev/api/auth/callback?code=ok&state=${encodeURIComponent(state)}`,
+        { headers: { Cookie: stateCookie } }
+      ),
+      env
+    );
+    expect(cbRes.status).toBe(302);
+    // Untrusted non-googleusercontent host was never fetched
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    const sessionCookie = extractCookiePair(cbRes.headers.get('set-cookie'));
+    const meRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/me', {
+        headers: { Cookie: sessionCookie },
+      }),
+      env
+    );
+    const meJson = (await meRes.json()) as { user: { avatarUrl: string | null } };
+    expect(meJson.user.avatarUrl).toBeNull();
+
+    const missingAvatarRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/avatar', {
+        headers: { Cookie: sessionCookie },
+      }),
+      env
+    );
+    expect(missingAvatarRes.status).toBe(404);
   });
 });

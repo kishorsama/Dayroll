@@ -58,6 +58,7 @@ function createMockDataD1(): D1DatabaseLike & {
           email: u.email,
           display_name: u.display_name,
           password_hash: u.password_hash,
+          avatar_updated_at: null,
           expires_at: s.expires_at,
         } as unknown as T;
       }
@@ -76,7 +77,8 @@ function createMockDataD1(): D1DatabaseLike & {
       if (
         query.includes('CREATE TABLE IF NOT EXISTS recovery_codes') ||
         query.includes('CREATE TABLE IF NOT EXISTS auth_sessions') ||
-        query.includes('CREATE TABLE IF NOT EXISTS auth_rate_limits')
+        query.includes('CREATE TABLE IF NOT EXISTS auth_rate_limits') ||
+        query.includes('CREATE TABLE IF NOT EXISTS user_avatars')
       ) {
         return { success: true };
       }

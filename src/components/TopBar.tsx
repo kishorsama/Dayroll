@@ -24,6 +24,7 @@ import { usePeriodTransition } from '../hooks/usePeriodTransition';
 import type { ViewMode } from '../types';
 import { usePeriodSwipe } from '../utils/periodSwipe';
 import { useTheme, type ThemePreference } from '../utils/theme';
+import { UserAvatar } from './UserAvatar';
 import {
   formatLocalDate,
   formatMonthYear,
@@ -272,9 +273,15 @@ export function TopBar({
                   ? `Signed in as ${fileSync.user.displayName} — click to manage`
                   : 'Synced to cloud — click to manage'
               }
-              className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-gcal-surface border border-gcal-borderLight text-gcal-textMuted hover:bg-gcal-hover text-[11px] font-medium transition-colors max-w-[140px]"
+              className={`hidden sm:inline-flex items-center gap-1.5 h-8 ${
+                fileSync.user ? 'pl-1.5 pr-2.5' : 'px-2.5'
+              } rounded-full bg-gcal-surface border border-gcal-borderLight text-gcal-textMuted hover:bg-gcal-hover text-[11px] font-medium transition-colors max-w-[140px]`}
             >
-              <Cloud className="w-3.5 h-3.5 text-gcal-green shrink-0" />
+              {fileSync.user ? (
+                <UserAvatar user={fileSync.user} size="xs" />
+              ) : (
+                <Cloud className="w-3.5 h-3.5 text-gcal-green shrink-0" />
+              )}
               <span className="hidden md:inline truncate">
                 {fileSync.user ? fileSync.user.displayName : 'Cloud synced'}
               </span>

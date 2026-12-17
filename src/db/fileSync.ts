@@ -22,6 +22,7 @@ export interface CloudAuthUser {
   email: string | null;
   displayName: string;
   hasPassword?: boolean;
+  avatarUrl?: string | null;
 }
 
 export interface FileSyncState {
