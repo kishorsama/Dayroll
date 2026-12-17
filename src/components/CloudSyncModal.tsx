@@ -741,16 +741,29 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
         ) : (
           <div className="space-y-3.5">
             {fileSync.user && (
-              <div className="px-3.5 py-2.5 rounded-2xl bg-gcal-blueTint/35 border border-gcal-blue/15 flex items-center gap-2.5">
-                <UserAvatar user={fileSync.user} size="md" />
-                <div className="min-w-0">
-                  <div className="text-[13px] font-medium text-gcal-text truncate">
-                    {fileSync.user.displayName}
-                  </div>
-                  <div className="text-[11px] text-gcal-textMuted truncate">
-                    {fileSync.user.email ?? `@${fileSync.user.username}`}
+              <div className="px-3.5 py-2.5 rounded-2xl bg-gcal-blueTint/35 border border-gcal-blue/15 flex items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <UserAvatar user={fileSync.user} size="md" />
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium text-gcal-text truncate">
+                      {fileSync.user.displayName}
+                    </div>
+                    <div className="text-[11px] text-gcal-textMuted truncate">
+                      {fileSync.user.email ?? `@${fileSync.user.username}`}
+                    </div>
                   </div>
                 </div>
+                {fileSync.googleEnabled &&
+                  !fileSync.user.avatarUrl &&
+                  !fileSync.user.hasPassword && (
+                    <a
+                      href="/api/auth/google"
+                      className="h-7 px-2.5 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[11px] font-medium text-gcal-blue inline-flex items-center gap-1 shrink-0 transition-colors"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Sync photo</span>
+                    </a>
+                  )}
               </div>
             )}
 

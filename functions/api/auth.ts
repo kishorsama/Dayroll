@@ -98,7 +98,7 @@ const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_LENGTH = 128;
 const MIN_AUTH_SECRET_LENGTH = 32;
 const MAX_AUTH_BODY_BYTES = 16 * 1024;
-const MAX_AVATAR_BYTES = 128 * 1024;
+const MAX_AVATAR_BYTES = 512 * 1024;
 const ALLOWED_AVATAR_MIMES = new Set([
   'image/jpeg',
   'image/png',
@@ -615,7 +615,12 @@ function isAllowedGoogleAvatarUrl(rawUrl: unknown): string | null {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return null;
     const host = parsed.hostname.toLowerCase();
-    if (host === 'lh3.googleusercontent.com' || host.endsWith('.googleusercontent.com')) {
+    if (
+      host === 'lh3.googleusercontent.com' ||
+      host.endsWith('.googleusercontent.com') ||
+      host.endsWith('.ggpht.com') ||
+      /^lh\d+\.google\.com$/.test(host)
+    ) {
       return parsed.toString();
     }
     return null;
@@ -684,14 +689,44 @@ async function syncGoogleUserAvatar(
   userId: string,
   rawPictureUrl: unknown
 ): Promise<string | null> {
-  const safeUrl = isAllowedGoogleAvatarUrl(rawPictureUrl);
-  if (!safeUrl) {
+  let currentUrl = isAllowedGoogleAvatarUrl(rawPictureUrl);
+  if (!currentUrl) {
     return getUserAvatarUpdatedAt(db, userId);
   }
 
   try {
-    const res = await fetchWithTimeout(safeUrl, { redirect: 'error' }, 3000);
-    if (!res.ok) {
+    let res: Response | null = null;
+    for (let hop = 0; hop <= 3; hop += 1) {
+      const candidate = await fetchWithTimeout(
+        currentUrl,
+        {
+          redirect: 'manual',
+          headers: {
+            Accept: 'image/webp,image/png,image/jpeg,image/gif,*/*;q=0.8',
+          },
+        },
+        5000
+      );
+
+      if (candidate.status >= 300 && candidate.status < 400) {
+        const location = candidate.headers.get('location');
+        if (!location || hop === 3) {
+          return getUserAvatarUpdatedAt(db, userId);
+        }
+        const resolved = new URL(location, currentUrl).toString();
+        const nextAllowed = isAllowedGoogleAvatarUrl(resolved);
+        if (!nextAllowed) {
+          return getUserAvatarUpdatedAt(db, userId);
+        }
+        currentUrl = nextAllowed;
+        continue;
+      }
+
+      res = candidate;
+      break;
+    }
+
+    if (!res || !res.ok) {
       return getUserAvatarUpdatedAt(db, userId);
     }
 

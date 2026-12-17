@@ -992,4 +992,139 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     );
     expect(missingAvatarRes.status).toBe(404);
   });
+
+  it('follows same-allowlist CDN redirects for Google avatars while blocking off-allowlist redirects', async () => {
+    const db = createMockAuthD1();
+    const env = {
+      DB: db,
+      AUTH_SECRET: TEST_SECRET,
+      GOOGLE_CLIENT_ID: 'client-id',
+      GOOGLE_CLIENT_SECRET: 'client-secret',
+    };
+
+    const startRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/google'),
+      env
+    );
+    const state = new URL(startRes.headers.get('location')!).searchParams.get('state')!;
+    const stateCookie = extractCookiePair(startRes.headers.get('set-cookie'));
+
+    const tinyJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const urlStr = String(input);
+        if (urlStr.includes('oauth2.googleapis.com/token')) {
+          return new Response(JSON.stringify({ access_token: 'tok' }), { status: 200 });
+        }
+        if (urlStr.includes('openidconnect.googleapis.com/v1/userinfo')) {
+          return new Response(
+            JSON.stringify({
+              sub: 'google-sub-redirect',
+              email: 'redirect@example.com',
+              email_verified: true,
+              name: 'Redirect User',
+              picture: 'https://lh3.googleusercontent.com/a/old-path',
+            }),
+            { status: 200 }
+          );
+        }
+        if (urlStr === 'https://lh3.googleusercontent.com/a/old-path') {
+          return new Response(null, {
+            status: 302,
+            headers: { Location: 'https://yt3.ggpht.com/a/cdn-target=s96-c' },
+          });
+        }
+        if (urlStr === 'https://yt3.ggpht.com/a/cdn-target=s96-c') {
+          return new Response(tinyJpeg, {
+            status: 200,
+            headers: { 'Content-Type': 'image/jpeg' },
+          });
+        }
+        return new Response('unexpected', { status: 404 });
+      })
+    );
+
+    const cbRes = await handleAuthRequest(
+      new Request(
+        `https://example.workers.dev/api/auth/callback?code=ok&state=${encodeURIComponent(state)}`,
+        { headers: { Cookie: stateCookie } }
+      ),
+      env
+    );
+    expect(cbRes.status).toBe(302);
+    const sessionCookie = extractCookiePair(cbRes.headers.get('set-cookie'));
+
+    const meRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/me', {
+        headers: { Cookie: sessionCookie },
+      }),
+      env
+    );
+    const meJson = (await meRes.json()) as { user: { avatarUrl: string | null } };
+    expect(meJson.user.avatarUrl).toMatch(/^\/api\/auth\/avatar\?v=/);
+
+    const avatarRes = await handleAuthRequest(
+      new Request(`https://example.workers.dev${meJson.user.avatarUrl}`, {
+        headers: { Cookie: sessionCookie },
+      }),
+      env
+    );
+    expect(avatarRes.status).toBe(200);
+    expect(avatarRes.headers.get('content-type')).toBe('image/jpeg');
+
+    // Off-allowlist redirect target is rejected safely
+    const startRes2 = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/google'),
+      env
+    );
+    const state2 = new URL(startRes2.headers.get('location')!).searchParams.get('state')!;
+    const stateCookie2 = extractCookiePair(startRes2.headers.get('set-cookie'));
+
+    const evilSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const urlStr = String(input);
+      if (urlStr.includes('oauth2.googleapis.com/token')) {
+        return new Response(JSON.stringify({ access_token: 'tok' }), { status: 200 });
+      }
+      if (urlStr.includes('openidconnect.googleapis.com/v1/userinfo')) {
+        return new Response(
+          JSON.stringify({
+            sub: 'google-sub-evil-redir',
+            email: 'evilredir@example.com',
+            email_verified: true,
+            name: 'Evil Redirect',
+            picture: 'https://lh3.googleusercontent.com/a/redir-to-evil',
+          }),
+          { status: 200 }
+        );
+      }
+      if (urlStr === 'https://lh3.googleusercontent.com/a/redir-to-evil') {
+        return new Response(null, {
+          status: 302,
+          headers: { Location: 'https://evil.example/steal.png' },
+        });
+      }
+      return new Response('should-not-fetch', { status: 500 });
+    });
+    vi.stubGlobal('fetch', evilSpy);
+
+    const cbRes2 = await handleAuthRequest(
+      new Request(
+        `https://example.workers.dev/api/auth/callback?code=ok&state=${encodeURIComponent(state2)}`,
+        { headers: { Cookie: stateCookie2 } }
+      ),
+      env
+    );
+    expect(cbRes2.status).toBe(302);
+    expect(evilSpy).toHaveBeenCalledTimes(3); // never fetched evil.example
+    const sessionCookie2 = extractCookiePair(cbRes2.headers.get('set-cookie'));
+    const meRes2 = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/me', {
+        headers: { Cookie: sessionCookie2 },
+      }),
+      env
+    );
+    const meJson2 = (await meRes2.json()) as { user: { avatarUrl: string | null } };
+    expect(meJson2.user.avatarUrl).toBeNull();
+  });
 });
