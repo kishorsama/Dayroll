@@ -348,4 +348,64 @@ describe('multi-user cloud & local file sync client', () => {
     expect(localStorage.getItem('attendance_sync_last_user_id')).toBeNull();
     expect(typeof useFileSyncState).toBe('function');
   });
+
+  it('deletes cloud account while preserving state on error and supporting optional local wipe', async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/delete-account') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          password?: string;
+          confirmation?: string;
+        };
+        if (body.password === 'wrong') {
+          return new Response(JSON.stringify({ error: 'Incorrect password.' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          exists: true,
+          storage: 'cloud',
+          updated_at: '2026-12-16T12:00:00.000Z',
+          user: USER_ALICE,
+          googleEnabled: true,
+          data: SAMPLE_BACKUP,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { initFileSync, deleteCloudAccount } = await import('./fileSync');
+    await initFileSync();
+
+    // Failed delete keeps local state and user intact
+    await expect(
+      deleteCloudAccount({ password: 'wrong', clearLocal: true })
+    ).rejects.toThrow('Incorrect password.');
+    expect(mockDb.clearAllLocalData).not.toHaveBeenCalled();
+    expect(localStorage.getItem('attendance_sync_last_user_id')).toBe('u-alice');
+
+    // Successful delete with clearLocal: false keeps IndexedDB intact and sets stay-offline opt-out
+    await deleteCloudAccount({ password: 'secret', clearLocal: false });
+    expect(mockDb.clearAllLocalData).not.toHaveBeenCalled();
+    expect(localStorage.getItem('attendance_sync_last_user_id')).toBeNull();
+    expect(localStorage.getItem('attendance_sync_remote_at')).toBeNull();
+    expect(localStorage.getItem('attendance_sync_stay_offline')).toBe('1');
+
+    // Re-init and delete with clearLocal: true wipes IndexedDB too
+    vi.resetModules();
+    localStorage.clear();
+    const mod2 = await import('./fileSync');
+    await mod2.initFileSync();
+    await mod2.deleteCloudAccount({ confirmation: 'DELETE', clearLocal: true });
+    expect(mockDb.clearAllLocalData).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('attendance_sync_last_user_id')).toBeNull();
+    expect(localStorage.getItem('attendance_sync_stay_offline')).toBe('1');
+  });
 });

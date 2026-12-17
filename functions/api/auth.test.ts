@@ -348,6 +348,26 @@ function createMockAuthD1(): D1DatabaseLike {
         attendance.set(userId, { user_id: userId, payload, updated_at: updatedAt });
         return { success: true };
       }
+      if (query.includes('DELETE FROM user_attendance WHERE user_id = ?')) {
+        if (!attendanceTable) throw new Error('no such table: user_attendance');
+        attendance.delete(String(bound[0] ?? ''));
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM user_avatars WHERE user_id = ?')) {
+        if (!avatarsTable) throw new Error('no such table: user_avatars');
+        userAvatars.delete(String(bound[0] ?? ''));
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM recovery_codes WHERE user_id = ?')) {
+        if (!recoveryTable) throw new Error('no such table: recovery_codes');
+        recovery.delete(String(bound[0] ?? ''));
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM users WHERE id = ?')) {
+        if (!usersTable) throw new Error('no such table: users');
+        users.delete(String(bound[0] ?? ''));
+        return { success: true };
+      }
       return { success: true };
     },
   });
@@ -1126,5 +1146,264 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     );
     const meJson2 = (await meRes2.json()) as { user: { avatarUrl: string | null } };
     expect(meJson2.user.avatarUrl).toBeNull();
+  });
+
+  it('deletes password accounts across all D1 tables, rate-limits wrong passwords, and clears session cookie', async () => {
+    const db = createMockAuthD1();
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+    // Create two users so we can verify deletion is strictly scoped to the caller
+    const aliceSignup = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'alice', password: 'password123' }),
+      }),
+      env
+    );
+    expect(aliceSignup.status).toBe(201);
+    const aliceCookie = extractCookiePair(aliceSignup.headers.get('set-cookie'));
+    const aliceUser = ((await aliceSignup.json()) as { user: { id: string } }).user;
+
+    const bobSignup = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'bob', password: 'password123' }),
+      }),
+      env
+    );
+    expect(bobSignup.status).toBe(201);
+    const bobCookie = extractCookiePair(bobSignup.headers.get('set-cookie'));
+
+    // Seed attendance snapshot for Alice even before /api/data is called
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS user_attendance (
+          user_id TEXT PRIMARY KEY,
+          payload TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )`
+      )
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO user_attendance (user_id, payload, updated_at)
+         VALUES (?, ?, ?)`
+      )
+      .bind(aliceUser.id, '{"version":1}', '2026-12-17T00:00:00.000Z')
+      .run();
+
+    // Unauthenticated deletion fails
+    const unauthRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/delete-account', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ password: 'password123' }),
+      }),
+      env
+    );
+    expect(unauthRes.status).toBe(401);
+
+    // Missing password returns 400
+    const missingPwdRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/delete-account', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, Cookie: aliceCookie },
+        body: JSON.stringify({}),
+      }),
+      env
+    );
+    expect(missingPwdRes.status).toBe(400);
+
+    // Wrong password returns 401 and triggers rate limit after 5 attempts
+    for (let i = 0; i < 5; i += 1) {
+      const badPwdRes = await handleAuthRequest(
+        new Request('https://example.workers.dev/api/auth/delete-account', {
+          method: 'POST',
+          headers: { ...SAME_ORIGIN_HEADERS, Cookie: aliceCookie },
+          body: JSON.stringify({ password: 'wrong-password' }),
+        }),
+        env
+      );
+      expect(badPwdRes.status).toBe(401);
+    }
+    const throttledRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/delete-account', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, Cookie: aliceCookie },
+        body: JSON.stringify({ password: 'password123' }),
+      }),
+      env
+    );
+    expect(throttledRes.status).toBe(429);
+
+    // Clear rate limit key to test successful deletion flow
+    await db
+      .prepare('DELETE FROM auth_rate_limits WHERE key = ?')
+      .bind(`delete:u:${aliceUser.id}`)
+      .run();
+
+    const deleteRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/delete-account', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, Cookie: aliceCookie },
+        body: JSON.stringify({ password: 'password123' }),
+      }),
+      env
+    );
+    expect(deleteRes.status).toBe(200);
+    expect(await deleteRes.json()).toEqual({ ok: true });
+    expect(deleteRes.headers.get('set-cookie')).toContain('att_session=;');
+    expect(deleteRes.headers.get('set-cookie')).toContain('Max-Age=0');
+
+    // Old cookie and login no longer work
+    const meAfter = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/me', {
+        headers: { Cookie: aliceCookie },
+      }),
+      env
+    );
+    expect(await meAfter.json()).toMatchObject({ authenticated: false, user: null });
+
+    const loginAfter = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/login', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'alice', password: 'password123' }),
+      }),
+      env
+    );
+    expect(loginAfter.status).toBe(401);
+
+    // All D1 rows for Alice are gone
+    expect(
+      await db.prepare('SELECT user_id FROM user_attendance WHERE user_id = ?').bind(aliceUser.id).first()
+    ).toBeNull();
+    expect(
+      await db.prepare('SELECT user_id FROM recovery_codes WHERE user_id = ?').bind(aliceUser.id).first()
+    ).toBeNull();
+    expect(
+      await db.prepare('SELECT id FROM users WHERE id = ?').bind(aliceUser.id).first()
+    ).toBeNull();
+
+    // Bob's account remains completely untouched
+    const bobMe = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/me', {
+        headers: { Cookie: bobCookie },
+      }),
+      env
+    );
+    expect(await bobMe.json()).toMatchObject({
+      authenticated: true,
+      user: { username: 'bob' },
+    });
+  });
+
+  it('deletes Google-only accounts across D1 including cached avatars upon DELETE confirmation', async () => {
+    const db = createMockAuthD1();
+    const env = {
+      DB: db,
+      AUTH_SECRET: TEST_SECRET,
+      GOOGLE_CLIENT_ID: 'client-id',
+      GOOGLE_CLIENT_SECRET: 'client-secret',
+    };
+
+    const startRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/google'),
+      env
+    );
+    const state = new URL(startRes.headers.get('location')!).searchParams.get('state')!;
+    const stateCookie = extractCookiePair(startRes.headers.get('set-cookie'));
+
+    const tinyPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const urlStr = String(input);
+        if (urlStr.includes('oauth2.googleapis.com/token')) {
+          return new Response(JSON.stringify({ access_token: 'tok' }), { status: 200 });
+        }
+        if (urlStr.includes('openidconnect.googleapis.com/v1/userinfo')) {
+          return new Response(
+            JSON.stringify({
+              sub: 'google-sub-del',
+              email: 'del@example.com',
+              email_verified: true,
+              name: 'Delete Me',
+              picture: 'https://lh3.googleusercontent.com/a/del=s96-c',
+            }),
+            { status: 200 }
+          );
+        }
+        if (urlStr.includes('lh3.googleusercontent.com')) {
+          return new Response(tinyPng, {
+            status: 200,
+            headers: { 'Content-Type': 'image/png' },
+          });
+        }
+        return new Response('unexpected', { status: 500 });
+      })
+    );
+
+    const cbRes = await handleAuthRequest(
+      new Request(
+        `https://example.workers.dev/api/auth/callback?code=ok&state=${encodeURIComponent(state)}`,
+        { headers: { Cookie: stateCookie } }
+      ),
+      env
+    );
+    expect(cbRes.status).toBe(302);
+    const sessionCookie = extractCookiePair(cbRes.headers.get('set-cookie'));
+
+    const meRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/me', {
+        headers: { Cookie: sessionCookie },
+      }),
+      env
+    );
+    const meJson = (await meRes.json()) as {
+      user: { id: string; hasPassword: boolean; avatarUrl: string | null };
+    };
+    expect(meJson.user.hasPassword).toBe(false);
+    expect(meJson.user.avatarUrl).toMatch(/^\/api\/auth\/avatar\?v=/);
+
+    // Rejects wrong or missing typed confirmation
+    const badConfirm = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/delete-account', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, Cookie: sessionCookie },
+        body: JSON.stringify({ confirmation: 'delete' }),
+      }),
+      env
+    );
+    expect(badConfirm.status).toBe(400);
+
+    // Works even if /api/data was never called before (ensureAttendanceTable creates table cleanly)
+    const okConfirm = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/delete-account', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, Cookie: sessionCookie },
+        body: JSON.stringify({ confirmation: 'DELETE' }),
+      }),
+      env
+    );
+    expect(okConfirm.status).toBe(200);
+    expect(await okConfirm.json()).toEqual({ ok: true });
+
+    expect(
+      await db.prepare('SELECT updated_at FROM user_avatars WHERE user_id = ?').bind(meJson.user.id).first()
+    ).toBeNull();
+    expect(
+      await db.prepare('SELECT id FROM users WHERE id = ?').bind(meJson.user.id).first()
+    ).toBeNull();
+
+    const avatarAfter = await handleAuthRequest(
+      new Request(`https://example.workers.dev${meJson.user.avatarUrl}`, {
+        headers: { Cookie: sessionCookie },
+      }),
+      env
+    );
+    expect(avatarAfter.status).toBe(401);
   });
 });

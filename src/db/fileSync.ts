@@ -571,6 +571,64 @@ export async function logoutCloudAccount(clearLocal = true): Promise<void> {
   });
 }
 
+export interface DeleteCloudAccountOptions {
+  password?: string;
+  confirmation?: string;
+  clearLocal?: boolean;
+}
+
+export async function deleteCloudAccount(
+  options: DeleteCloudAccountOptions
+): Promise<void> {
+  const res = await fetch('/api/auth/delete-account', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      password: options.password,
+      confirmation: options.confirmation,
+    }),
+    cache: 'no-store',
+    credentials: 'same-origin',
+  });
+
+  const json = await parseJsonSafe<{ ok?: boolean; error?: string }>(res);
+  if (!res.ok || !json?.ok) {
+    throw new Error(json?.error || `Failed to delete account (HTTP ${res.status}).`);
+  }
+
+  syncEpoch += 1;
+  clearDebounceTimer();
+  activeRefreshAbort?.abort();
+  activeRefreshAbort = null;
+  activeWriteAbort?.abort();
+  activeWriteAbort = null;
+
+  apiAvailable = false;
+  initPromise = null;
+  pendingRemote = null;
+
+  await writeQueue.catch(() => {});
+
+  if (options.clearLocal) {
+    await clearAllLocalData();
+    setDirty(false);
+  }
+  removeStorage(REMOTE_AT_KEY);
+  removeStorage(LAST_USER_ID_KEY);
+  writeStorage(STAY_OFFLINE_KEY, '1');
+
+  emit({
+    status: 'locked',
+    storage: 'cloud',
+    error: null,
+    lastSavedAt: null,
+    remoteUpdatedAt: null,
+    stayOfflineOptOut: true,
+    user: null,
+    googleEnabled: state.googleEnabled,
+  });
+}
+
 export function setStayOfflineOptOut(optOut: boolean): void {
   if (optOut) {
     writeStorage(STAY_OFFLINE_KEY, '1');

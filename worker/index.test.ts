@@ -99,6 +99,28 @@ describe('Cloudflare Worker entrypoint', () => {
     expect(assetsFetch).toHaveBeenCalledWith(req);
   });
 
+  it('delegates /privacy and /terms to ASSETS with security headers', async () => {
+    const assetsFetch = vi.fn(
+      async () =>
+        new Response('<html>SPA</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        })
+    );
+
+    for (const path of ['/privacy', '/terms']) {
+      const req = new Request(`https://example.workers.dev${path}`);
+      const res = await worker.fetch(req, {
+        ASSETS: { fetch: assetsFetch },
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+      expect(res.headers.get('x-frame-options')).toBe('DENY');
+      expect(res.headers.get('strict-transport-security')).toBe('max-age=31536000');
+      expect(assetsFetch).toHaveBeenCalledWith(req);
+    }
+  });
+
   it('serves /sw.js and /registerSW.js with no-cache headers so PWA updates propagate fast', async () => {
     const assetsFetch = vi.fn(
       async () =>

@@ -1,6 +1,7 @@
 import { sanitizeBackupPayload } from '../../shared/backupPayload.mjs';
 import {
   authenticateSession,
+  ensureAttendanceTable,
   getSigningSecret,
   isGoogleConfigured,
   isJsonContentType,
@@ -29,22 +30,6 @@ interface AttendanceStoreRow {
 }
 
 const MAX_CLOUD_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2 MB per user snapshot
-
-const CREATE_TABLE_SQL = `
-  CREATE TABLE IF NOT EXISTS user_attendance (
-    user_id TEXT PRIMARY KEY,
-    payload TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  )
-`;
-
-const initializedDatabases = new WeakSet<object>();
-
-async function ensureTable(db: D1DatabaseLike): Promise<void> {
-  if (initializedDatabases.has(db)) return;
-  await db.prepare(CREATE_TABLE_SQL).run();
-  initializedDatabases.add(db);
-}
 
 async function handleGet(
   db: D1DatabaseLike,
@@ -187,7 +172,7 @@ export async function onRequest(context: PagesFunctionContext): Promise<Response
   }
 
   try {
-    await ensureTable(env.DB);
+    await ensureAttendanceTable(env.DB);
   } catch {
     return finish(
       jsonResponse({ error: 'Failed to initialize D1 storage table.' }, 500)

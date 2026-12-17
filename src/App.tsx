@@ -78,6 +78,10 @@ import {
   type TourDemoRawState,
 } from './utils/tourDemo';
 import {
+  APP_NAVIGATE_EVENT,
+  hasDeleteAccountIntent,
+} from './utils/appRoute';
+import {
   computeActiveBackLayers,
   createBackNavController,
   EXIT_BACK_GRACE_MS,
@@ -185,6 +189,17 @@ export function App() {
   });
   const [backupOpen, setBackupOpen] = useState(false);
   const [cloudSyncOpen, setCloudSyncOpen] = useState(false);
+  const [cloudSyncIntent, setCloudSyncIntent] = useState<'default' | 'delete'>('default');
+  const [pendingDeleteIntent, setPendingDeleteIntent] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    let postAuth = false;
+    try {
+      postAuth = sessionStorage.getItem('dayroll_post_auth_intent') === 'delete';
+    } catch {
+      postAuth = false;
+    }
+    return hasDeleteAccountIntent(window.location.search) || postAuth;
+  });
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [goToDateOpen, setGoToDateOpen] = useState(false);
   const [undoToast, setUndoToast] = useState<UndoToastItem | null>(null);
@@ -202,6 +217,36 @@ export function App() {
   const preTourViewModeRef = useRef<ViewMode | null>(null);
   const preTourAnchorDateRef = useRef<Date | null>(null);
   const autoPromptedSyncRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.title = 'Dayroll';
+    }
+    if (typeof window === 'undefined') return;
+    const consumeSearchIntent = () => {
+      if (hasDeleteAccountIntent(window.location.search)) {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('account');
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+        setPendingDeleteIntent(true);
+      }
+    };
+    consumeSearchIntent();
+    window.addEventListener(APP_NAVIGATE_EVENT, consumeSearchIntent);
+    return () => window.removeEventListener(APP_NAVIGATE_EVENT, consumeSearchIntent);
+  }, []);
+
+  useEffect(() => {
+    if (!pendingDeleteIntent || fileSync.status === 'checking') return;
+    try {
+      sessionStorage.removeItem('dayroll_post_auth_intent');
+    } catch {
+      // ignore storage errors
+    }
+    setPendingDeleteIntent(false);
+    setCloudSyncIntent('delete');
+    setCloudSyncOpen(true);
+  }, [pendingDeleteIntent, fileSync.status]);
 
   useEffect(() => {
     if (fileSync.status === 'conflict' && autoPromptedSyncRef.current !== 'conflict') {
@@ -1233,6 +1278,7 @@ export function App() {
             break;
           case 'cloud-sync':
             setCloudSyncOpen(false);
+            setCloudSyncIntent('default');
             break;
           case 'backup':
             setBackupOpen(false);
@@ -1409,6 +1455,7 @@ export function App() {
           } else if (cloudSyncOpen) {
             e.preventDefault();
             setCloudSyncOpen(false);
+            setCloudSyncIntent('default');
           } else if (backupOpen) {
             e.preventDefault();
             setBackupOpen(false);
@@ -1586,7 +1633,10 @@ export function App() {
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenTour={startTour}
         onRetryFileSync={() => void retryFileSync()}
-        onOpenSyncModal={() => setCloudSyncOpen(true)}
+        onOpenSyncModal={() => {
+          setCloudSyncIntent('default');
+          setCloudSyncOpen(true);
+        }}
       />
 
       <div className="flex-1 min-h-0 flex gap-0 lg:gap-2 px-2 sm:px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
@@ -1632,7 +1682,10 @@ export function App() {
           onOpenBackup={() => setBackupOpen(true)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onOpenTour={startTour}
-          onOpenSyncModal={() => setCloudSyncOpen(true)}
+          onOpenSyncModal={() => {
+            setCloudSyncIntent('default');
+            setCloudSyncOpen(true);
+          }}
           onApplyStarterSubjects={async () => {
             await handleApplyStarterSubjects();
           }}
@@ -2087,14 +2140,21 @@ export function App() {
         statuses={statuses}
         slotTypes={slotTypes}
         onClose={() => setBackupOpen(false)}
-        onOpenSyncModal={() => setCloudSyncOpen(true)}
+        onOpenSyncModal={() => {
+          setCloudSyncIntent('default');
+          setCloudSyncOpen(true);
+        }}
       />
 
       {/* Cloud Sync Unlock / Conflict / Status Modal */}
       <CloudSyncModal
         open={cloudSyncOpen}
         fileSync={fileSync}
-        onClose={() => setCloudSyncOpen(false)}
+        initialIntent={cloudSyncIntent}
+        onClose={() => {
+          setCloudSyncOpen(false);
+          setCloudSyncIntent('default');
+        }}
       />
 
       {/* Go to Date Modal (g) */}

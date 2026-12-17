@@ -26,6 +26,7 @@ import {
   SUBJECT_SWATCHES,
 } from '../utils/colors';
 import { useTheme, type ThemePreference } from '../utils/theme';
+import { handleInternalLinkClick } from '../utils/appRoute';
 import { formatShortDateLabel } from '../utils/time';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { MiniCalendar } from './MiniCalendar';
@@ -559,13 +560,38 @@ export function Sidebar({
                 {fileSync.status === 'locked' ? 'Sign in & Sync' : 'Cloud Account'}
               </span>
             </span>
-            {fileSync.status === 'synced' && fileSync.user && (
+              {fileSync.status === 'synced' && fileSync.user && (
               <span className="text-[11px] text-gcal-textSubtle truncate max-w-[80px]">
                 {fileSync.user.displayName}
               </span>
             )}
           </button>
         )}
+      </div>
+
+      {/* Subtle legal footer */}
+      <div className="mt-auto pt-4 px-2 flex items-center gap-2 text-[11px] text-gcal-textSubtle">
+        <a
+          href="/privacy"
+          onClick={(e) => {
+            onCloseMobile();
+            handleInternalLinkClick(e, '/privacy');
+          }}
+          className="hover:text-gcal-blue hover:underline transition-colors"
+        >
+          Privacy Policy
+        </a>
+        <span aria-hidden="true">·</span>
+        <a
+          href="/terms"
+          onClick={(e) => {
+            onCloseMobile();
+            handleInternalLinkClick(e, '/terms');
+          }}
+          className="hover:text-gcal-blue hover:underline transition-colors"
+        >
+          Terms
+        </a>
       </div>
     </div>
   );

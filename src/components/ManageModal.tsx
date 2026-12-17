@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Calendar, Check, Monitor, Moon, Pencil, Plus, Sun, Trash2, X } from 'lucide-react';
+import { Calendar, Check, Monitor, Moon, Pencil, Plus, ShieldCheck, Sun, Trash2, X } from 'lucide-react';
+import { handleInternalLinkClick } from '../utils/appRoute';
 import type {
   AppSettings,
   Semester,
@@ -1178,6 +1179,42 @@ export function ManageModal({
                     <option value={0}>Sunday (Google Calendar default)</option>
                     <option value={1}>Monday</option>
                   </select>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl border border-gcal-borderLight bg-gcal-shell/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <ShieldCheck className="w-4 h-4 text-gcal-blue mt-0.5 shrink-0" />
+                  <div>
+                    <div className="text-[13px] font-medium text-gcal-text">
+                      Privacy &amp; Terms
+                    </div>
+                    <div className="text-[11px] text-gcal-textSubtle">
+                      How Dayroll stores local IndexedDB &amp; optional Cloud Account data
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href="/privacy"
+                    onClick={(e) => {
+                      onClose();
+                      handleInternalLinkClick(e, '/privacy');
+                    }}
+                    className="h-8 px-3 rounded-xl border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[12px] font-medium text-gcal-text inline-flex items-center transition-colors"
+                  >
+                    Privacy Policy
+                  </a>
+                  <a
+                    href="/terms"
+                    onClick={(e) => {
+                      onClose();
+                      handleInternalLinkClick(e, '/terms');
+                    }}
+                    className="h-8 px-3 rounded-xl border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[12px] font-medium text-gcal-text inline-flex items-center transition-colors"
+                  >
+                    Terms
+                  </a>
                 </div>
               </div>
             </div>

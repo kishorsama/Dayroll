@@ -16,11 +16,13 @@ import {
   LogOut,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   Upload,
   User,
   X,
 } from 'lucide-react';
 import {
+  deleteCloudAccount,
   getRecoveryCodeCount,
   loginCloudAccount,
   logoutCloudAccount,
@@ -33,17 +35,26 @@ import {
   signUpCloudAccount,
   type FileSyncState,
 } from '../db/fileSync';
+import { handleInternalLinkClick } from '../utils/appRoute';
 import { UserAvatar } from './UserAvatar';
+
+const POST_AUTH_INTENT_KEY = 'dayroll_post_auth_intent';
 
 interface CloudSyncModalProps {
   open: boolean;
   fileSync: FileSyncState;
+  initialIntent?: 'default' | 'delete';
   onClose: () => void;
 }
 
 type AuthMode = 'login' | 'signup' | 'reset';
 
-export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps) {
+export function CloudSyncModal({
+  open,
+  fileSync,
+  initialIntent = 'default',
+  onClose,
+}: CloudSyncModalProps) {
   const [authMode, setAuthMode] = useState<AuthMode>('login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -60,6 +71,11 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
   const [remainingCodesCount, setRemainingCodesCount] = useState<number | null>(null);
   const [regenPromptOpen, setRegenPromptOpen] = useState(false);
   const [regenPassword, setRegenPassword] = useState('');
+  const [deletePanelOpen, setDeletePanelOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteConfirmation, setDeleteConfirmation] = useState('');
+  const [deleteClearLocal, setDeleteClearLocal] = useState(false);
+  const [deletedResult, setDeletedResult] = useState<{ clearedLocal: boolean } | null>(null);
   const usernameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -85,24 +101,53 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
       setRemainingCodesCount(null);
       setRegenPromptOpen(false);
       setRegenPassword('');
+      setDeletePanelOpen(false);
+      setDeletePassword('');
+      setDeleteConfirmation('');
+      setDeleteClearLocal(false);
+      setDeletedResult(null);
       setAuthMode('login');
       return;
     }
     if (fileSync.status === 'locked') {
       requestAnimationFrame(() => usernameInputRef.current?.focus());
-    } else if (fileSync.storage === 'cloud' && fileSync.user?.hasPassword) {
-      void getRecoveryCodeCount().then((count) => setRemainingCodesCount(count));
+    } else if (fileSync.storage === 'cloud' && fileSync.user) {
+      if (initialIntent === 'delete') {
+        setDeletePanelOpen(true);
+      }
+      if (fileSync.user.hasPassword) {
+        void getRecoveryCodeCount().then((count) => setRemainingCodesCount(count));
+      }
     }
-  }, [open, fileSync.status, fileSync.storage, fileSync.user?.hasPassword]);
+  }, [
+    open,
+    initialIntent,
+    fileSync.status,
+    fileSync.storage,
+    fileSync.user,
+  ]);
 
   if (!open) return null;
 
   const displayedError = localError || fileSync.error;
 
+  const clearPostAuthIntent = () => {
+    try {
+      sessionStorage.removeItem(POST_AUTH_INTENT_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleCloseModal = () => {
+    clearPostAuthIntent();
+    onClose();
+  };
+
   const handleBackdropClose = () => {
     // Require explicit acknowledgment when showing one-time recovery codes
     if (freshRecoveryCodes) return;
-    onClose();
+    handleCloseModal();
   };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -170,7 +215,12 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
         const ok = await loginCloudAccount(username, password);
         if (ok) {
           setPassword('');
-          onClose();
+          if (initialIntent === 'delete') {
+            clearPostAuthIntent();
+            setDeletePanelOpen(true);
+          } else {
+            onClose();
+          }
         }
       }
     } finally {
@@ -250,6 +300,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
   };
 
   const handleStayOffline = () => {
+    clearPostAuthIntent();
     setStayOfflineOptOut(true);
     onClose();
   };
@@ -289,8 +340,43 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
     setLocalError(null);
     setBusy(true);
     try {
+      clearPostAuthIntent();
       await logoutCloudAccount(true);
       onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteAccountSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    const hasPassword = Boolean(fileSync.user?.hasPassword);
+    if (hasPassword && !deletePassword) {
+      setLocalError('Enter your current password to delete your account.');
+      return;
+    }
+    if (!hasPassword && deleteConfirmation.trim() !== 'DELETE') {
+      setLocalError('Type DELETE to confirm account deletion.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await deleteCloudAccount({
+        password: hasPassword ? deletePassword : undefined,
+        confirmation: hasPassword ? undefined : deleteConfirmation.trim(),
+        clearLocal: deleteClearLocal,
+      });
+      clearPostAuthIntent();
+      setDeletePassword('');
+      setDeleteConfirmation('');
+      setDeletePanelOpen(false);
+      setDeletedResult({ clearedLocal: deleteClearLocal });
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Failed to delete cloud account.'
+      );
     } finally {
       setBusy(false);
     }
@@ -304,6 +390,32 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
     }
     return 'Not synced yet';
   };
+
+  const legalFooter = (
+    <div className="pt-2 border-t border-gcal-borderLight flex items-center justify-center gap-3 text-[11px] text-gcal-textSubtle">
+      <a
+        href="/privacy"
+        onClick={(e) => {
+          handleCloseModal();
+          handleInternalLinkClick(e, '/privacy');
+        }}
+        className="hover:text-gcal-blue hover:underline transition-colors"
+      >
+        Privacy Policy
+      </a>
+      <span aria-hidden="true">·</span>
+      <a
+        href="/terms"
+        onClick={(e) => {
+          handleCloseModal();
+          handleInternalLinkClick(e, '/terms');
+        }}
+        className="hover:text-gcal-blue hover:underline transition-colors"
+      >
+        Terms of Service
+      </a>
+    </div>
+  );
 
   return (
     <div
@@ -319,7 +431,9 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
       >
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
-            {freshRecoveryCodes ? (
+            {deletedResult ? (
+              <CheckCircle2 className="w-5 h-5 text-gcal-green" />
+            ) : freshRecoveryCodes ? (
               <ShieldCheck className="w-5 h-5 text-gcal-green" />
             ) : fileSync.status === 'locked' ? (
               authMode === 'reset' ? (
@@ -333,24 +447,26 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
               <Cloud className="w-5 h-5 text-gcal-blue" />
             )}
             <h2 id="cloud-sync-title" className="text-[17px] font-medium text-gcal-text">
-              {freshRecoveryCodes
-                ? 'Save Your 10 Recovery Codes'
-                : fileSync.status === 'locked'
-                  ? authMode === 'signup'
-                    ? 'Create Cloud Account'
-                    : authMode === 'reset'
-                      ? 'Reset Password'
-                      : 'Sign in to Sync'
-                  : fileSync.status === 'conflict'
-                    ? 'Sync Conflict Detected'
-                    : 'Cloud Account & Sync'}
+              {deletedResult
+                ? 'Cloud Account Deleted'
+                : freshRecoveryCodes
+                  ? 'Save Your 10 Recovery Codes'
+                  : fileSync.status === 'locked'
+                    ? authMode === 'signup'
+                      ? 'Create Cloud Account'
+                      : authMode === 'reset'
+                        ? 'Reset Password'
+                        : 'Sign in to Sync'
+                    : fileSync.status === 'conflict'
+                      ? 'Sync Conflict Detected'
+                      : 'Cloud Account & Sync'}
             </h2>
           </div>
 
           {!freshRecoveryCodes && (
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleCloseModal}
               aria-label="Close"
               className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover"
             >
@@ -359,7 +475,23 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
           )}
         </div>
 
-        {freshRecoveryCodes ? (
+        {deletedResult ? (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-2xl bg-gcal-greenBg/55 border border-gcal-green/25 text-[13px] text-gcal-text leading-relaxed">
+              {deletedResult.clearedLocal
+                ? 'Your Cloud Account, synced attendance snapshot, profile photo, recovery codes, sessions, and local browser data on this device have been permanently deleted.'
+                : 'Your Cloud Account, synced attendance snapshot, profile photo, recovery codes, and sessions have been permanently deleted from the cloud. Your local copy remains on this browser for offline use.'}
+            </div>
+            <button
+              type="button"
+              onClick={handleCloseModal}
+              className="w-full h-11 px-4 rounded-2xl bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+            >
+              <Check className="w-4 h-4" />
+              <span>Done</span>
+            </button>
+          </div>
+        ) : freshRecoveryCodes ? (
           <div className="space-y-3.5">
             <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-700/60 text-[12px] text-amber-950 dark:text-amber-100 leading-relaxed">
               Save these <strong>10 single-use codes</strong> somewhere safe. If you
@@ -453,6 +585,13 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                   and laptop.
                 </p>
 
+                {initialIntent === 'delete' && (
+                  <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-700/60 text-[12px] text-amber-950 dark:text-amber-100 leading-relaxed">
+                    To delete a Cloud Account and its synced data, sign in to that account
+                    first, then select <strong>Delete Cloud Account &amp; Data</strong>.
+                  </div>
+                )}
+
                 <div
                   role="tablist"
                   className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-gcal-shell border border-gcal-borderLight"
@@ -495,6 +634,15 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                   <>
                     <a
                       href="/api/auth/google"
+                      onClick={() => {
+                        if (initialIntent === 'delete') {
+                          try {
+                            sessionStorage.setItem(POST_AUTH_INTENT_KEY, 'delete');
+                          } catch {
+                            // ignore storage errors
+                          }
+                        }
+                      }}
                       className="w-full h-11 px-4 rounded-2xl border border-gcal-border bg-gcal-surface hover:bg-gcal-shell text-gcal-text text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors"
                     >
                       <svg
@@ -698,6 +846,8 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                 </button>
               </div>
             </form>
+
+            {legalFooter}
           </div>
         ) : fileSync.status === 'conflict' ? (
           <div className="space-y-3.5">
@@ -851,7 +1001,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
               </div>
             )}
 
-            {displayedError && fileSync.status !== 'error' && (
+            {displayedError && fileSync.status !== 'error' && !deletePanelOpen && (
               <p className="text-[12px] font-medium text-red-600 dark:text-red-400">
                 {displayedError}
               </p>
@@ -883,7 +1033,135 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                   <span>Sign out &amp; clear browser data</span>
                 </button>
               )}
+
+              {fileSync.storage === 'cloud' &&
+                fileSync.user &&
+                (!deletePanelOpen ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setLocalError(null);
+                      setDeletePassword('');
+                      setDeleteConfirmation('');
+                      setDeletePanelOpen(true);
+                    }}
+                    className="w-full h-10 px-4 rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/20 hover:bg-red-50 dark:hover:bg-red-950/40 text-red-700 dark:text-red-300 text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Delete Cloud Account &amp; Data</span>
+                  </button>
+                ) : (
+                  <form
+                    onSubmit={(e) => void handleDeleteAccountSubmit(e)}
+                    className="p-3.5 rounded-2xl border border-red-200 dark:border-red-800/70 bg-red-50/60 dark:bg-red-950/25 space-y-3"
+                  >
+                    <div className="flex items-start gap-2">
+                      <Trash2 className="w-4 h-4 mt-0.5 text-red-600 dark:text-red-400 shrink-0" />
+                      <div className="text-[12px] text-red-950 dark:text-red-100 leading-relaxed">
+                        <strong>Delete Cloud Account &amp; Data?</strong> This permanently
+                        deletes your account, synced attendance snapshot, cached avatar,
+                        recovery codes, and sessions from Cloudflare D1.
+                      </div>
+                    </div>
+
+                    <label className="flex items-start gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={deleteClearLocal}
+                        onChange={(e) => setDeleteClearLocal(e.target.checked)}
+                        disabled={busy}
+                        className="mt-0.5 rounded border-red-300 text-red-600 focus:ring-red-500"
+                      />
+                      <span className="text-[12px] text-gcal-text leading-snug">
+                        Also erase local attendance data stored in this browser
+                        <span className="block text-[11px] text-gcal-textMuted mt-0.5">
+                          Leave unchecked to keep an offline copy on this device.
+                        </span>
+                      </span>
+                    </label>
+
+                    {fileSync.user.hasPassword ? (
+                      <div>
+                        <label
+                          htmlFor="cloud-sync-delete-password"
+                          className="block text-[11px] font-medium text-gcal-text mb-1"
+                        >
+                          Confirm current password
+                        </label>
+                        <input
+                          id="cloud-sync-delete-password"
+                          type="password"
+                          autoFocus
+                          value={deletePassword}
+                          onChange={(e) => setDeletePassword(e.target.value)}
+                          placeholder="Enter your password"
+                          autoComplete="current-password"
+                          disabled={busy}
+                          className="w-full h-9 px-3 rounded-xl border border-red-200 dark:border-red-800/70 bg-gcal-surface text-[13px] text-gcal-text focus:outline-none focus:border-red-500"
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <label
+                          htmlFor="cloud-sync-delete-confirm"
+                          className="block text-[11px] font-medium text-gcal-text mb-1"
+                        >
+                          Type <code className="font-mono font-semibold">DELETE</code> to
+                          confirm
+                        </label>
+                        <input
+                          id="cloud-sync-delete-confirm"
+                          type="text"
+                          autoFocus
+                          value={deleteConfirmation}
+                          onChange={(e) => setDeleteConfirmation(e.target.value)}
+                          placeholder="DELETE"
+                          autoComplete="off"
+                          disabled={busy}
+                          className="w-full h-9 px-3 rounded-xl border border-red-200 dark:border-red-800/70 bg-gcal-surface font-mono text-[13px] text-gcal-text focus:outline-none focus:border-red-500"
+                        />
+                      </div>
+                    )}
+
+                    {displayedError && (
+                      <p className="text-[12px] font-medium text-red-600 dark:text-red-400">
+                        {displayedError}
+                      </p>
+                    )}
+
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setLocalError(null);
+                          setDeletePassword('');
+                          setDeleteConfirmation('');
+                          setDeletePanelOpen(false);
+                        }}
+                        className="h-9 px-3 rounded-xl border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[12px] font-medium text-gcal-text transition-colors"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="flex-1 h-9 px-3 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-[12px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        {busy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>Delete permanently</span>
+                      </button>
+                    </div>
+                  </form>
+                ))}
             </div>
+
+            {legalFooter}
           </div>
         )}
       </div>

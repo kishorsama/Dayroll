@@ -158,7 +158,16 @@ const CREATE_AVATARS_TABLE_SQL = `
   )
 `;
 
+const CREATE_ATTENDANCE_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS user_attendance (
+    user_id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )
+`;
+
 const initializedAuthDbs = new WeakSet<object>();
+const initializedAttendanceDbs = new WeakSet<object>();
 
 export function jsonResponse(
   body: unknown,
@@ -193,6 +202,12 @@ export async function ensureUsersTable(db: D1DatabaseLike): Promise<void> {
   await db.prepare(CREATE_RATE_LIMITS_TABLE_SQL).run();
   await db.prepare(CREATE_AVATARS_TABLE_SQL).run();
   initializedAuthDbs.add(db);
+}
+
+export async function ensureAttendanceTable(db: D1DatabaseLike): Promise<void> {
+  if (initializedAttendanceDbs.has(db)) return;
+  await db.prepare(CREATE_ATTENDANCE_TABLE_SQL).run();
+  initializedAttendanceDbs.add(db);
 }
 
 function getCrypto(): Crypto {
@@ -433,6 +448,10 @@ export async function createSessionCookieHeader(
 
 function clearSessionCookieHeader(isHttps: boolean): string {
   return formatCookieHeader(SESSION_COOKIE_NAME, '', 0, isHttps);
+}
+
+function clearOAuthStateCookieHeader(isHttps: boolean): string {
+  return formatCookieHeader(OAUTH_STATE_COOKIE_NAME, '', 0, isHttps);
 }
 
 export async function authenticateSession(
@@ -1308,6 +1327,116 @@ async function handleRegenerateRecoveryCodes(
   );
 }
 
+async function handleDeleteAccount(
+  request: Request,
+  db: D1DatabaseLike,
+  env: CloudEnv
+): Promise<Response> {
+  const sessionUser = await authenticateSession(request, env);
+  if (!sessionUser) {
+    return jsonResponse({ error: 'Sign in required.' }, 401);
+  }
+
+  const rateKey = `delete:u:${sessionUser.id}`;
+  const retryAfter = await checkRateLimits(db, [rateKey]);
+  if (retryAfter !== null) {
+    return rateLimitResponse(retryAfter);
+  }
+
+  const bodyRes = await readJsonBody(request);
+  if (bodyRes.unsupportedMedia) {
+    return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
+  }
+  if (bodyRes.tooLarge) {
+    return jsonResponse({ error: 'Request body too large.' }, 413);
+  }
+  const body = bodyRes.data;
+  if (!body) {
+    return jsonResponse({ error: 'Invalid JSON request body.' }, 400);
+  }
+
+  const userRow = await db
+    .prepare('SELECT id, username, email, password_hash FROM users WHERE id = ?')
+    .bind(sessionUser.id)
+    .first<{
+      id: string;
+      username: string;
+      email: string | null;
+      password_hash: string | null;
+    }>();
+
+  if (!userRow) {
+    return jsonResponse({ error: 'Account not found.' }, 404);
+  }
+
+  if (userRow.password_hash) {
+    const candidatePassword =
+      typeof body.password === 'string'
+        ? body.password
+        : typeof body.currentPassword === 'string'
+          ? body.currentPassword
+          : '';
+    if (!candidatePassword) {
+      return jsonResponse(
+        { error: 'Enter your current password to delete your account.' },
+        400
+      );
+    }
+    const valid = await verifyPassword(candidatePassword, userRow.password_hash);
+    if (!valid) {
+      await recordRateLimitFailure(db, rateKey, 5, 900, 900);
+      return jsonResponse({ error: 'Incorrect password.' }, 401);
+    }
+  } else {
+    const confirmation =
+      typeof body.confirmation === 'string' ? body.confirmation.trim() : '';
+    if (confirmation !== 'DELETE') {
+      return jsonResponse(
+        { error: 'Type DELETE to confirm account deletion.' },
+        400
+      );
+    }
+  }
+
+  await ensureAttendanceTable(db);
+
+  const rateKeysToClear = [
+    rateKey,
+    `regen:u:${userRow.id}`,
+    `login:u:${userRow.username}`,
+    `reset:u:${userRow.username}`,
+  ];
+  if (userRow.email) {
+    rateKeysToClear.push(`login:u:${userRow.email}`, `reset:u:${userRow.email}`);
+  }
+
+  const deleteStatements: D1PreparedStatementLike[] = [
+    db.prepare('DELETE FROM user_attendance WHERE user_id = ?').bind(userRow.id),
+    db.prepare('DELETE FROM user_avatars WHERE user_id = ?').bind(userRow.id),
+    db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').bind(userRow.id),
+    db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').bind(userRow.id),
+    ...rateKeysToClear.map((key) =>
+      db.prepare('DELETE FROM auth_rate_limits WHERE key = ?').bind(key)
+    ),
+    db.prepare('DELETE FROM users WHERE id = ?').bind(userRow.id),
+  ];
+
+  if (typeof db.batch === 'function') {
+    await db.batch(deleteStatements);
+  } else {
+    for (const stmt of deleteStatements) {
+      await stmt.run();
+    }
+  }
+
+  const isHttps = isHttpsRequest(request);
+  const headers = new Headers();
+  headers.append('Set-Cookie', clearSessionCookieHeader(isHttps));
+  headers.append('Set-Cookie', clearOAuthStateCookieHeader(isHttps));
+
+  return jsonResponse({ ok: true }, 200, headers);
+}
+
 async function handleLogin(
   request: Request,
   db: D1DatabaseLike,
@@ -1817,6 +1946,9 @@ export async function handleAuthRequest(
   }
   if (path === '/api/auth/recovery-codes/regenerate' && method === 'POST') {
     return handleRegenerateRecoveryCodes(request, env.DB, env);
+  }
+  if (path === '/api/auth/delete-account' && method === 'POST') {
+    return handleDeleteAccount(request, env.DB, env);
   }
   if (path === '/api/auth/google' && method === 'GET') {
     return handleGoogleStart(request, env, secret);
