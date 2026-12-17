@@ -123,12 +123,15 @@ let state: FileSyncState = {
   googleEnabled: false,
 };
 
+let syncEpoch = 0;
 let apiAvailable = false;
 let hydrated = false;
 let pendingAfterHydrate = false;
 let initPromise: Promise<void> | null = null;
 let writeQueue: Promise<void> = Promise.resolve();
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+let activeRefreshAbort: AbortController | null = null;
+let activeWriteAbort: AbortController | null = null;
 let syncInFlight = false;
 let lastRefreshCheckAt = 0;
 let listenersRegistered = false;
@@ -184,11 +187,19 @@ function consumeUrlAuthError(): string | null {
   }
 }
 
+function isAbortError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError');
+}
+
 function enqueueRemoteWrite(): void {
+  const scheduledEpoch = syncEpoch;
   writeQueue = writeQueue
     .catch(() => {})
-    .then(() => putCurrentDataToRemote(state.storage))
+    .then(() => putCurrentDataToRemote(state.storage, scheduledEpoch))
     .catch((err) => {
+      if (scheduledEpoch !== syncEpoch || isAbortError(err)) {
+        return;
+      }
       const targetLabel =
         state.storage === 'cloud' ? 'cloud sync' : 'data/attendance.json';
       emit({
@@ -206,7 +217,12 @@ function clearDebounceTimer(): void {
   }
 }
 
-async function putCurrentDataToRemote(targetStorage: SyncStorageTarget): Promise<void> {
+async function putCurrentDataToRemote(
+  targetStorage: SyncStorageTarget,
+  expectedEpoch = syncEpoch
+): Promise<void> {
+  if (expectedEpoch !== syncEpoch) return;
+
   syncInFlight = true;
   emit({
     ...state,
@@ -214,19 +230,28 @@ async function putCurrentDataToRemote(targetStorage: SyncStorageTarget): Promise
     storage: targetStorage ?? state.storage,
     error: null,
   });
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  activeWriteAbort = controller;
+
   try {
     const payload = await exportBackupData();
+    if (expectedEpoch !== syncEpoch) return;
+
     const res = await fetch('/api/data', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       cache: 'no-store',
       credentials: 'same-origin',
+      signal: controller?.signal,
     });
+    if (expectedEpoch !== syncEpoch) return;
 
     const json = await parseJsonSafe<RemoteApiPutResponse & { googleEnabled?: boolean }>(
       res
     );
+    if (expectedEpoch !== syncEpoch) return;
 
     if (res.status === 401) {
       apiAvailable = false;
@@ -267,6 +292,9 @@ async function putCurrentDataToRemote(targetStorage: SyncStorageTarget): Promise
       googleEnabled: state.googleEnabled,
     });
   } finally {
+    if (activeWriteAbort === controller) {
+      activeWriteAbort = null;
+    }
     syncInFlight = false;
   }
 }
@@ -316,14 +344,23 @@ export async function refreshFromRemote(): Promise<void> {
   }
   if (isDirty()) return;
 
+  const epoch = syncEpoch;
+  activeRefreshAbort?.abort();
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  activeRefreshAbort = controller;
   lastRefreshCheckAt = Date.now();
+
   try {
     const res = await fetch('/api/data', {
       cache: 'no-store',
       credentials: 'same-origin',
+      signal: controller?.signal,
     });
+    if (epoch !== syncEpoch) return;
+
     if (res.status === 401) {
       const errJson = await parseJsonSafe<RemoteApiGetResponse>(res);
+      if (epoch !== syncEpoch) return;
       apiAvailable = false;
       emit({
         status: 'locked',
@@ -340,15 +377,17 @@ export async function refreshFromRemote(): Promise<void> {
     if (!res.ok) return;
 
     const json = await parseJsonSafe<RemoteApiGetResponse>(res);
+    if (epoch !== syncEpoch) return;
     if (!json || !json.exists || !json.data) return;
 
     const knownRemoteAt = readStorage(REMOTE_AT_KEY);
     if (json.updated_at && knownRemoteAt && json.updated_at === knownRemoteAt) {
       return;
     }
-    if (isDirty() || syncInFlight || debounceTimer !== null) return;
+    if (isDirty() || syncInFlight || debounceTimer !== null || epoch !== syncEpoch) return;
 
     await importBackupData(json.data);
+    if (epoch !== syncEpoch) return;
     if (json.updated_at) {
       writeStorage(REMOTE_AT_KEY, json.updated_at);
     }
@@ -364,7 +403,11 @@ export async function refreshFromRemote(): Promise<void> {
       googleEnabled: Boolean(json.googleEnabled ?? state.googleEnabled),
     });
   } catch {
-    // Ignore transient background refresh errors
+    // Ignore transient background refresh or abort errors
+  } finally {
+    if (activeRefreshAbort === controller) {
+      activeRefreshAbort = null;
+    }
   }
 }
 
@@ -401,6 +444,11 @@ async function submitAuthEndpoint(
       return { ok: false };
     }
 
+    syncEpoch += 1;
+    activeRefreshAbort?.abort();
+    activeRefreshAbort = null;
+    activeWriteAbort?.abort();
+    activeWriteAbort = null;
     removeStorage(STAY_OFFLINE_KEY);
     initPromise = null;
     await initFileSync();
@@ -462,9 +510,13 @@ export async function getRecoveryCodeCount(): Promise<number | null> {
   }
 }
 
-export async function regenerateRecoveryCodes(): Promise<string[]> {
+export async function regenerateRecoveryCodes(
+  currentPassword: string
+): Promise<string[]> {
   const res = await fetch('/api/auth/recovery-codes/regenerate', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ currentPassword }),
     cache: 'no-store',
     credentials: 'same-origin',
   });
@@ -476,7 +528,19 @@ export async function regenerateRecoveryCodes(): Promise<string[]> {
 }
 
 export async function logoutCloudAccount(clearLocal = true): Promise<void> {
+  syncEpoch += 1;
   clearDebounceTimer();
+  activeRefreshAbort?.abort();
+  activeRefreshAbort = null;
+  activeWriteAbort?.abort();
+  activeWriteAbort = null;
+
+  apiAvailable = false;
+  initPromise = null;
+  pendingRemote = null;
+
+  await writeQueue.catch(() => {});
+
   try {
     await fetch('/api/auth/logout', {
       method: 'POST',
@@ -493,10 +557,6 @@ export async function logoutCloudAccount(clearLocal = true): Promise<void> {
     removeStorage(REMOTE_AT_KEY);
     removeStorage(LAST_USER_ID_KEY);
   }
-
-  apiAvailable = false;
-  initPromise = null;
-  pendingRemote = null;
 
   emit({
     status: 'locked',
@@ -525,12 +585,13 @@ export function setStayOfflineOptOut(optOut: boolean): void {
 export async function resolveSyncConflict(
   choice: 'keep-local' | 'use-remote'
 ): Promise<void> {
+  const epoch = syncEpoch;
   const targetStorage = pendingRemote?.storage ?? state.storage ?? 'cloud';
   apiAvailable = true;
   hydrated = true;
 
   if (choice === 'keep-local') {
-    await putCurrentDataToRemote(targetStorage);
+    await putCurrentDataToRemote(targetStorage, epoch);
     return;
   }
 
@@ -543,10 +604,12 @@ export async function resolveSyncConflict(
       cache: 'no-store',
       credentials: 'same-origin',
     });
+    if (epoch !== syncEpoch) return;
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
     const json = await parseJsonSafe<RemoteApiGetResponse>(res);
+    if (epoch !== syncEpoch) return;
     if (!json?.exists || !json.data) {
       throw new Error('Cloud copy is empty.');
     }
@@ -556,6 +619,7 @@ export async function resolveSyncConflict(
   }
 
   await importBackupData(remoteData);
+  if (epoch !== syncEpoch) return;
   setDirty(false);
   pendingRemote = null;
   if (remoteUpdatedAt) {
@@ -614,6 +678,7 @@ export function initFileSync(): Promise<void> {
   registerWindowListeners();
 
   initPromise = (async () => {
+    const epoch = syncEpoch;
     const urlAuthError = consumeUrlAuthError();
 
     emit({
@@ -628,8 +693,10 @@ export function initFileSync(): Promise<void> {
         cache: 'no-store',
         credentials: 'same-origin',
       });
+      if (epoch !== syncEpoch) return;
 
       const json = await parseJsonSafe<RemoteApiGetResponse>(res);
+      if (epoch !== syncEpoch) return;
 
       if (res.status === 401 || json?.authRequired) {
         apiAvailable = false;
@@ -690,6 +757,7 @@ export function initFileSync(): Promise<void> {
         const previousUserId = readStorage(LAST_USER_ID_KEY);
         if (previousUserId && previousUserId !== currentUser.id) {
           await clearAllLocalData();
+          if (epoch !== syncEpoch) return;
           setDirty(false);
           removeStorage(REMOTE_AT_KEY);
         }
@@ -712,7 +780,7 @@ export function initFileSync(): Promise<void> {
               user: currentUser,
               googleEnabled,
             });
-            await putCurrentDataToRemote(remoteTarget);
+            await putCurrentDataToRemote(remoteTarget, epoch);
           } else {
             pendingRemote = {
               data: json.data,
@@ -736,6 +804,7 @@ export function initFileSync(): Promise<void> {
           }
         } else {
           const result = await importBackupData(json.data);
+          if (epoch !== syncEpoch) return;
           if (json.updated_at) {
             writeStorage(REMOTE_AT_KEY, json.updated_at);
           }
@@ -747,7 +816,7 @@ export function initFileSync(): Promise<void> {
               user: currentUser,
               googleEnabled,
             });
-            await putCurrentDataToRemote(remoteTarget);
+            await putCurrentDataToRemote(remoteTarget, epoch);
           } else {
             emit({
               status: 'synced',
@@ -763,6 +832,7 @@ export function initFileSync(): Promise<void> {
         }
       } else {
         const existingLocal = await exportBackupData();
+        if (epoch !== syncEpoch) return;
         const hasLocalData =
           existingLocal.subjects.length > 0 ||
           existingLocal.statuses.length > 0 ||
@@ -778,7 +848,7 @@ export function initFileSync(): Promise<void> {
             user: currentUser,
             googleEnabled,
           });
-          await putCurrentDataToRemote(remoteTarget);
+          await putCurrentDataToRemote(remoteTarget, epoch);
         } else {
           setDirty(false);
           emit({
@@ -794,11 +864,12 @@ export function initFileSync(): Promise<void> {
         }
       }
 
-      if (pendingAfterHydrate) {
+      if (epoch === syncEpoch && pendingAfterHydrate) {
         pendingAfterHydrate = false;
         scheduleFileSync();
       }
     } catch {
+      if (epoch !== syncEpoch) return;
       apiAvailable = false;
       hydrated = true;
       emit({

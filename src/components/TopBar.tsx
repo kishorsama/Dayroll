@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Cloud,
+  Compass,
   DatabaseBackup,
   HardDrive,
   HelpCircle,
@@ -45,6 +46,7 @@ interface TopBarProps {
   onOpenSettings: () => void;
   onOpenBackup: () => void;
   onOpenShortcuts: () => void;
+  onOpenTour: () => void;
   onRetryFileSync: () => void;
   onOpenSyncModal: () => void;
 }
@@ -94,6 +96,7 @@ export function TopBar({
   onOpenSettings,
   onOpenBackup,
   onOpenShortcuts,
+  onOpenTour,
   onRetryFileSync,
   onOpenSyncModal,
 }: TopBarProps) {
@@ -121,6 +124,7 @@ export function TopBar({
       <div className="flex-1 min-w-0 flex items-center gap-1 sm:gap-2.5 overflow-hidden">
         <button
           type="button"
+          data-tour="topbar-menu-btn"
           onClick={onToggleSidebar}
           aria-expanded={sidebarOpen}
           aria-label="Toggle sidebar"
@@ -332,6 +336,16 @@ export function TopBar({
 
         <button
           type="button"
+          onClick={onOpenTour}
+          title="Quick app tour"
+          aria-label="Quick app tour"
+          className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+        >
+          <Compass className="w-[18px] h-[18px]" />
+        </button>
+
+        <button
+          type="button"
           onClick={onOpenShortcuts}
           title="Keyboard shortcuts (?)"
           aria-label="Keyboard shortcuts"
@@ -352,6 +366,7 @@ export function TopBar({
 
         <button
           type="button"
+          data-tour="topbar-settings"
           onClick={onOpenSettings}
           title="Manage Slots, Statuses & Preferences (s)"
           aria-label="Settings"
@@ -413,6 +428,7 @@ export function TopBar({
           <button
             type="button"
             role="tab"
+            data-tour="topbar-summary-tab"
             aria-selected={viewMode === 'dashboard'}
             aria-label="Summary view"
             onClick={() => onChangeView('dashboard')}

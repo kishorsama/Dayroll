@@ -22,18 +22,31 @@ import {
 } from '../utils/attendance';
 import { pickNextSubjectColor } from '../utils/colors';
 import { planSeriesReconciliation } from '../utils/recurrence';
+import { planStarterTemplateSeed } from '../utils/starterTemplate';
 
 export function useAttendanceData() {
   const rawSubjects = useLiveQuery(() => db.subjects.toArray(), []);
+  const rawStatuses = useLiveQuery(() => db.statuses.orderBy('created_at').toArray(), []);
+  const rawSlotTypes = useLiveQuery(() => db.slotTypes.orderBy('start_time').toArray(), []);
+  const rawSessions = useLiveQuery(() => db.sessions.toArray(), []);
+  const rawSemesters = useLiveQuery(() => db.semesters.orderBy('start_date').toArray(), []);
+  const storedSettings = useLiveQuery(() => db.settings.get('default'), []);
+
+  const isLoaded =
+    rawSubjects !== undefined &&
+    rawStatuses !== undefined &&
+    rawSlotTypes !== undefined &&
+    rawSessions !== undefined &&
+    rawSemesters !== undefined;
+
   const subjects = useMemo(
     () => (rawSubjects ? sortSubjectsAlphabetically(rawSubjects) : []),
     [rawSubjects]
   );
-  const statuses = useLiveQuery(() => db.statuses.orderBy('created_at').toArray(), []) ?? [];
-  const slotTypes = useLiveQuery(() => db.slotTypes.orderBy('start_time').toArray(), []) ?? [];
-  const sessions = useLiveQuery(() => db.sessions.toArray(), []) ?? [];
-  const semesters = useLiveQuery(() => db.semesters.orderBy('start_date').toArray(), []) ?? [];
-  const storedSettings = useLiveQuery(() => db.settings.get('default'), []);
+  const statuses = rawStatuses ?? [];
+  const slotTypes = rawSlotTypes ?? [];
+  const sessions = rawSessions ?? [];
+  const semesters = rawSemesters ?? [];
 
   const settings: AppSettings = storedSettings ?? DEFAULT_SETTINGS;
 
@@ -99,6 +112,7 @@ export function useAttendanceData() {
   );
 
   return {
+    isLoaded,
     subjects,
     visibleSubjects,
     statuses,
@@ -626,5 +640,88 @@ export async function updateAppSettings(patch: Partial<AppSettings>): Promise<vo
   const current = (await db.settings.get('default')) ?? DEFAULT_SETTINGS;
   await db.settings.put({ ...current, ...patch, id: 'default' });
   scheduleFileSync();
+}
+
+export async function applyStarterTemplate({
+  subjectKeys,
+  statusKeys,
+  semesterId = null,
+}: {
+  subjectKeys?: readonly string[];
+  statusKeys?: readonly string[];
+  semesterId?: string | null;
+} = {}): Promise<{
+  createdSubjects: Subject[];
+  createdStatuses: Status[];
+}> {
+  const result = await db.transaction(
+    'rw',
+    [db.subjects, db.statuses],
+    async () => {
+      const [existingSubjects, existingStatuses] = await Promise.all([
+        db.subjects.toArray(),
+        db.statuses.toArray(),
+      ]);
+
+      const planned = planStarterTemplateSeed({
+        existingSubjects,
+        existingStatuses,
+        subjectKeys,
+        statusKeys,
+        semesterId,
+        createId,
+      });
+
+      if (planned.subjectsToCreate.length > 0) {
+        await db.subjects.bulkAdd(planned.subjectsToCreate);
+      }
+      if (planned.statusesToCreate.length > 0) {
+        await db.statuses.bulkAdd(planned.statusesToCreate);
+      }
+
+      return {
+        createdSubjects: planned.subjectsToCreate,
+        createdStatuses: planned.statusesToCreate,
+      };
+    }
+  );
+
+  if (result.createdSubjects.length > 0 || result.createdStatuses.length > 0) {
+    scheduleFileSync();
+  }
+  return result;
+}
+
+export async function revertStarterTemplate(
+  subjectIds: readonly string[],
+  statusIds: readonly string[]
+): Promise<void> {
+  if (subjectIds.length === 0 && statusIds.length === 0) return;
+
+  const deletedAny = await db.transaction(
+    'rw',
+    [db.subjects, db.statuses, db.sessions],
+    async () => {
+      const allSessions = await db.sessions.toArray();
+      const usedSubjectIds = new Set(allSessions.map((s) => s.subject_id));
+      const usedStatusIds = new Set(allSessions.map((s) => s.status_id));
+
+      const removableSubjectIds = subjectIds.filter((id) => !usedSubjectIds.has(id));
+      const removableStatusIds = statusIds.filter((id) => !usedStatusIds.has(id));
+
+      if (removableSubjectIds.length > 0) {
+        await db.subjects.bulkDelete(removableSubjectIds);
+      }
+      if (removableStatusIds.length > 0) {
+        await db.statuses.bulkDelete(removableStatusIds);
+      }
+
+      return removableSubjectIds.length > 0 || removableStatusIds.length > 0;
+    }
+  );
+
+  if (deletedAny) {
+    scheduleFileSync();
+  }
 }
 

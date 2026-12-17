@@ -57,6 +57,8 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
   } | null>(null);
   const [copiedCodes, setCopiedCodes] = useState(false);
   const [remainingCodesCount, setRemainingCodesCount] = useState<number | null>(null);
+  const [regenPromptOpen, setRegenPromptOpen] = useState(false);
+  const [regenPassword, setRegenPassword] = useState('');
   const usernameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -79,6 +81,9 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
       setShowPassword(false);
       setFreshRecoveryCodes(null);
       setCopiedCodes(false);
+      setRemainingCodesCount(null);
+      setRegenPromptOpen(false);
+      setRegenPassword('');
       setAuthMode('login');
       return;
     }
@@ -113,8 +118,8 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
         setLocalError('Please enter one of your 10 recovery codes.');
         return;
       }
-      if (!password) {
-        setLocalError('Please enter a new password.');
+      if (password.length < 8 || !password.trim()) {
+        setLocalError('New password must be at least 8 characters and not blank.');
         return;
       }
       setBusy(true);
@@ -137,6 +142,10 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
 
     if (!password) {
       setLocalError('Please enter your password.');
+      return;
+    }
+    if (authMode === 'signup' && (password.length < 8 || !password.trim())) {
+      setLocalError('Password must be at least 8 characters and not blank.');
       return;
     }
 
@@ -213,12 +222,19 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
     }
   };
 
-  const handleRegenerateCodes = async () => {
+  const handleRegenerateCodes = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     setLocalError(null);
+    if (!regenPassword) {
+      setLocalError('Enter your current password to regenerate recovery codes.');
+      return;
+    }
     setBusy(true);
     try {
-      const codes = await regenerateRecoveryCodes();
+      const codes = await regenerateRecoveryCodes(regenPassword);
       setRemainingCodesCount(codes.length);
+      setRegenPromptOpen(false);
+      setRegenPassword('');
       setFreshRecoveryCodes({
         codes,
         closeAfterConfirm: false,
@@ -606,7 +622,7 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={
-                      authMode === 'login' ? 'Enter password' : 'At least 6 characters'
+                      authMode === 'login' ? 'Enter password' : 'At least 8 characters'
                     }
                     autoComplete={
                       authMode === 'login' ? 'current-password' : 'new-password'
@@ -765,26 +781,61 @@ export function CloudSyncModal({ open, fileSync, onClose }: CloudSyncModalProps)
             </div>
 
             {fileSync.storage === 'cloud' && fileSync.user?.hasPassword && (
-              <div className="px-3.5 py-2.5 rounded-2xl bg-gcal-surface border border-gcal-borderLight flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-[12px] font-medium text-gcal-text flex items-center gap-1.5">
-                    <KeyRound className="w-3.5 h-3.5 text-gcal-blue shrink-0" />
-                    <span>Password recovery codes</span>
+              <div className="px-3.5 py-2.5 rounded-2xl bg-gcal-surface border border-gcal-borderLight space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[12px] font-medium text-gcal-text flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5 text-gcal-blue shrink-0" />
+                      <span>Password recovery codes</span>
+                    </div>
+                    <p className="text-[11px] text-gcal-textMuted mt-0.5">
+                      {remainingCodesCount === null
+                        ? 'Checking remaining codes…'
+                        : `${remainingCodesCount} of 10 unused`}
+                    </p>
                   </div>
-                  <p className="text-[11px] text-gcal-textMuted mt-0.5">
-                    {remainingCodesCount === null
-                      ? 'Checking remaining codes…'
-                      : `${remainingCodesCount} of 10 unused`}
-                  </p>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setLocalError(null);
+                      setRegenPassword('');
+                      setRegenPromptOpen((v) => !v);
+                    }}
+                    className="h-8 px-3 rounded-xl border border-gcal-border bg-gcal-shell hover:bg-gcal-hover text-[12px] font-medium text-gcal-text shrink-0 transition-colors"
+                  >
+                    {regenPromptOpen
+                      ? 'Cancel'
+                      : remainingCodesCount === 0
+                        ? 'Generate 10'
+                        : 'Regenerate'}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleRegenerateCodes()}
-                  className="h-8 px-3 rounded-xl border border-gcal-border bg-gcal-shell hover:bg-gcal-hover text-[12px] font-medium text-gcal-text shrink-0 transition-colors"
-                >
-                  {remainingCodesCount === 0 ? 'Generate 10' : 'Regenerate'}
-                </button>
+
+                {regenPromptOpen && (
+                  <form
+                    onSubmit={(e) => void handleRegenerateCodes(e)}
+                    className="flex items-center gap-2 pt-2 border-t border-gcal-borderLight"
+                  >
+                    <input
+                      type="password"
+                      autoFocus
+                      value={regenPassword}
+                      onChange={(e) => setRegenPassword(e.target.value)}
+                      placeholder="Confirm current password"
+                      autoComplete="current-password"
+                      disabled={busy}
+                      className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-gcal-border bg-gcal-shell text-[12px] text-gcal-text focus:outline-none focus:border-gcal-blue"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="h-8 px-3 rounded-lg bg-gcal-blue hover:bg-gcal-blueBright disabled:opacity-60 text-gcal-onBlue text-[12px] font-medium shrink-0 transition-colors"
+                    >
+                      Confirm
+                    </button>
+                  </form>
+                )}
               </div>
             )}
 

@@ -36,7 +36,7 @@ export default defineConfig({
     localJsonStoragePlugin(),
     VitePWA({
       registerType: 'prompt',
-      includeAssets: ['icon.svg', 'pwa-192x192.png', 'pwa-512x512.png'],
+      includeAssets: ['icon.svg', 'pwa-192x192.png', 'pwa-512x512.png', 'theme-init.js'],
       manifest: {
         name: 'Attendance Tracker',
         short_name: 'Attendance',

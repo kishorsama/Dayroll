@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { sanitizeBackupPayload } from '../../shared/backupPayload.mjs';
 import type { Semester, Session, Status, Subject } from '../types';
 import {
   calculateAttendanceSummary,
@@ -554,6 +555,63 @@ describe('attendance calculation engine', () => {
     const criticalDark = getAttendanceGrade(20, 75, true);
     expect(criticalDark.tier).toBe('critical');
     expect(criticalDark.textHex).toBe('#f28b82');
+  });
+
+  it('clamps non-finite session points to 0 and strictly validates backup payloads', () => {
+    const weirdSessions = [
+      makeSession({ id: 'inf', subject_id: 's1', status_id: 'st-p', points: Infinity }),
+      makeSession({ id: 'nan', subject_id: 's1', status_id: 'st-ab', points: Number.NaN }),
+      makeSession({ id: 'ok', subject_id: 's1', status_id: 'st-p', points: 2 }),
+    ];
+    const summary = calculateAttendanceSummary(weirdSessions, subjects, statuses);
+    expect(summary.overall.attendedPoints).toBe(2);
+    expect(summary.overall.heldPoints).toBe(2);
+    expect(summary.overall.percentage).toBe(100);
+
+    // Strips unknown fields on valid payloads
+    const clean = sanitizeBackupPayload({
+      version: 1,
+      extraTopLevel: 'should-be-stripped',
+      subjects: [
+        {
+          id: 's1',
+          name: '  DBMS  ',
+          color: '#1a73e8',
+          disabled_mode: 'none',
+          disabled_from: null,
+          created_at: 1,
+          unexpected: true,
+        },
+      ],
+      statuses: [{ id: 'st1', label: 'P', category: 'ATTENDED', color: '#1e8e3e', created_at: 1 }],
+      slotTypes: [],
+      sessions: [],
+    });
+    expect(clean).not.toBeNull();
+    expect((clean as Record<string, unknown>).extraTopLevel).toBeUndefined();
+    expect((clean!.subjects as Array<Record<string, unknown>>)[0].unexpected).toBeUndefined();
+    expect((clean!.subjects as Array<Record<string, unknown>>)[0].name).toBe('DBMS');
+
+    // Rejects corrupted elements, invalid dates/colors, or duplicate IDs
+    expect(
+      sanitizeBackupPayload({
+        version: 1,
+        subjects: [{ id: 's1', name: null, disabled_mode: 'none', created_at: 1 }],
+        statuses: [],
+        slotTypes: [],
+        sessions: [],
+      })
+    ).toBeNull();
+
+    expect(
+      sanitizeBackupPayload({
+        version: 1,
+        subjects: [],
+        statuses: [{ id: 'st1', label: 'P', category: 'ATTENDED', color: 'red;background:url(x)', created_at: 1 }],
+        slotTypes: [],
+        sessions: [],
+      })
+    ).toBeNull();
   });
 });
 

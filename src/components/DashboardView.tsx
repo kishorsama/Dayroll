@@ -35,6 +35,8 @@ interface DashboardViewProps {
   onEnableSubject: (subject: Subject) => Promise<void>;
   onOpenManageSubjects: () => void;
   onQuickLog: () => void;
+  onApplyStarter?: () => Promise<void>;
+  tourBottomPadding?: boolean;
 }
 
 export function DashboardView({
@@ -50,6 +52,8 @@ export function DashboardView({
   onEnableSubject,
   onOpenManageSubjects,
   onQuickLog,
+  onApplyStarter,
+  tourBottomPadding = false,
 }: DashboardViewProps) {
   const { overall, bySubject } = summary;
   const { isDark } = useTheme();
@@ -91,7 +95,12 @@ export function DashboardView({
   ];
 
   return (
-    <div className="flex-1 min-w-0 min-h-0 overflow-y-auto gcal-scroll bg-gcal-surface rounded-[24px] border border-gcal-border/80 shadow-[0_1px_2px_rgba(60,64,67,0.08)] p-4 sm:p-6">
+    <div
+      data-tour="dashboard-view"
+      className={`flex-1 min-w-0 min-h-0 overflow-y-auto gcal-scroll bg-gcal-surface rounded-[24px] border border-gcal-border/80 shadow-[0_1px_2px_rgba(60,64,67,0.08)] p-4 sm:p-6 ${
+        tourBottomPadding ? 'pb-48 md:pb-28' : ''
+      }`}
+    >
       <div className="max-w-5xl mx-auto space-y-6">
         {/* Semester Scope Switcher Bar */}
         <div className="flex items-center justify-between flex-wrap gap-2">
@@ -141,7 +150,10 @@ export function DashboardView({
         </div>
 
         {/* Overall Attendance Hero Card */}
-        <div className="rounded-3xl bg-gcal-surfaceAlt border border-gcal-borderLight p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+        <div
+          data-tour="dashboard-hero"
+          className="rounded-3xl bg-gcal-surfaceAlt border border-gcal-borderLight p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5"
+        >
           <div className="space-y-1.5">
             <div className="flex items-center gap-2 flex-wrap text-[12px] font-medium uppercase tracking-wider text-gcal-textMuted">
               <span>
@@ -369,13 +381,25 @@ export function DashboardView({
                 No subjects yet. Add subjects in the sidebar, Settings, or when logging your
                 first session.
               </p>
-              <button
-                type="button"
-                onClick={onOpenManageSubjects}
-                className="h-9 px-4 rounded-full bg-gcal-blue text-gcal-onBlue text-[13px] font-medium"
-              >
-                Add subject
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={onOpenManageSubjects}
+                  className="h-9 px-4 rounded-full bg-gcal-blue text-gcal-onBlue text-[13px] font-medium"
+                >
+                  Add subject
+                </button>
+                {onApplyStarter && (
+                  <button
+                    type="button"
+                    onClick={() => void onApplyStarter()}
+                    className="h-9 px-4 rounded-full border border-gcal-blue/35 bg-gcal-blueTint/60 hover:bg-gcal-blueTint text-gcal-blue text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Use starter (DBMS, ML, IOT)</span>
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

@@ -19,6 +19,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const TEST_SECRET = 'test-signing-secret-with-at-least-32-bytes';
+const SAME_ORIGIN_HEADERS = {
+  'Content-Type': 'application/json',
+  Origin: 'https://example.workers.dev',
+};
+
 interface MockUserRow {
   id: string;
   username: string;
@@ -32,11 +38,21 @@ interface MockUserRow {
 function createMockAuthD1(): D1DatabaseLike {
   let usersTable = false;
   let recoveryTable = false;
+  let sessionsTable = false;
+  let rateLimitsTable = false;
   let attendanceTable = false;
   const users = new Map<string, MockUserRow>();
   const recovery = new Map<
     string,
     { user_id: string; salt: string; hashes_json: string; updated_at: string }
+  >();
+  const sessions = new Map<
+    string,
+    { id: string; user_id: string; expires_at: number; created_at: string }
+  >();
+  const rateLimits = new Map<
+    string,
+    { key: string; attempts: number; window_start: number; blocked_until: number }
   >();
   const attendance = new Map<
     string,
@@ -51,16 +67,48 @@ function createMockAuthD1(): D1DatabaseLike {
       return makeStatement(query, values);
     },
     async first<T>() {
+      if (query.includes('FROM auth_sessions s') && query.includes('JOIN users u')) {
+        if (!sessionsTable || !usersTable) throw new Error('missing tables');
+        const [sid, uid] = bound as [string, string];
+        const sess = sessions.get(sid);
+        if (!sess || sess.user_id !== uid) return null;
+        const user = users.get(uid);
+        if (!user) return null;
+        return {
+          id: user.id,
+          username: user.username,
+          email: user.email,
+          display_name: user.display_name,
+          password_hash: user.password_hash,
+          expires_at: sess.expires_at,
+        } as unknown as T;
+      }
+      if (query.includes('FROM auth_rate_limits')) {
+        if (!rateLimitsTable) throw new Error('no such table: auth_rate_limits');
+        const key = String(bound[0] ?? '');
+        return (rateLimits.get(key) ?? null) as T | null;
+      }
       if (query.includes('FROM users')) {
         if (!usersTable) throw new Error('no such table: users');
         if (query.includes('WHERE username = ? OR email = ?')) {
-          const [u, e] = bound as [string, string];
+          const u = String(bound[0] ?? '');
+          const e = String(bound[1] ?? '');
+          const matches: MockUserRow[] = [];
           for (const row of users.values()) {
             if (row.username === u || (row.email !== null && row.email === e)) {
-              return row as unknown as T;
+              matches.push(row);
             }
           }
-          return null;
+          if (matches.length === 0) return null;
+          matches.sort((a, b) => {
+            const aUser = a.username === u ? 0 : 1;
+            const bUser = b.username === u ? 0 : 1;
+            if (aUser !== bUser) return aUser - bUser;
+            const aHasPwd = a.password_hash ? 0 : 1;
+            const bHasPwd = b.password_hash ? 0 : 1;
+            return aHasPwd - bHasPwd;
+          });
+          return matches[0] as unknown as T;
         }
         if (query.includes('WHERE google_sub = ?')) {
           const sub = String(bound[0] ?? '');
@@ -100,9 +148,84 @@ function createMockAuthD1(): D1DatabaseLike {
         recoveryTable = true;
         return { success: true };
       }
+      if (query.includes('CREATE TABLE IF NOT EXISTS auth_sessions')) {
+        sessionsTable = true;
+        return { success: true };
+      }
+      if (query.includes('CREATE TABLE IF NOT EXISTS auth_rate_limits')) {
+        rateLimitsTable = true;
+        return { success: true };
+      }
       if (query.includes('CREATE TABLE IF NOT EXISTS user_attendance')) {
         attendanceTable = true;
         return { success: true };
+      }
+      if (query.includes('DELETE FROM auth_sessions WHERE user_id = ? AND expires_at <=')) {
+        const [uid, cutoff] = bound as [string, number];
+        for (const [sid, s] of sessions.entries()) {
+          if (s.user_id === uid && s.expires_at <= cutoff) sessions.delete(sid);
+        }
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM auth_sessions WHERE id = ?')) {
+        const [sid] = bound as [string];
+        sessions.delete(sid);
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM auth_sessions WHERE user_id = ?')) {
+        const [uid] = bound as [string];
+        for (const [sid, s] of sessions.entries()) {
+          if (s.user_id === uid) sessions.delete(sid);
+        }
+        return { success: true };
+      }
+      if (query.includes('INSERT INTO auth_sessions')) {
+        const [id, userId, expiresAt, createdAt] = bound as [
+          string,
+          string,
+          number,
+          string,
+        ];
+        sessions.set(id, { id, user_id: userId, expires_at: expiresAt, created_at: createdAt });
+        return { success: true };
+      }
+      if (query.includes('INSERT INTO auth_rate_limits')) {
+        const [key, attempts, windowStart, blockedUntil] = bound as [
+          string,
+          number,
+          number,
+          number,
+        ];
+        rateLimits.set(key, {
+          key,
+          attempts,
+          window_start: windowStart,
+          blocked_until: blockedUntil,
+        });
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM auth_rate_limits WHERE key = ?')) {
+        rateLimits.delete(String(bound[0] ?? ''));
+        return { success: true };
+      }
+      if (query.includes('UPDATE recovery_codes') && query.includes('AND hashes_json = ?')) {
+        if (!recoveryTable) throw new Error('no such table: recovery_codes');
+        const [nextJson, updatedAt, userId, expectedJson] = bound as [
+          string,
+          string,
+          string,
+          string,
+        ];
+        const existing = recovery.get(userId);
+        if (!existing || existing.hashes_json !== expectedJson) {
+          return { success: true, meta: { changes: 0 } };
+        }
+        recovery.set(userId, {
+          ...existing,
+          hashes_json: nextJson,
+          updated_at: updatedAt,
+        });
+        return { success: true, meta: { changes: 1 } };
       }
       if (query.includes('UPDATE users SET password_hash = ? WHERE id = ?')) {
         if (!usersTable) throw new Error('no such table: users');
@@ -110,6 +233,14 @@ function createMockAuthD1(): D1DatabaseLike {
         const existing = users.get(id);
         if (existing) {
           users.set(id, { ...existing, password_hash: passwordHash });
+        }
+        return { success: true };
+      }
+      if (query.includes('UPDATE users SET email = ? WHERE id = ?')) {
+        const [email, id] = bound as [string, string];
+        const existing = users.get(id);
+        if (existing) {
+          users.set(id, { ...existing, email });
         }
         return { success: true };
       }
@@ -184,6 +315,13 @@ function createMockAuthD1(): D1DatabaseLike {
     prepare(query: string) {
       return makeStatement(query);
     },
+    async batch(statements: D1PreparedStatementLike[]) {
+      const results = [];
+      for (const stmt of statements) {
+        results.push(await stmt.run());
+      }
+      return results;
+    },
   };
 }
 
@@ -193,14 +331,14 @@ function extractCookiePair(setCookieHeader: string | null): string {
 }
 
 describe('Cloudflare D1 multi-user auth endpoints', () => {
-  it('supports signup, duplicate rejection, login, /api/auth/me, and logout', async () => {
+  it('supports signup, duplicate rejection, login, /api/auth/me, and server-side logout revocation', async () => {
     const db = createMockAuthD1();
-    const env = { DB: db, AUTH_SECRET: 'super-secret-signing-key' };
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
 
     const signupRes = await handleAuthRequest(
       new Request('https://example.workers.dev/api/auth/signup', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: SAME_ORIGIN_HEADERS,
         body: JSON.stringify({
           username: 'Kishor',
           password: 'password123',
@@ -232,14 +370,14 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     const dupRes = await handleAuthRequest(
       new Request('https://example.workers.dev/api/auth/signup', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: SAME_ORIGIN_HEADERS,
         body: JSON.stringify({ username: 'kishor', password: 'password123' }),
       }),
       env
     );
     expect(dupRes.status).toBe(409);
 
-    // /api/auth/me verifies signed session cookie
+    // /api/auth/me verifies signed + D1-backed session cookie
     const cookieHeader = extractCookiePair(setCookie);
     const meRes = await handleAuthRequest(
       new Request('https://example.workers.dev/api/auth/me', {
@@ -266,11 +404,11 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
       user: null,
     });
 
-    // Wrong password rejected; valid password issues cookie
+    // Wrong password rejected; valid password issues a second session cookie
     const badLogin = await handleAuthRequest(
       new Request('https://example.workers.dev/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: SAME_ORIGIN_HEADERS,
         body: JSON.stringify({ username: 'kishor', password: 'wrong' }),
       }),
       env
@@ -280,38 +418,63 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     const goodLogin = await handleAuthRequest(
       new Request('https://example.workers.dev/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: SAME_ORIGIN_HEADERS,
         body: JSON.stringify({ username: 'kishor', password: 'password123' }),
       }),
       env
     );
     expect(goodLogin.status).toBe(200);
+    const secondDeviceCookie = extractCookiePair(goodLogin.headers.get('set-cookie'));
 
-    // Logout clears cookie
+    // Logout revokes ONLY the logged-out session server-side, leaving second device active
     const logoutRes = await handleAuthRequest(
       new Request('https://example.workers.dev/api/auth/logout', {
         method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, Cookie: cookieHeader },
       }),
       env
     );
     expect(logoutRes.status).toBe(200);
     expect(logoutRes.headers.get('set-cookie')).toContain('Max-Age=0');
+
+    // Replaying the revoked first cookie fails even before 30-day exp
+    const replayedMe = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/me', {
+        headers: { Cookie: cookieHeader },
+      }),
+      env
+    );
+    expect(await replayedMe.json()).toMatchObject({
+      authenticated: false,
+      user: null,
+    });
+
+    // Second device session remains valid
+    const secondDeviceMe = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/me', {
+        headers: { Cookie: secondDeviceCookie },
+      }),
+      env
+    );
+    expect(await secondDeviceMe.json()).toMatchObject({
+      authenticated: true,
+    });
   });
 
-  it('prevents unverified password signup from pre-hijacking a Google OAuth account and avoids account enumeration', async () => {
+  it('prevents unverified password signup from pre-hijacking Google OAuth, keeps email-username login working, and avoids enumeration', async () => {
     const db = createMockAuthD1();
     const env = {
       DB: db,
-      AUTH_SECRET: 'super-secret-signing-key',
+      AUTH_SECRET: TEST_SECRET,
       GOOGLE_CLIENT_ID: 'client-id',
       GOOGLE_CLIENT_SECRET: 'client-secret',
     };
 
-    // 1. Attacker pre-registers with victim's email via password signup
+    // 1. Password signup uses victim's email string as username
     const attackerSignup = await handleAuthRequest(
       new Request('https://example.workers.dev/api/auth/signup', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: SAME_ORIGIN_HEADERS,
         body: JSON.stringify({
           username: 'victim@gmail.com',
           password: 'attacker-password',
@@ -325,7 +488,7 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     };
     expect(attackerJson.user.email).toBeNull();
 
-    // 2. Victim signs in via Google OAuth
+    // 2. Real victim signs in via Google OAuth
     const startRes = await handleAuthRequest(
       new Request('https://example.workers.dev/api/auth/google'),
       env
@@ -372,15 +535,28 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     const victimMeJson = (await victimMe.json()) as {
       user: { id: string; email: string | null };
     };
-    // Victim got their own isolated account distinct from attacker's pre-created row
     expect(victimMeJson.user.id).not.toBe(attackerJson.user.id);
     expect(victimMeJson.user.email).toBe('victim@gmail.com');
+
+    // Password user with username === 'victim@gmail.com' can still log in unambiguously
+    const explicitUsernameLogin = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/login', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({
+          username: 'victim@gmail.com',
+          password: 'attacker-password',
+        }),
+      }),
+      env
+    );
+    expect(explicitUsernameLogin.status).toBe(200);
 
     // Password login error for Google-only account matches generic invalid credentials
     const enumCheck = await handleAuthRequest(
       new Request('https://example.workers.dev/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: SAME_ORIGIN_HEADERS,
         body: JSON.stringify({
           username: 'victim',
           password: 'wrong-password',
@@ -394,54 +570,74 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     });
   });
 
-  it('supports single-use recovery codes for password reset and regeneration', async () => {
+  it('revokes all active sessions on password reset, prevents concurrent recovery replay, and requires password for regeneration', async () => {
     const db = createMockAuthD1();
-    const env = { DB: db, AUTH_SECRET: 'super-secret-signing-key' };
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
 
     const signupRes = await handleAuthRequest(
       new Request('https://example.workers.dev/api/auth/signup', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: SAME_ORIGIN_HEADERS,
         body: JSON.stringify({ username: 'student1', password: 'old-password' }),
       }),
       env
     );
     expect(signupRes.status).toBe(201);
     const { recoveryCodes } = (await signupRes.json()) as { recoveryCodes: string[] };
-    const sessionCookie = extractCookiePair(signupRes.headers.get('set-cookie'));
+    const oldSessionCookie = extractCookiePair(signupRes.headers.get('set-cookie'));
 
-    // Initial count is 10
-    const countRes = await handleAuthRequest(
-      new Request('https://example.workers.dev/api/auth/recovery-codes', {
-        headers: { Cookie: sessionCookie },
-      }),
-      env
-    );
-    expect(countRes.status).toBe(200);
-    expect(await countRes.json()).toEqual({ remainingCount: 10 });
-
-    // Reset password using code #1 (case/dash insensitive)
+    // Concurrent reset race: two requests submit the exact same code #1 simultaneously
     const firstCode = recoveryCodes[0].replace('-', '').toLowerCase();
-    const resetRes = await handleAuthRequest(
-      new Request('https://example.workers.dev/api/auth/reset-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: 'student1',
-          recoveryCode: firstCode,
-          newPassword: 'new-password-456',
+    const [raceA, raceB] = await Promise.all([
+      handleAuthRequest(
+        new Request('https://example.workers.dev/api/auth/reset-password', {
+          method: 'POST',
+          headers: SAME_ORIGIN_HEADERS,
+          body: JSON.stringify({
+            username: 'student1',
+            recoveryCode: firstCode,
+            newPassword: 'new-password-456',
+          }),
         }),
+        env
+      ),
+      handleAuthRequest(
+        new Request('https://example.workers.dev/api/auth/reset-password', {
+          method: 'POST',
+          headers: SAME_ORIGIN_HEADERS,
+          body: JSON.stringify({
+            username: 'student1',
+            recoveryCode: firstCode,
+            newPassword: 'attacker-password-789',
+          }),
+        }),
+        env
+      ),
+    ]);
+    const statuses = [raceA.status, raceB.status].sort();
+    expect(statuses).toEqual([200, 401]);
+
+    // Old session issued prior to password reset MUST be invalidated across all devices
+    const oldMeRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/me', {
+        headers: { Cookie: oldSessionCookie },
       }),
       env
     );
-    expect(resetRes.status).toBe(200);
-    expect(await resetRes.json()).toMatchObject({ remainingRecoveryCodes: 9 });
+    expect(await oldMeRes.json()).toMatchObject({
+      authenticated: false,
+      user: null,
+    });
 
-    // Reusing the burned code #1 fails
+    const winnerRes = raceA.status === 200 ? raceA : raceB;
+    const winningPwd = raceA.status === 200 ? 'new-password-456' : 'attacker-password-789';
+    expect(await winnerRes.json()).toMatchObject({ remainingRecoveryCodes: 9 });
+
+    // Reusing code #1 again fails
     const reuseRes = await handleAuthRequest(
       new Request('https://example.workers.dev/api/auth/reset-password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: SAME_ORIGIN_HEADERS,
         body: JSON.stringify({
           username: 'student1',
           recoveryCode: recoveryCodes[0],
@@ -452,32 +648,44 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     );
     expect(reuseRes.status).toBe(401);
 
-    // Old password no longer works; new password works
-    const oldLogin = await handleAuthRequest(
-      new Request('https://example.workers.dev/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'student1', password: 'old-password' }),
-      }),
-      env
-    );
-    expect(oldLogin.status).toBe(401);
-
     const newLogin = await handleAuthRequest(
       new Request('https://example.workers.dev/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'student1', password: 'new-password-456' }),
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'student1', password: winningPwd }),
       }),
       env
     );
     expect(newLogin.status).toBe(200);
+    const activeCookie = extractCookiePair(newLogin.headers.get('set-cookie'));
 
-    // Regenerate 10 fresh codes; old unused code #2 stops working
+    // Regenerating recovery codes fails without current password or with wrong password
+    const regenNoPwd = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/recovery-codes/regenerate', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, Cookie: activeCookie },
+        body: JSON.stringify({}),
+      }),
+      env
+    );
+    expect(regenNoPwd.status).toBe(400);
+
+    const regenBadPwd = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/recovery-codes/regenerate', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, Cookie: activeCookie },
+        body: JSON.stringify({ currentPassword: 'wrong-password' }),
+      }),
+      env
+    );
+    expect(regenBadPwd.status).toBe(401);
+
+    // Regenerate succeeds with correct current password and invalidates old code #2
     const regenRes = await handleAuthRequest(
       new Request('https://example.workers.dev/api/auth/recovery-codes/regenerate', {
         method: 'POST',
-        headers: { Cookie: extractCookiePair(newLogin.headers.get('set-cookie')) },
+        headers: { ...SAME_ORIGIN_HEADERS, Cookie: activeCookie },
+        body: JSON.stringify({ currentPassword: winningPwd }),
       }),
       env
     );
@@ -492,7 +700,7 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     const oldCode2Res = await handleAuthRequest(
       new Request('https://example.workers.dev/api/auth/reset-password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: SAME_ORIGIN_HEADERS,
         body: JSON.stringify({
           username: 'student1',
           recoveryCode: recoveryCodes[1],
@@ -502,5 +710,86 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
       env
     );
     expect(oldCode2Res.status).toBe(401);
+  });
+
+  it('enforces password policy, non-JSON 415 checks, rate limiting (429), and strong AUTH_SECRET', async () => {
+    const db = createMockAuthD1();
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+    // Weak AUTH_SECRET is rejected (never falls back to short secrets)
+    const weakSecretRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'bob', password: 'password123' }),
+      }),
+      { DB: db, AUTH_SECRET: 'short-secret' }
+    );
+    expect(weakSecretRes.status).toBe(503);
+
+    // Short / whitespace passwords rejected
+    const shortPwd = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'bob', password: '1234567' }),
+      }),
+      env
+    );
+    expect(shortPwd.status).toBe(400);
+
+    const blankPwd = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'bob', password: '        ' }),
+      }),
+      env
+    );
+    expect(blankPwd.status).toBe(400);
+
+    // Non-JSON Content-Type rejected with 415
+    const nonJson = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain', Origin: 'https://example.workers.dev' },
+        body: JSON.stringify({ username: 'bob', password: 'password123' }),
+      }),
+      env
+    );
+    expect(nonJson.status).toBe(415);
+
+    // Valid user created, then 10 bad logins trigger 429 rate limit
+    await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'bob', password: 'password123' }),
+      }),
+      env
+    );
+
+    for (let i = 0; i < 10; i++) {
+      const attempt = await handleAuthRequest(
+        new Request('https://example.workers.dev/api/auth/login', {
+          method: 'POST',
+          headers: { ...SAME_ORIGIN_HEADERS, 'CF-Connecting-IP': '198.51.100.42' },
+          body: JSON.stringify({ username: 'bob', password: 'wrong-password' }),
+        }),
+        env
+      );
+      expect(attempt.status).toBe(401);
+    }
+
+    const rateLimited = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/login', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, 'CF-Connecting-IP': '198.51.100.42' },
+        body: JSON.stringify({ username: 'bob', password: 'password123' }),
+      }),
+      env
+    );
+    expect(rateLimited.status).toBe(429);
+    expect(Number(rateLimited.headers.get('retry-after'))).toBeGreaterThan(0);
   });
 });

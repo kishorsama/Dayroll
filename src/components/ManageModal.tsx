@@ -63,6 +63,8 @@ interface ManageModalProps {
   onDeleteSemester: (id: string) => Promise<void>;
   onSelectSemester: (semesterId: string | null) => void | Promise<void>;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  onApplyStarterSubjects?: () => Promise<void>;
+  onApplyStarterStatuses?: () => Promise<void>;
 }
 
 export function ManageModal({
@@ -91,6 +93,8 @@ export function ManageModal({
   onDeleteSemester,
   onSelectSemester,
   onUpdateSettings,
+  onApplyStarterSubjects,
+  onApplyStarterStatuses,
 }: ManageModalProps) {
   const [tab, setTab] = useState<ManageTab>(initialTab);
   const { preference: themePreference, setThemePreference } = useTheme();
@@ -241,6 +245,7 @@ export function ManageModal({
       onClick={onClose}
     >
       <div
+        data-tour-subdialog="true"
         className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-[24px] sm:rounded-[28px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 overflow-hidden"
         role="dialog"
         aria-modal="true"
@@ -511,9 +516,21 @@ export function ManageModal({
 
               <div className="space-y-2">
                 {statuses.length === 0 ? (
-                  <p className="text-[13px] text-gcal-textSubtle text-center py-6">
-                    No statuses defined yet. Add your own free-form status labels above.
-                  </p>
+                  <div className="text-center py-6 space-y-2.5">
+                    <p className="text-[13px] text-gcal-textSubtle">
+                      No statuses defined yet. Add your own free-form status labels above.
+                    </p>
+                    {onApplyStarterStatuses && (
+                      <button
+                        type="button"
+                        onClick={() => void onApplyStarterStatuses()}
+                        className="h-8 px-3.5 rounded-full bg-gcal-blueTint/65 hover:bg-gcal-blueTint text-gcal-blue text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add starter (Present, Absent, Off)</span>
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   statuses.map((st) => (
                     <div
@@ -688,11 +705,23 @@ export function ManageModal({
                       : filterSubjectsBySemester(subjects, subjFilterSemId);
                   if (displayedSubjects.length === 0) {
                     return (
-                      <p className="text-[13px] text-gcal-textSubtle text-center py-6">
-                        {subjects.length === 0
-                          ? 'No subjects created yet.'
-                          : 'No subjects in this semester filter yet.'}
-                      </p>
+                      <div className="text-center py-6 space-y-2.5">
+                        <p className="text-[13px] text-gcal-textSubtle">
+                          {subjects.length === 0
+                            ? 'No subjects created yet.'
+                            : 'No subjects in this semester filter yet.'}
+                        </p>
+                        {subjects.length === 0 && onApplyStarterSubjects && (
+                          <button
+                            type="button"
+                            onClick={() => void onApplyStarterSubjects()}
+                            className="h-8 px-3.5 rounded-full bg-gcal-blueTint/65 hover:bg-gcal-blueTint text-gcal-blue text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add starter (DBMS, ML, IOT)</span>
+                          </button>
+                        )}
+                      </div>
                     );
                   }
                   return displayedSubjects.map((subj) => {

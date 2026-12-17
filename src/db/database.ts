@@ -1,4 +1,5 @@
 import Dexie, { type Table } from 'dexie';
+import { sanitizeBackupPayload } from '../../shared/backupPayload.mjs';
 import type {
   AppSettings,
   BackupPayloadV1,
@@ -95,14 +96,20 @@ export function createId(): string {
 }
 
 export async function exportBackupData(): Promise<BackupPayloadV1> {
-  const [subjects, statuses, slotTypes, sessions, semesters, settings] = await Promise.all([
-    db.subjects.orderBy('created_at').toArray(),
-    db.statuses.orderBy('created_at').toArray(),
-    db.slotTypes.orderBy('created_at').toArray(),
-    db.sessions.toArray(),
-    db.semesters.orderBy('start_date').toArray(),
-    db.settings.get('default'),
-  ]);
+  const [subjects, statuses, slotTypes, sessions, semesters, settings] =
+    await db.transaction(
+      'r',
+      [db.subjects, db.statuses, db.slotTypes, db.sessions, db.semesters, db.settings],
+      async () =>
+        Promise.all([
+          db.subjects.orderBy('created_at').toArray(),
+          db.statuses.orderBy('created_at').toArray(),
+          db.slotTypes.orderBy('created_at').toArray(),
+          db.sessions.toArray(),
+          db.semesters.orderBy('start_date').toArray(),
+          db.settings.get('default'),
+        ])
+    );
 
   return {
     version: 1,
@@ -127,22 +134,27 @@ export async function importBackupData(raw: unknown): Promise<{
   if (!raw || typeof raw !== 'object') {
     throw new Error('Invalid backup file: expected a JSON object.');
   }
-  const data = raw as Partial<BackupPayloadV1>;
-  if (data.version !== 1) {
+  const candidate = raw as Partial<BackupPayloadV1>;
+  if (candidate.version !== 1) {
     throw new Error('Unsupported backup version.');
   }
   if (
-    !Array.isArray(data.subjects) ||
-    !Array.isArray(data.statuses) ||
-    !Array.isArray(data.slotTypes) ||
-    !Array.isArray(data.sessions)
+    !Array.isArray(candidate.subjects) ||
+    !Array.isArray(candidate.statuses) ||
+    !Array.isArray(candidate.slotTypes) ||
+    !Array.isArray(candidate.sessions)
   ) {
     throw new Error('Backup file is missing required collections.');
   }
+  const sanitized = sanitizeBackupPayload(raw);
+  if (!sanitized) {
+    throw new Error('Backup file contains invalid or corrupted items.');
+  }
+  const data = sanitized as unknown as BackupPayloadV1;
   const semesters = Array.isArray(data.semesters) ? data.semesters : [];
 
   const { subjects: normalizedSubjects, changed: subjectsColorMigrated } =
-    normalizeSubjectColors(data.subjects as MaybeColoredSubject[], data.statuses as Status[]);
+    normalizeSubjectColors(data.subjects as MaybeColoredSubject[], data.statuses);
 
   await db.transaction(
     'rw',
@@ -157,33 +169,12 @@ export async function importBackupData(raw: unknown): Promise<{
       ]);
 
       if (normalizedSubjects.length > 0) await db.subjects.bulkAdd(normalizedSubjects);
-      if (data.statuses!.length > 0) await db.statuses.bulkAdd(data.statuses!);
-      if (data.slotTypes!.length > 0) await db.slotTypes.bulkAdd(data.slotTypes!);
-      if (data.sessions!.length > 0) await db.sessions.bulkAdd(data.sessions!);
+      if (data.statuses.length > 0) await db.statuses.bulkAdd(data.statuses);
+      if (data.slotTypes.length > 0) await db.slotTypes.bulkAdd(data.slotTypes);
+      if (data.sessions.length > 0) await db.sessions.bulkAdd(data.sessions);
       if (semesters.length > 0) await db.semesters.bulkAdd(semesters);
       if (data.settings) {
-        const rawStart = Number(data.settings.timeline_start_hour);
-        const startHour = Number.isFinite(rawStart)
-          ? Math.max(0, Math.min(22, Math.floor(rawStart)))
-          : DEFAULT_SETTINGS.timeline_start_hour;
-        const rawEnd = Number(data.settings.timeline_end_hour);
-        const endHour = Number.isFinite(rawEnd)
-          ? Math.max(startHour + 1, Math.min(24, Math.floor(rawEnd)))
-          : Math.max(startHour + 1, DEFAULT_SETTINGS.timeline_end_hour);
-        const rawTarget = Number(data.settings.target_percentage);
-        const targetPct = Number.isFinite(rawTarget)
-          ? Math.max(1, Math.min(100, rawTarget))
-          : DEFAULT_SETTINGS.target_percentage;
-
-        await db.settings.put({
-          ...DEFAULT_SETTINGS,
-          ...data.settings,
-          id: 'default',
-          timeline_start_hour: startHour,
-          timeline_end_hour: endHour,
-          target_percentage: targetPct,
-          week_starts_on: data.settings.week_starts_on === 1 ? 1 : 0,
-        });
+        await db.settings.put(data.settings);
       }
     }
   );

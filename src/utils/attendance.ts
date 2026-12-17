@@ -107,7 +107,8 @@ function classifySession(
   const subject = subjectById.get(session.subject_id);
   const status = statusById.get(session.status_id);
   if (!subject || !status) return null;
-  const pts = Math.max(0, Number(session.points) || 0);
+  const rawPts = Number(session.points);
+  const pts = Number.isFinite(rawPts) && rawPts > 0 ? rawPts : 0;
   const outcome = isSessionExcludedBySubject(session.date, subject)
     ? 'DISABLED'
     : status.category;

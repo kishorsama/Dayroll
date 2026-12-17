@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { Cloud, Download, FileSpreadsheet, HardDrive, LogIn, Upload, X } from 'lucide-react';
+import { MAX_BACKUP_BYTES } from '../../shared/backupPayload.mjs';
 import { exportBackupData, importBackupData } from '../db/database';
 import { scheduleFileSync, type FileSyncState } from '../db/fileSync';
 import type { Session, SlotType, Status, Subject } from '../types';
@@ -58,7 +59,7 @@ export function BackupModal({
     const slotMap = new Map(slotTypes.map((sl) => [sl.id, sl.name]));
 
     const esc = (v: string) => {
-      const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+      const safe = /^[ \t\r\n]*[=+\-@]|^[\t\r]/.test(v) ? `'${v}` : v;
       return `"${safe.replace(/"/g, '""')}"`;
     };
     const rows = [
@@ -70,13 +71,13 @@ export function BackupModal({
         .map((s) => {
           const st = statusMap.get(s.status_id);
           return [
-            s.date,
-            s.start_time,
-            s.end_time,
+            esc(s.date),
+            esc(s.start_time),
+            esc(s.end_time),
             esc(s.slot_type_id ? slotMap.get(s.slot_type_id) ?? '' : ''),
             esc(subjMap.get(s.subject_id) ?? ''),
             esc(st?.label ?? ''),
-            st?.category ?? '',
+            esc(st?.category ?? ''),
             String(s.points),
             esc(s.note ?? ''),
           ].join(',');
@@ -92,6 +93,9 @@ export function BackupModal({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
+      if (file.size > MAX_BACKUP_BYTES) {
+        throw new Error('Backup file is too large (10 MB limit).');
+      }
       const text = await file.text();
       const parsed = JSON.parse(text);
       const counts = await importBackupData(parsed);

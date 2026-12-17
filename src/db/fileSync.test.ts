@@ -282,4 +282,70 @@ describe('multi-user cloud & local file sync client', () => {
     expect(resetResult.ok).toBe(true);
     expect(resetResult.remainingRecoveryCodes).toBe(9);
   });
+
+  it('prevents an in-flight refreshFromRemote from leaking data after logoutCloudAccount', async () => {
+    let resolvePendingGet!: (res: Response) => void;
+    let getCallCount = 0;
+
+    const fetchMock = vi.fn((url: string) => {
+      if (url === '/api/auth/logout') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      getCallCount += 1;
+      if (getCallCount === 1) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              exists: true,
+              storage: 'cloud',
+              updated_at: '2026-12-16T12:00:00.000Z',
+              user: USER_ALICE,
+              googleEnabled: false,
+              data: SAMPLE_BACKUP,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return new Promise<Response>((resolve) => {
+        resolvePendingGet = resolve;
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { initFileSync, refreshFromRemote, logoutCloudAccount, useFileSyncState } =
+      await import('./fileSync');
+    await initFileSync();
+    expect(mockDb.importBackupData).toHaveBeenCalledTimes(1);
+
+    // Trigger background refresh that stays pending across logout
+    const refreshPromise = refreshFromRemote();
+    await logoutCloudAccount(true);
+
+    // Resolve the stale background refresh response AFTER logout wiped local data
+    resolvePendingGet(
+      new Response(
+        JSON.stringify({
+          exists: true,
+          storage: 'cloud',
+          updated_at: '2026-12-16T12:15:00.000Z',
+          user: USER_ALICE,
+          data: SAMPLE_BACKUP,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    await refreshPromise;
+
+    // Must NOT re-import Alice's data after logout
+    expect(mockDb.importBackupData).toHaveBeenCalledTimes(1);
+    expect(mockDb.clearAllLocalData).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('attendance_sync_last_user_id')).toBeNull();
+    expect(typeof useFileSyncState).toBe('function');
+  });
 });

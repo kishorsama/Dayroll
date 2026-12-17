@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Cloud,
+  Compass,
   DatabaseBackup,
   HelpCircle,
   Monitor,
@@ -54,7 +55,10 @@ interface SidebarProps {
   onOpenSettings: () => void;
   onOpenBackup: () => void;
   onOpenShortcuts: () => void;
+  onOpenTour: () => void;
   onOpenSyncModal: () => void;
+  onApplyStarterSubjects: () => Promise<void>;
+  onApplyStarterStatuses: () => Promise<void>;
 }
 
 export function Sidebar({
@@ -81,7 +85,10 @@ export function Sidebar({
   onOpenSettings,
   onOpenBackup,
   onOpenShortcuts,
+  onOpenTour,
   onOpenSyncModal,
+  onApplyStarterSubjects,
+  onApplyStarterStatuses,
 }: SidebarProps) {
   const [subjectsExpanded, setSubjectsExpanded] = useState(true);
   const [statusesExpanded, setStatusesExpanded] = useState(true);
@@ -136,7 +143,10 @@ export function Sidebar({
       </div>
 
       {/* Compact Overall Summary + Semester Scope */}
-      <div className="mx-1 mb-4 px-3 py-2.5 rounded-xl bg-gcal-surface border border-gcal-borderLight space-y-2">
+      <div
+        data-tour="sidebar-semester"
+        className="mx-1 mb-4 px-3 py-2.5 rounded-xl bg-gcal-surface border border-gcal-borderLight space-y-2"
+      >
         {semesters.length > 0 ? (
           <div className="space-y-1 pb-1.5 border-b border-gcal-borderLight">
             <div className="flex items-center gap-1.5">
@@ -213,7 +223,7 @@ export function Sidebar({
       </div>
 
       {/* My Subjects (replaces "My calendars") */}
-      <div className="mb-3">
+      <div data-tour="sidebar-subjects" className="mb-3">
         <div className="flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-gcal-hover/60">
           <button
             type="button"
@@ -263,9 +273,19 @@ export function Sidebar({
             )}
 
             {subjects.length === 0 && !addingSubject && (
-              <p className="px-2 py-1.5 text-[12px] text-gcal-textSubtle">
-                No subjects yet. Click + to add one.
-              </p>
+              <div className="px-2 py-1.5 space-y-1.5">
+                <p className="text-[12px] text-gcal-textSubtle">
+                  No subjects yet. Click + to add one.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void onApplyStarterSubjects()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-gcal-blueTint/65 hover:bg-gcal-blueTint text-gcal-blue text-[11px] font-medium transition-colors"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Add DBMS, ML, IOT</span>
+                </button>
+              </div>
             )}
 
             {subjects.map((subject) => {
@@ -382,7 +402,7 @@ export function Sidebar({
       </div>
 
       {/* Statuses Legend */}
-      <div className="mb-3">
+      <div data-tour="sidebar-statuses" className="mb-3">
         <div className="flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-gcal-hover/60">
           <button
             type="button"
@@ -410,9 +430,19 @@ export function Sidebar({
         {statusesExpanded && (
           <div className="mt-1 px-2 flex flex-wrap gap-1.5">
             {statuses.length === 0 ? (
-              <p className="text-[12px] text-gcal-textSubtle py-1">
-                No statuses yet. Add labels like Present, Absent, Off in Settings or when logging.
-              </p>
+              <div className="space-y-1.5 py-1">
+                <p className="text-[12px] text-gcal-textSubtle">
+                  No statuses yet. Add labels like Present, Absent, Off in Settings or when logging.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void onApplyStarterStatuses()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-gcal-blueTint/65 hover:bg-gcal-blueTint text-gcal-blue text-[11px] font-medium transition-colors"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Add Present, Absent, Off</span>
+                </button>
+              </div>
             ) : (
               statuses.map((st) => (
                 <button
@@ -478,24 +508,37 @@ export function Sidebar({
             })}
           </div>
         </div>
-        {[
-          { label: 'Settings & Slots', Icon: Settings, onClick: onOpenSettings },
-          { label: 'Backup & Restore', Icon: DatabaseBackup, onClick: onOpenBackup },
-          { label: 'Keyboard shortcuts', Icon: HelpCircle, onClick: onOpenShortcuts },
-        ].map(({ label, Icon, onClick }) => (
-          <button
-            key={label}
-            type="button"
-            onClick={() => {
-              onCloseMobile();
-              onClick();
-            }}
-            className="w-full px-2 py-2 rounded-lg flex items-center gap-2.5 text-left text-[13px] text-gcal-text hover:bg-gcal-hover/70 transition-colors"
-          >
-            <Icon className="w-4 h-4 text-gcal-textMuted shrink-0" />
-            <span>{label}</span>
-          </button>
-        ))}
+        {(
+          [
+            {
+              label: 'Settings & Slots',
+              Icon: Settings,
+              onClick: onOpenSettings,
+              dataTour: 'sidebar-settings',
+            },
+            { label: 'Backup & Restore', Icon: DatabaseBackup, onClick: onOpenBackup },
+            { label: 'Quick app tour', Icon: Compass, onClick: onOpenTour },
+            { label: 'Keyboard shortcuts', Icon: HelpCircle, onClick: onOpenShortcuts },
+          ] as const
+        ).map((item) => {
+          const { label, Icon, onClick } = item;
+          const dataTour = 'dataTour' in item ? item.dataTour : undefined;
+          return (
+            <button
+              key={label}
+              type="button"
+              data-tour={dataTour}
+              onClick={() => {
+                onCloseMobile();
+                onClick();
+              }}
+              className="w-full px-2 py-2 rounded-lg flex items-center gap-2.5 text-left text-[13px] text-gcal-text hover:bg-gcal-hover/70 transition-colors"
+            >
+              <Icon className="w-4 h-4 text-gcal-textMuted shrink-0" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
         {fileSync.storage === 'cloud' && (
           <button
             type="button"

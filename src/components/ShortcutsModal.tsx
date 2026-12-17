@@ -1,12 +1,13 @@
-import { Keyboard, X } from 'lucide-react';
+import { Compass, Keyboard, X } from 'lucide-react';
 import { CALENDAR_SHORTCUT_GROUPS } from '../utils/shortcuts';
 
 interface ShortcutsModalProps {
   open: boolean;
   onClose: () => void;
+  onOpenTour?: () => void;
 }
 
-export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
+export function ShortcutsModal({ open, onClose, onOpenTour }: ShortcutsModalProps) {
   if (!open) return null;
 
   return (
@@ -89,15 +90,30 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
           ))}
         </div>
 
-        <div className="px-6 py-3 border-t border-gcal-borderLight bg-gcal-shell/40 flex items-center justify-between text-[12px] text-gcal-textSubtle">
+        <div className="px-6 py-3 border-t border-gcal-borderLight bg-gcal-shell/40 flex flex-wrap items-center justify-between gap-2 text-[12px] text-gcal-textSubtle">
           <span>Shortcuts are paused while typing in form fields.</span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[12px] font-medium"
-          >
-            Done
-          </button>
+          <div className="flex items-center gap-2 ml-auto">
+            {onOpenTour && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenTour();
+                }}
+                className="h-8 px-3 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-gcal-text text-[12px] font-medium inline-flex items-center gap-1.5"
+              >
+                <Compass className="w-3.5 h-3.5 text-gcal-blue" />
+                <span>Quick tour</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-8 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[12px] font-medium"
+            >
+              Done
+            </button>
+          </div>
         </div>
       </div>
     </div>

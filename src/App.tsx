@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
+import { AppTourOverlay, type TourStep } from './components/AppTourOverlay';
 import { BackupModal } from './components/BackupModal';
 import { CloudSyncModal } from './components/CloudSyncModal';
 import { DashboardView } from './components/DashboardView';
@@ -13,16 +14,18 @@ import {
 } from './components/HorizontalTimeline';
 import { ManageModal, type ManageTab } from './components/ManageModal';
 import { MonthView } from './components/MonthView';
+import { OnboardingWelcomeCard } from './components/OnboardingWelcomeCard';
 import { PwaUpdateBanner } from './components/PwaUpdateBanner';
 import { SessionPopover, type SessionPopoverState } from './components/SessionPopover';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { UndoSnackbar, type UndoToastItem } from './components/UndoSnackbar';
-import { db } from './db/database';
+import { createId, db } from './db/database';
 import { initFileSync, retryFileSync, useFileSyncState } from './db/fileSync';
 import {
   addSubject,
+  applyStarterTemplate,
   deleteRecurringSessions,
   deleteSemester,
   deleteSession,
@@ -34,6 +37,7 @@ import {
   renameSubject,
   restoreSession,
   restoreSessions,
+  revertStarterTemplate,
   saveRecurringSessions,
   saveSemester,
   saveSession,
@@ -45,10 +49,34 @@ import {
   updateSubjectColor,
   updateSubjectSemester,
   useAttendanceData,
+  type RecurrenceScope,
 } from './hooks/useAttendanceData';
-import type { Subject, ViewMode } from './types';
-import { isDateInSemester } from './utils/attendance';
+import type {
+  AppSettings,
+  RecurrenceRule,
+  Semester,
+  Session,
+  SlotType,
+  Status,
+  Subject,
+  ViewMode,
+} from './types';
+import { filterSubjectsBySemester, isDateInSemester } from './utils/attendance';
+import { pickNextSubjectColor } from './utils/colors';
+import { planSeriesReconciliation } from './utils/recurrence';
 import { isEditableEventTarget, resolveGlobalShortcut } from './utils/shortcuts';
+import {
+  readOnboardingDismissed,
+  shouldShowWelcomeOnboarding,
+  STARTER_STATUS_PRESETS,
+  STARTER_SUBJECT_PRESETS,
+  writeOnboardingDismissed,
+} from './utils/starterTemplate';
+import {
+  createInitialTourDemoSeed,
+  deriveTourDemoData,
+  type TourDemoRawState,
+} from './utils/tourDemo';
 import {
   addDays,
   computePointsAfterSessionUpdate,
@@ -61,6 +89,7 @@ import {
 
 export function App() {
   const {
+    isLoaded: isAttendanceLoaded,
     subjects,
     visibleSubjects,
     statuses,
@@ -91,6 +120,9 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
+  const [isDrawerLayout, setIsDrawerLayout] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1024 : false
+  );
   const wasDesktopRef = useRef<boolean>(
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
@@ -99,6 +131,7 @@ export function App() {
   useEffect(() => {
     const onResize = () => {
       const isDesktop = window.innerWidth >= 1024;
+      setIsDrawerLayout(!isDesktop);
       if (wasDesktopRef.current && !isDesktop) {
         // Auto-collapse sidebar when shrinking below desktop width so mobile drawer doesn't block screen
         setSidebarOpen(false);
@@ -122,6 +155,18 @@ export function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [goToDateOpen, setGoToDateOpen] = useState(false);
   const [undoToast, setUndoToast] = useState<UndoToastItem | null>(null);
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() =>
+    readOnboardingDismissed()
+  );
+  const [postTourPromptOpen, setPostTourPromptOpen] = useState(false);
+  const [tourState, setTourState] = useState<{ open: boolean; stepIndex: number }>({
+    open: false,
+    stepIndex: 0,
+  });
+  const [tourDemoRaw, setTourDemoRaw] = useState<TourDemoRawState | null>(null);
+  const [tourFeedback, setTourFeedback] = useState<Record<string, string>>({});
+  const preTourSidebarOpenRef = useRef<boolean | null>(null);
+  const preTourViewModeRef = useRef<ViewMode | null>(null);
   const autoPromptedSyncRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -143,6 +188,364 @@ export function App() {
   }, []);
 
   const dismissUndo = useCallback(() => setUndoToast(null), []);
+
+  const dismissOnboarding = useCallback(() => {
+    writeOnboardingDismissed(true);
+    setOnboardingDismissed(true);
+    setPostTourPromptOpen(false);
+  }, []);
+
+  const isBlankWorkspace =
+    subjects.length === 0 &&
+    statuses.length === 0 &&
+    slotTypes.length === 0 &&
+    sessions.length === 0 &&
+    semesters.length === 0;
+
+  const hasBlockingOverlay = Boolean(
+    popoverState ||
+      manageState.open ||
+      backupOpen ||
+      cloudSyncOpen ||
+      shortcutsOpen ||
+      goToDateOpen ||
+      tourState.open
+  );
+
+  const welcomeOpen =
+    !hasBlockingOverlay &&
+    (postTourPromptOpen ||
+      shouldShowWelcomeOnboarding({
+        isDataLoaded: isAttendanceLoaded,
+        fileSyncStatus: fileSync.status,
+        stayOfflineOptOut: fileSync.stayOfflineOptOut,
+        subjectCount: subjects.length,
+        statusCount: statuses.length,
+        slotTypeCount: slotTypes.length,
+        sessionCount: sessions.length,
+        semesterCount: semesters.length,
+        dismissed: onboardingDismissed,
+      }));
+  const welcomeVariant = postTourPromptOpen ? 'post-tour' : 'initial';
+
+  const handleApplyStarterSetup = useCallback(
+    async (selection?: { subjectKeys?: string[]; statusKeys?: string[] }) => {
+      const { createdSubjects, createdStatuses } = await applyStarterTemplate({
+        subjectKeys: selection?.subjectKeys,
+        statusKeys: selection?.statusKeys,
+        semesterId: activeSemester?.id ?? null,
+      });
+      dismissOnboarding();
+
+      const totalAdded = createdSubjects.length + createdStatuses.length;
+      if (totalAdded === 0) return;
+
+      const subjectIds = createdSubjects.map((s) => s.id);
+      const statusIds = createdStatuses.map((st) => st.id);
+      const parts: string[] = [];
+      if (createdSubjects.length > 0) {
+        parts.push(createdSubjects.map((s) => s.name).join(', '));
+      }
+      if (createdStatuses.length > 0) {
+        parts.push(createdStatuses.map((st) => st.label).join(', '));
+      }
+      showUndo(`Added starter setup (${parts.join(' · ')})`, () =>
+        revertStarterTemplate(subjectIds, statusIds)
+      );
+    },
+    [activeSemester?.id, dismissOnboarding, showUndo]
+  );
+
+  const handleApplyStarterSubjects = useCallback(
+    async (targetSemesterId: string | null = activeSemester?.id ?? null) => {
+      const { createdSubjects } = await applyStarterTemplate({
+        subjectKeys: STARTER_SUBJECT_PRESETS.map((p) => p.key),
+        statusKeys: [],
+        semesterId: targetSemesterId,
+      });
+      dismissOnboarding();
+      if (createdSubjects.length > 0) {
+        const subjectIds = createdSubjects.map((s) => s.id);
+        showUndo(
+          `Added subjects: ${createdSubjects.map((s) => s.name).join(', ')}`,
+          () => revertStarterTemplate(subjectIds, [])
+        );
+      }
+      return createdSubjects;
+    },
+    [activeSemester?.id, dismissOnboarding, showUndo]
+  );
+
+  const handleApplyStarterStatuses = useCallback(async () => {
+    const { createdStatuses } = await applyStarterTemplate({
+      subjectKeys: [],
+      statusKeys: STARTER_STATUS_PRESETS.map((p) => p.key),
+    });
+    dismissOnboarding();
+    if (createdStatuses.length > 0) {
+      const statusIds = createdStatuses.map((st) => st.id);
+      showUndo(
+        `Added statuses: ${createdStatuses.map((st) => st.label).join(', ')}`,
+        () => revertStarterTemplate([], statusIds)
+      );
+    }
+    return createdStatuses;
+  }, [dismissOnboarding, showUndo]);
+
+  const closeTour = useCallback((restoreState = true) => {
+    setPopoverState(null);
+    setDraftSelection(null);
+    setManageState((s) => ({ ...s, open: false }));
+    setTourState({ open: false, stepIndex: 0 });
+    setTourDemoRaw(null);
+    setTourFeedback({});
+    if (restoreState) {
+      if (preTourSidebarOpenRef.current !== null) {
+        setSidebarOpen(preTourSidebarOpenRef.current);
+      }
+      if (preTourViewModeRef.current !== null) {
+        setViewMode(preTourViewModeRef.current);
+      }
+    }
+    preTourSidebarOpenRef.current = null;
+    preTourViewModeRef.current = null;
+  }, []);
+
+  const isTourSummaryVisible = tourState.open && viewMode === 'dashboard';
+
+  const tourSteps: TourStep[] = useMemo(
+    () => [
+      {
+        id: 'timeline',
+        title: 'Click or drag any day to log',
+        description:
+          'This weekly horizontal grid lets you click or drag any time window to log a class. Empty space stays neutral and never lowers your percentage.',
+        tryPrompt: 'Try it: Tap an empty space on Today’s row to log a demo class.',
+        feedbackText: tourFeedback.timeline,
+        subDialogHint:
+          'Pick a Subject & Status (Present / Absent / Off), then tap Save to see it on the grid.',
+        tip: "Tip: Press 'c' anytime to quick-log a session for today.",
+        targetSelectors: ['[data-tour="timeline-active-row"]', '[data-tour="timeline-canvas"]'],
+        sidebarMode: 'closed',
+        avoidTopSelector: '[data-tour="timeline-header"]',
+        preferredPlacement: 'bottom',
+      },
+      ...(isDrawerLayout
+        ? [
+            {
+              id: 'menu',
+              title: 'Open menu for Subjects & Settings',
+              description:
+                'On smaller screens, tap the 3-bar menu button anytime to open your mini calendar, Subjects, Statuses, Semesters, and Settings.',
+              tryPrompt: 'Try it: Tap the highlighted 3-bar button (≡) to open the menu.',
+              targetSelectors: ['[data-tour="topbar-menu-btn"]'],
+              sidebarMode: 'closed' as const,
+              preferredPlacement: 'bottom-start' as const,
+            },
+          ]
+        : []),
+      {
+        id: 'subjects',
+        title: 'Subjects work like accounts',
+        description:
+          'Subjects track their own attendance %. Clicking a subject checkbox lets you disable it without losing history.',
+        tryPrompt: 'Try it: Tap the checkbox next to DBMS and watch the % update live.',
+        feedbackText: tourFeedback.subjects,
+        targetSelectors: ['[data-tour="sidebar-subjects"]'],
+        sidebarMode: 'open',
+        preferredPlacement: 'right',
+      },
+      {
+        id: 'statuses',
+        title: 'Statuses & counting rules',
+        description:
+          'Labels decide how sessions affect your percentage: Present counts as Attended, Absent counts as Missed, and Off is Excluded.',
+        tryPrompt: 'Try it: Tap Present, Absent, or Off to inspect its counting rule.',
+        feedbackText: tourFeedback.statuses,
+        subDialogHint:
+          'See how each status maps to Attended, Held · Not Attended, or Excluded. Tap Next step when ready.',
+        targetSelectors: ['[data-tour="sidebar-statuses"]'],
+        sidebarMode: 'open',
+        preferredPlacement: 'right',
+      },
+      {
+        id: 'slots',
+        title: 'Slot presets & point weights',
+        description:
+          'Save recurring timings (Lab = 1 fixed pt, Lecture = 1 pt/hr) so clicking a slot on the grid auto-fills time and points.',
+        tryPrompt: 'Try it: Tap Settings to inspect the Lab & Lecture slot presets.',
+        feedbackText: tourFeedback.slots,
+        subDialogHint:
+          'Here are your reusable Slot Presets (Lab = 1 fixed pt, Lecture = 1 pt/hr). Tap Next step to continue.',
+        tip: "Shortcut: Press 's' to open Slot Types & Preferences.",
+        targetSelectors: ['[data-tour="topbar-settings"]', '[data-tour="sidebar-settings"]'],
+        sidebarMode: 'mobile-only-open',
+        preferredPlacement: 'bottom-end',
+      },
+      {
+        id: 'semesters',
+        title: 'Track by semester',
+        description:
+          'Create semester date windows to keep each term separate, or switch back to All time whenever you want.',
+        tryPrompt: 'Try it: Switch between Sem 4 (Demo) and All time in the dropdown.',
+        feedbackText: tourFeedback.semesters,
+        subDialogHint:
+          'Semesters filter Subjects & Overall % by start/end date. Tap Next step to continue.',
+        targetSelectors: ['[data-tour="sidebar-semester"]'],
+        sidebarMode: 'open',
+        preferredPlacement: 'right',
+      },
+      {
+        id: 'summary',
+        title: isTourSummaryVisible
+          ? 'Summary & attendance buffer'
+          : 'Tap Summary to view stats',
+        description: isTourSummaryVisible
+          ? 'Scroll up or down here to check overall %, how many points you can miss or need for your 75% target, semester cards, and per-subject grades.'
+          : 'Switch to Summary to inspect your overall %, target buffer, and per-subject breakdown.',
+        tryPrompt: isTourSummaryVisible
+          ? undefined
+          : 'Try it: Tap the highlighted Summary tab above.',
+        tip: 'Views: 1 (Timeline), 2 (Month), 3 (Summary).',
+        targetSelectors: isTourSummaryVisible
+          ? [
+              '[data-tour="dashboard-view"]',
+              '[data-tour="dashboard-hero"]',
+              '[data-tour="topbar-summary-tab"]',
+            ]
+          : ['[data-tour="topbar-summary-tab"]'],
+        sidebarMode: 'closed',
+        preferredPlacement: isTourSummaryVisible ? 'bottom' : 'bottom-end',
+        primaryButtonLabel: isTourSummaryVisible
+          ? isBlankWorkspace
+            ? 'Finish tour'
+            : 'Done'
+          : 'Open Summary',
+        onPrimaryAction: isTourSummaryVisible
+          ? undefined
+          : () => {
+              setViewMode('dashboard');
+            },
+      },
+    ],
+    [isBlankWorkspace, isDrawerLayout, isTourSummaryVisible, tourFeedback]
+  );
+
+  const syncUiForTourStep = useCallback((step: TourStep | undefined) => {
+    if (!step) return;
+    const targetView: ViewMode = step.id === 'summary' ? 'dashboard' : 'grid';
+    if (step.id !== 'summary') {
+      setViewMode(targetView);
+    } else {
+      // Stage A of Summary step starts on Timeline so the user can tap Summary tab
+      setViewMode('grid');
+    }
+
+    if (typeof window === 'undefined') return;
+    const width = window.innerWidth;
+    const isDesktop = width >= 1024;
+    const isSmallMobile = width < 640;
+
+    if (step.sidebarMode === 'open') {
+      setSidebarOpen(true);
+    } else if (step.sidebarMode === 'mobile-only-open') {
+      if (isSmallMobile) {
+        setSidebarOpen(true);
+      } else if (!isDesktop) {
+        setSidebarOpen(false);
+      }
+    } else if (!isDesktop) {
+      setSidebarOpen(false);
+    }
+  }, []);
+
+  const weekDates = useMemo(
+    () => getWeekDates(anchorDate, settings.week_starts_on),
+    [anchorDate, settings.week_starts_on]
+  );
+
+  const startTour = useCallback(() => {
+    setPopoverState(null);
+    setDraftSelection(null);
+    setManageState((s) => ({ ...s, open: false }));
+    setBackupOpen(false);
+    setShortcutsOpen(false);
+    setGoToDateOpen(false);
+    dismissOnboarding();
+
+    preTourSidebarOpenRef.current = sidebarOpen;
+    preTourViewModeRef.current = viewMode;
+
+    setTourDemoRaw(
+      createInitialTourDemoSeed({
+        weekDates,
+        todayStr,
+        targetPercentage: settings.target_percentage,
+        weekStartsOn: settings.week_starts_on,
+        timelineStartHour: settings.timeline_start_hour,
+        timelineEndHour: settings.timeline_end_hour,
+      })
+    );
+    setTourFeedback({});
+    setTourState({ open: true, stepIndex: 0 });
+    syncUiForTourStep(tourSteps[0]);
+  }, [
+    dismissOnboarding,
+    settings.target_percentage,
+    settings.timeline_end_hour,
+    settings.timeline_start_hour,
+    settings.week_starts_on,
+    sidebarOpen,
+    syncUiForTourStep,
+    todayStr,
+    tourSteps,
+    viewMode,
+    weekDates,
+  ]);
+
+  const handleTourStepChange = useCallback(
+    (nextIndex: number) => {
+      const bounded = Math.max(0, Math.min(tourSteps.length - 1, nextIndex));
+      setPopoverState(null);
+      setDraftSelection(null);
+      setManageState((s) => ({ ...s, open: false }));
+      setTourState({ open: true, stepIndex: bounded });
+      syncUiForTourStep(tourSteps[bounded]);
+    },
+    [syncUiForTourStep, tourSteps]
+  );
+
+  const handleCompleteTour = useCallback(() => {
+    closeTour(true);
+    if (isBlankWorkspace) {
+      setPostTourPromptOpen(true);
+    }
+  }, [closeTour, isBlankWorkspace]);
+
+  const isTourActive = tourState.open && tourDemoRaw !== null;
+
+  const tourDemoData = useMemo(
+    () => (tourDemoRaw ? deriveTourDemoData(tourDemoRaw) : null),
+    [tourDemoRaw]
+  );
+
+  const displaySubjects = tourDemoData ? tourDemoData.subjects : subjects;
+  const displayVisibleSubjects = tourDemoData ? tourDemoData.visibleSubjects : visibleSubjects;
+  const displayStatuses = tourDemoData ? tourDemoData.statuses : statuses;
+  const displaySlotTypes = tourDemoData ? tourDemoData.slotTypes : slotTypes;
+  const displaySessions = tourDemoData ? tourDemoData.sessions : sessions;
+  const displaySemesters = tourDemoData ? tourDemoData.semesters : semesters;
+  const displayActiveSemester = tourDemoData ? tourDemoData.activeSemester : activeSemester;
+  const displaySettings = tourDemoData ? tourDemoData.settings : settings;
+  const displaySummary = tourDemoData ? tourDemoData.summary : summary;
+  const displaySemesterSummaries = tourDemoData
+    ? tourDemoData.semesterSummaries
+    : semesterSummaries;
+  const displayDailyStatsMap = tourDemoData ? tourDemoData.dailyStatsMap : dailyStatsMap;
+  const displaySessionsByDate = tourDemoData ? tourDemoData.sessionsByDate : sessionsByDate;
+  const displaySubjectMap = tourDemoData ? tourDemoData.subjectMap : subjectMap;
+  const displayStatusMap = tourDemoData ? tourDemoData.statusMap : statusMap;
+  const displaySlotTypeMap = tourDemoData ? tourDemoData.slotTypeMap : slotTypeMap;
 
   const handleChangeView = useCallback((nextView: ViewMode) => {
     setViewMode(nextView);
@@ -170,6 +573,24 @@ export function App() {
 
   const handleSelectSemester = useCallback(
     async (semesterId: string | null) => {
+      if (isTourActive) {
+        setTourDemoRaw((prev) =>
+          prev
+            ? {
+                ...prev,
+                activeSemesterId: semesterId,
+                settings: { ...prev.settings, active_semester_id: semesterId },
+              }
+            : prev
+        );
+        setTourFeedback((prev) => ({
+          ...prev,
+          semesters: semesterId
+            ? 'Filtered back to Sem 4 (Demo) — only sessions inside that term count.'
+            : 'Switched to All time — shows combined attendance across all terms.',
+        }));
+        return;
+      }
       await updateAppSettings({ active_semester_id: semesterId });
       if (!semesterId) return;
       const sem =
@@ -182,11 +603,30 @@ export function App() {
         );
       }
     },
-    [anchorDate, semesters, todayStr]
+    [anchorDate, isTourActive, semesters, todayStr]
   );
 
   const handleEnableSubject = useCallback(
     async (subj: Subject) => {
+      if (isTourActive) {
+        setTourDemoRaw((prev) =>
+          prev
+            ? {
+                ...prev,
+                subjects: prev.subjects.map((s) =>
+                  s.id === subj.id
+                    ? { ...s, disabled_mode: 'none', disabled_from: null }
+                    : s
+                ),
+              }
+            : prev
+        );
+        setTourFeedback((prev) => ({
+          ...prev,
+          subjects: `Re-enabled ${subj.name} — its sessions are included in the % again!`,
+        }));
+        return;
+      }
       const prevMode = subj.disabled_mode;
       const prevFrom = subj.disabled_from;
       await setSubjectDisable(subj.id, 'none', null);
@@ -194,11 +634,30 @@ export function App() {
         setSubjectDisable(subj.id, prevMode, prevFrom)
       );
     },
-    [showUndo]
+    [isTourActive, showUndo]
   );
 
   const handleDisableSubject = useCallback(
     async (subj: Subject) => {
+      if (isTourActive) {
+        setTourDemoRaw((prev) =>
+          prev
+            ? {
+                ...prev,
+                subjects: prev.subjects.map((s) =>
+                  s.id === subj.id
+                    ? { ...s, disabled_mode: 'all', disabled_from: null }
+                    : s
+                ),
+              }
+            : prev
+        );
+        setTourFeedback((prev) => ({
+          ...prev,
+          subjects: `Disabled ${subj.name} — its history is excluded without deleting any sessions. Click again to re-enable.`,
+        }));
+        return;
+      }
       const prevMode = subj.disabled_mode;
       const prevFrom = subj.disabled_from;
       await setSubjectDisable(subj.id, 'all', null);
@@ -206,12 +665,306 @@ export function App() {
         setSubjectDisable(subj.id, prevMode, prevFrom)
       );
     },
-    [showUndo]
+    [isTourActive, showUndo]
   );
 
-  const weekDates = useMemo(
-    () => getWeekDates(anchorDate, settings.week_starts_on),
-    [anchorDate, settings.week_starts_on]
+  const handleAddSubjectAction = useCallback(
+    async (name: string, color?: string, semesterId: string | null = null): Promise<Subject> => {
+      if (!isTourActive || !tourDemoRaw) {
+        return addSubject(name, color, semesterId);
+      }
+      const scopedPool = filterSubjectsBySemester(tourDemoRaw.subjects, semesterId);
+      const chosenColor =
+        color || pickNextSubjectColor(scopedPool, name, tourDemoRaw.statuses);
+      const created: Subject = {
+        id: createId(),
+        name: name.trim(),
+        color: chosenColor,
+        semester_id: semesterId ?? null,
+        disabled_mode: 'none',
+        disabled_from: null,
+        created_at: Date.now(),
+      };
+      setTourDemoRaw((prev) =>
+        prev ? { ...prev, subjects: [...prev.subjects, created] } : prev
+      );
+      return created;
+    },
+    [isTourActive, tourDemoRaw]
+  );
+
+  const handleRenameSubjectAction = useCallback(
+    async (id: string, name: string) => {
+      if (!isTourActive) return renameSubject(id, name);
+      setTourDemoRaw((prev) =>
+        prev
+          ? {
+              ...prev,
+              subjects: prev.subjects.map((s) =>
+                s.id === id ? { ...s, name: name.trim() } : s
+              ),
+            }
+          : prev
+      );
+    },
+    [isTourActive]
+  );
+
+  const handleUpdateSubjectColorAction = useCallback(
+    async (id: string, color: string) => {
+      if (!isTourActive) return updateSubjectColor(id, color);
+      setTourDemoRaw((prev) =>
+        prev
+          ? {
+              ...prev,
+              subjects: prev.subjects.map((s) => (s.id === id ? { ...s, color } : s)),
+            }
+          : prev
+      );
+    },
+    [isTourActive]
+  );
+
+  const handleUpdateSubjectSemesterAction = useCallback(
+    async (id: string, semesterId: string | null) => {
+      if (!isTourActive) return updateSubjectSemester(id, semesterId);
+      setTourDemoRaw((prev) =>
+        prev
+          ? {
+              ...prev,
+              subjects: prev.subjects.map((s) =>
+                s.id === id ? { ...s, semester_id: semesterId ?? null } : s
+              ),
+            }
+          : prev
+      );
+    },
+    [isTourActive]
+  );
+
+  const handleDeleteSubjectAction = useCallback(
+    async (id: string) => {
+      if (!isTourActive) return deleteSubjectAndSessions(id);
+      setTourDemoRaw((prev) =>
+        prev
+          ? {
+              ...prev,
+              subjects: prev.subjects.filter((s) => s.id !== id),
+              sessions: prev.sessions.filter((sess) => sess.subject_id !== id),
+            }
+          : prev
+      );
+    },
+    [isTourActive]
+  );
+
+  const handleSaveStatusAction = useCallback(
+    async (input: Omit<Status, 'id' | 'created_at'> & { id?: string }): Promise<Status> => {
+      if (!isTourActive || !tourDemoRaw) return saveStatus(input);
+      if (input.id) {
+        let updatedStatus: Status | undefined;
+        setTourDemoRaw((prev) =>
+          prev
+            ? {
+                ...prev,
+                statuses: prev.statuses.map((st) => {
+                  if (st.id !== input.id) return st;
+                  updatedStatus = {
+                    ...st,
+                    label: input.label.trim(),
+                    category: input.category,
+                    color: input.color,
+                  };
+                  return updatedStatus;
+                }),
+              }
+            : prev
+        );
+        if (updatedStatus) return updatedStatus;
+      }
+      const created: Status = {
+        id: createId(),
+        label: input.label.trim(),
+        category: input.category,
+        color: input.color,
+        created_at: Date.now(),
+      };
+      setTourDemoRaw((prev) =>
+        prev ? { ...prev, statuses: [...prev.statuses, created] } : prev
+      );
+      return created;
+    },
+    [isTourActive, tourDemoRaw]
+  );
+
+  const handleDeleteStatusAction = useCallback(
+    async (id: string) => {
+      if (!isTourActive) return deleteStatus(id);
+      setTourDemoRaw((prev) =>
+        prev
+          ? {
+              ...prev,
+              statuses: prev.statuses.filter((st) => st.id !== id),
+              sessions: prev.sessions.filter((sess) => sess.status_id !== id),
+            }
+          : prev
+      );
+    },
+    [isTourActive]
+  );
+
+  const handleSaveSlotTypeAction = useCallback(
+    async (
+      input: Omit<SlotType, 'id' | 'created_at'> & { id?: string }
+    ): Promise<SlotType> => {
+      if (!isTourActive || !tourDemoRaw) return saveSlotType(input);
+      const createdOrUpdated: SlotType = {
+        id: input.id ?? createId(),
+        name: input.name.trim(),
+        start_time: input.start_time,
+        end_time: input.end_time,
+        weighting_mode: input.weighting_mode,
+        default_duration_hours: input.default_duration_hours,
+        created_at: Date.now(),
+      };
+      setTourDemoRaw((prev) => {
+        if (!prev) return prev;
+        const exists = Boolean(input.id && prev.slotTypes.some((s) => s.id === input.id));
+        return {
+          ...prev,
+          slotTypes: exists
+            ? prev.slotTypes.map((s) =>
+                s.id === input.id ? { ...s, ...createdOrUpdated, created_at: s.created_at } : s
+              )
+            : [...prev.slotTypes, createdOrUpdated],
+        };
+      });
+      setTourFeedback((prev) => ({
+        ...prev,
+        slots: 'Slot preset updated in demo — notice how slots guide clicking & point defaults!',
+      }));
+      return createdOrUpdated;
+    },
+    [isTourActive, tourDemoRaw]
+  );
+
+  const handleDeleteSlotTypeAction = useCallback(
+    async (id: string) => {
+      if (!isTourActive) return deleteSlotType(id);
+      setTourDemoRaw((prev) =>
+        prev
+          ? {
+              ...prev,
+              slotTypes: prev.slotTypes.filter((s) => s.id !== id),
+              sessions: prev.sessions.map((sess) =>
+                sess.slot_type_id === id ? { ...sess, slot_type_id: null } : sess
+              ),
+            }
+          : prev
+      );
+    },
+    [isTourActive]
+  );
+
+  const handleSaveSemesterAction = useCallback(
+    async (
+      input: Omit<Semester, 'id' | 'created_at'> & { id?: string }
+    ): Promise<Semester> => {
+      if (!isTourActive) return saveSemester(input);
+      const createdOrUpdated: Semester = {
+        id: input.id ?? createId(),
+        name: input.name.trim(),
+        start_date: input.start_date,
+        end_date: input.end_date,
+        created_at: Date.now(),
+      };
+      setTourDemoRaw((prev) => {
+        if (!prev) return prev;
+        const exists = Boolean(input.id && prev.semesters.some((s) => s.id === input.id));
+        return {
+          ...prev,
+          semesters: exists
+            ? prev.semesters.map((s) =>
+                s.id === input.id ? { ...s, ...createdOrUpdated, created_at: s.created_at } : s
+              )
+            : [...prev.semesters, createdOrUpdated],
+        };
+      });
+      return createdOrUpdated;
+    },
+    [isTourActive]
+  );
+
+  const handleDeleteSemesterAction = useCallback(
+    async (id: string) => {
+      if (!isTourActive) return deleteSemester(id);
+      setTourDemoRaw((prev) =>
+        prev
+          ? {
+              ...prev,
+              semesters: prev.semesters.filter((s) => s.id !== id),
+              subjects: prev.subjects.map((subj) =>
+                subj.semester_id === id ? { ...subj, semester_id: null } : subj
+              ),
+              activeSemesterId:
+                prev.activeSemesterId === id ? null : prev.activeSemesterId,
+            }
+          : prev
+      );
+    },
+    [isTourActive]
+  );
+
+  const handleUpdateSettingsAction = useCallback(
+    async (patch: Partial<AppSettings>) => {
+      if (!isTourActive) return updateAppSettings(patch);
+      setTourDemoRaw((prev) =>
+        prev ? { ...prev, settings: { ...prev.settings, ...patch, id: 'default' } } : prev
+      );
+    },
+    [isTourActive]
+  );
+
+  const saveDemoSession = useCallback(
+    (input: Omit<Session, 'id' | 'created_at' | 'updated_at'> & { id?: string }): Session => {
+      const now = Date.now();
+      const saved: Session = {
+        id: input.id ?? createId(),
+        date: input.date,
+        start_time: input.start_time,
+        end_time: input.end_time,
+        slot_type_id: input.slot_type_id ?? null,
+        subject_id: input.subject_id,
+        status_id: input.status_id,
+        points: input.points,
+        note: input.note?.trim() || undefined,
+        created_at: now,
+        updated_at: now,
+      };
+      setTourDemoRaw((prev) => {
+        if (!prev) return prev;
+        const existing = input.id
+          ? prev.sessions.find((s) => s.id === input.id)
+          : undefined;
+        return {
+          ...prev,
+          sessions: existing
+            ? prev.sessions.map((s) =>
+                s.id === input.id
+                  ? { ...s, ...saved, created_at: s.created_at }
+                  : s
+              )
+            : [...prev.sessions, saved],
+        };
+      });
+      setTourFeedback((prev) => ({
+        ...prev,
+        timeline:
+          'Nice! Your demo class was logged on the timeline and updated the percentages.',
+      }));
+      return saved;
+    },
+    []
   );
 
   const handleDraftChange = useCallback((draft: TimelineDraftSelection) => {
@@ -269,9 +1022,9 @@ export function App() {
     }: TimelineSessionUpdateRequest) => {
       const previousSnapshot = { ...session };
       const previousSlot = session.slot_type_id
-        ? slotTypeMap.get(session.slot_type_id)
+        ? displaySlotTypeMap.get(session.slot_type_id)
         : undefined;
-      const matchedSlot = slotTypes.find(
+      const matchedSlot = displaySlotTypes.find(
         (sl) => sl.start_time === start_time && sl.end_time === end_time
       );
       const nextPoints = computePointsAfterSessionUpdate(
@@ -289,6 +1042,21 @@ export function App() {
             start_time === session.start_time &&
             end_time === session.end_time));
       const nextSlotId = matchedSlot?.id ?? (keepPreviousSlot ? previousSlot.id : null);
+
+      if (isTourActive) {
+        saveDemoSession({
+          id: mode === 'duplicate' ? undefined : session.id,
+          date,
+          start_time,
+          end_time,
+          slot_type_id: nextSlotId,
+          subject_id: session.subject_id,
+          status_id: session.status_id,
+          points: nextPoints,
+          note: session.note,
+        });
+        return;
+      }
 
       if (mode === 'duplicate') {
         const created = await saveSession({
@@ -325,12 +1093,12 @@ export function App() {
           : `Session updated to ${start_time}–${end_time}`;
       showUndo(label, () => restoreSession(previousSnapshot));
     },
-    [showUndo, slotTypeMap, slotTypes]
+    [displaySlotTypeMap, displaySlotTypes, isTourActive, saveDemoSession, showUndo]
   );
 
   const openQuickCreate = useCallback(
     (targetDateStr = formatLocalDate(anchorDate)) => {
-      const firstSlot = slotTypes[0];
+      const firstSlot = displaySlotTypes[0];
       const start_time = firstSlot ? firstSlot.start_time : '09:00';
       const end_time = firstSlot ? firstSlot.end_time : '10:00';
       setDraftSelection({ date: targetDateStr, start_time, end_time });
@@ -348,7 +1116,7 @@ export function App() {
         },
       });
     },
-    [anchorDate, slotTypes]
+    [anchorDate, displaySlotTypes]
   );
 
   // Google Calendar-style keyboard shortcuts
@@ -357,7 +1125,7 @@ export function App() {
       const activeEl = document.activeElement as HTMLElement | null;
       const focusedSessionId = activeEl?.dataset?.sessionId;
       const focusedSession = focusedSessionId
-        ? sessions.find((s) => s.id === focusedSessionId)
+        ? displaySessions.find((s) => s.id === focusedSessionId)
         : undefined;
 
       const hasOpenModalOrPopover = Boolean(
@@ -366,7 +1134,9 @@ export function App() {
           backupOpen ||
           cloudSyncOpen ||
           shortcutsOpen ||
-          goToDateOpen
+          goToDateOpen ||
+          welcomeOpen ||
+          tourState.open
       );
 
       const action = resolveGlobalShortcut(e, {
@@ -380,7 +1150,14 @@ export function App() {
 
       switch (action) {
         case 'DISMISS':
-          if (shortcutsOpen) {
+          if (popoverState) {
+            e.preventDefault();
+            setPopoverState(null);
+            setDraftSelection(null);
+          } else if (manageState.open) {
+            e.preventDefault();
+            setManageState((s) => ({ ...s, open: false }));
+          } else if (shortcutsOpen) {
             e.preventDefault();
             setShortcutsOpen(false);
           } else if (goToDateOpen) {
@@ -392,13 +1169,12 @@ export function App() {
           } else if (backupOpen) {
             e.preventDefault();
             setBackupOpen(false);
-          } else if (manageState.open) {
+          } else if (tourState.open) {
             e.preventDefault();
-            setManageState((s) => ({ ...s, open: false }));
-          } else if (popoverState) {
+            closeTour();
+          } else if (welcomeOpen) {
             e.preventDefault();
-            setPopoverState(null);
-            setDraftSelection(null);
+            dismissOnboarding();
           }
           break;
 
@@ -491,10 +1267,21 @@ export function App() {
         case 'DELETE_FOCUSED_SESSION':
           if (focusedSession) {
             e.preventDefault();
-            const snapshot = { ...focusedSession };
-            void deleteSession(focusedSession.id).then(() => {
-              showUndo('Session deleted', () => restoreSession(snapshot));
-            });
+            if (isTourActive) {
+              setTourDemoRaw((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      sessions: prev.sessions.filter((s) => s.id !== focusedSession.id),
+                    }
+                  : prev
+              );
+            } else {
+              const snapshot = { ...focusedSession };
+              void deleteSession(focusedSession.id).then(() => {
+                showUndo('Session deleted', () => restoreSession(snapshot));
+              });
+            }
           }
           break;
       }
@@ -505,19 +1292,24 @@ export function App() {
   }, [
     anchorDate,
     backupOpen,
+    closeTour,
     cloudSyncOpen,
+    dismissOnboarding,
+    displaySessions,
     goToDateOpen,
     handleChangeView,
     handleNextPeriod,
     handlePrevPeriod,
     handleToday,
+    isTourActive,
     manageState.open,
     openQuickCreate,
     popoverState,
-    sessions,
     shortcutsOpen,
     showUndo,
+    tourState.open,
     undoToast,
+    welcomeOpen,
   ]);
 
   return (
@@ -529,15 +1321,19 @@ export function App() {
         viewMode={viewMode}
         sidebarOpen={sidebarOpen}
         fileSync={fileSync}
-        onToggleSidebar={() =>
+        onToggleSidebar={() => {
+          if (tourState.open && tourSteps[tourState.stepIndex]?.id === 'menu') {
+            handleTourStepChange(tourState.stepIndex + 1);
+            return;
+          }
           setSidebarOpen((v) => {
             const next = !v;
             if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
               desktopSidebarPrefRef.current = next;
             }
             return next;
-          })
-        }
+          });
+        }}
         onToday={handleToday}
         onPrevPeriod={handlePrevPeriod}
         onNextPeriod={handleNextPeriod}
@@ -545,6 +1341,7 @@ export function App() {
         onOpenSettings={() => setManageState({ open: true, tab: 'slots' })}
         onOpenBackup={() => setBackupOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        onOpenTour={startTour}
         onRetryFileSync={() => void retryFileSync()}
         onOpenSyncModal={() => setCloudSyncOpen(true)}
       />
@@ -554,13 +1351,13 @@ export function App() {
           open={sidebarOpen}
           anchorDate={anchorDate}
           todayStr={todayStr}
-          weekStartsOn={settings.week_starts_on}
-          targetPercentage={settings.target_percentage}
-          subjects={visibleSubjects}
-          statuses={statuses}
-          semesters={semesters}
-          activeSemester={activeSemester}
-          summary={summary}
+          weekStartsOn={displaySettings.week_starts_on}
+          targetPercentage={displaySettings.target_percentage}
+          subjects={displayVisibleSubjects}
+          statuses={displayStatuses}
+          semesters={displaySemesters}
+          activeSemester={displayActiveSemester}
+          summary={displaySummary}
           fileSync={fileSync}
           onCloseMobile={() => {
             if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -577,9 +1374,13 @@ export function App() {
           }}
           onQuickCreate={() => openQuickCreate(todayStr)}
           onAddSubject={async (name) => {
-            await addSubject(name, undefined, activeSemester?.id ?? null);
+            await handleAddSubjectAction(
+              name,
+              undefined,
+              displayActiveSemester?.id ?? null
+            );
           }}
-          onUpdateSubjectColor={updateSubjectColor}
+          onUpdateSubjectColor={handleUpdateSubjectColorAction}
           onRequestDisableSubject={(subj) => void handleDisableSubject(subj)}
           onEnableSubject={handleEnableSubject}
           onSelectSemester={handleSelectSemester}
@@ -587,7 +1388,14 @@ export function App() {
           onOpenSettings={() => setManageState({ open: true, tab: 'slots' })}
           onOpenBackup={() => setBackupOpen(true)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenTour={startTour}
           onOpenSyncModal={() => setCloudSyncOpen(true)}
+          onApplyStarterSubjects={async () => {
+            await handleApplyStarterSubjects();
+          }}
+          onApplyStarterStatuses={async () => {
+            await handleApplyStarterStatuses();
+          }}
         />
 
         <main className="flex-1 min-w-0 min-h-0 flex flex-col">
@@ -595,13 +1403,13 @@ export function App() {
             <HorizontalTimeline
               weekDates={weekDates}
               todayStr={todayStr}
-              timelineStartHour={settings.timeline_start_hour}
-              timelineEndHour={settings.timeline_end_hour}
-              sessionsByDate={sessionsByDate}
-              subjectMap={subjectMap}
-              statusMap={statusMap}
-              slotTypes={slotTypes}
-              activeSemester={activeSemester}
+              timelineStartHour={displaySettings.timeline_start_hour}
+              timelineEndHour={displaySettings.timeline_end_hour}
+              sessionsByDate={displaySessionsByDate}
+              subjectMap={displaySubjectMap}
+              statusMap={displayStatusMap}
+              slotTypes={displaySlotTypes}
+              activeSemester={displayActiveSemester}
               draftSelection={popoverState?.mode === 'create' ? draftSelection : null}
               editingSessionId={
                 popoverState?.mode === 'edit' ? popoverState.session?.id ?? null : null
@@ -620,14 +1428,14 @@ export function App() {
             <MonthView
               anchorDate={anchorDate}
               todayStr={todayStr}
-              weekStartsOn={settings.week_starts_on}
-              targetPercentage={settings.target_percentage}
-              sessionsByDate={sessionsByDate}
-              dailyStatsMap={dailyStatsMap}
-              subjectMap={subjectMap}
-              statusMap={statusMap}
-              slotTypes={slotTypes}
-              activeSemester={activeSemester}
+              weekStartsOn={displaySettings.week_starts_on}
+              targetPercentage={displaySettings.target_percentage}
+              sessionsByDate={displaySessionsByDate}
+              dailyStatsMap={displayDailyStatsMap}
+              subjectMap={displaySubjectMap}
+              statusMap={displayStatusMap}
+              slotTypes={displaySlotTypes}
+              activeSemester={displayActiveSemester}
               editingSessionId={
                 popoverState?.mode === 'edit' ? popoverState.session?.id ?? null : null
               }
@@ -644,12 +1452,12 @@ export function App() {
             />
           ) : (
             <DashboardView
-              summary={summary}
+              summary={displaySummary}
               todayStr={todayStr}
-              targetPercentage={settings.target_percentage}
-              semesters={semesters}
-              activeSemester={activeSemester}
-              semesterSummaries={semesterSummaries}
+              targetPercentage={displaySettings.target_percentage}
+              semesters={displaySemesters}
+              activeSemester={displayActiveSemester}
+              semesterSummaries={displaySemesterSummaries}
               onSelectSemester={handleSelectSemester}
               onOpenManageSemesters={() =>
                 setManageState({ open: true, tab: 'semesters' })
@@ -660,6 +1468,8 @@ export function App() {
                 setManageState({ open: true, tab: 'subjects' })
               }
               onQuickLog={() => openQuickCreate(todayStr)}
+              onApplyStarter={() => handleApplyStarterSetup()}
+              tourBottomPadding={isTourActive}
             />
           )}
         </main>
@@ -682,13 +1492,13 @@ export function App() {
       <SessionPopover
         state={popoverState}
         todayStr={todayStr}
-        weekStartsOn={settings.week_starts_on}
-        subjects={subjects}
-        statuses={statuses}
-        slotTypes={slotTypes}
-        semesters={semesters}
-        activeSemester={activeSemester}
-        existingSessions={sessions}
+        weekStartsOn={displaySettings.week_starts_on}
+        subjects={displaySubjects}
+        statuses={displayStatuses}
+        slotTypes={displaySlotTypes}
+        semesters={displaySemesters}
+        activeSemester={displayActiveSemester}
+        existingSessions={displaySessions}
         onClose={() => {
           setPopoverState(null);
           setDraftSelection(null);
@@ -696,6 +1506,20 @@ export function App() {
         onDraftChange={handleDraftChange}
         onSave={async (payload) => {
           const { isDuplicate, ...sessionInput } = payload;
+          if (isTourActive) {
+            saveDemoSession({
+              id: isDuplicate ? undefined : sessionInput.id,
+              date: sessionInput.date,
+              start_time: sessionInput.start_time,
+              end_time: sessionInput.end_time,
+              slot_type_id: sessionInput.slot_type_id,
+              subject_id: sessionInput.subject_id,
+              status_id: sessionInput.status_id,
+              points: sessionInput.points,
+              note: sessionInput.note,
+            });
+            return;
+          }
           const existing =
             sessionInput.id !== undefined
               ? sessions.find((s) => s.id === sessionInput.id)
@@ -715,6 +1539,48 @@ export function App() {
         }}
         onSaveRecurring={async (payload) => {
           const { anchorId, dates, rule, ...baseInput } = payload;
+          if (isTourActive) {
+            const recurrenceId = createId();
+            const now = Date.now();
+            setTourDemoRaw((prev) => {
+              if (!prev) return prev;
+              const nextSessions = prev.sessions.map((s) =>
+                anchorId && s.id === anchorId
+                  ? {
+                      ...s,
+                      ...baseInput,
+                      recurrence_id: recurrenceId,
+                      recurrence_rule: rule,
+                      updated_at: now,
+                    }
+                  : s
+              );
+              const extraDates = anchorId
+                ? dates.filter((d) => d !== baseInput.date)
+                : dates;
+              const added: Session[] = extraDates.map((d, idx) => ({
+                id: createId(),
+                date: d,
+                start_time: baseInput.start_time,
+                end_time: baseInput.end_time,
+                slot_type_id: baseInput.slot_type_id ?? null,
+                subject_id: baseInput.subject_id,
+                status_id: baseInput.status_id,
+                points: baseInput.points,
+                note: baseInput.note?.trim() || undefined,
+                recurrence_id: recurrenceId,
+                recurrence_rule: rule,
+                created_at: now + idx,
+                updated_at: now + idx,
+              }));
+              return { ...prev, sessions: [...nextSessions, ...added] };
+            });
+            setTourFeedback((prev) => ({
+              ...prev,
+              timeline: 'Logged repeating demo sessions on the timeline!',
+            }));
+            return;
+          }
           const { created, updatedAnchorPrevious } = await saveRecurringSessions(
             { ...baseInput, id: anchorId },
             dates,
@@ -732,7 +1598,47 @@ export function App() {
             }
           );
         }}
-        onUpdateRecurring={async (targetSession, patch, scope) => {
+        onUpdateRecurring={async (
+          targetSession: Session,
+          patch: Omit<Session, 'id' | 'created_at' | 'updated_at'>,
+          scope: RecurrenceScope
+        ) => {
+          if (isTourActive) {
+            const now = Date.now();
+            setTourDemoRaw((prev) => {
+              if (!prev) return prev;
+              if (scope === 'single' || !targetSession.recurrence_id) {
+                return {
+                  ...prev,
+                  sessions: prev.sessions.map((s) =>
+                    s.id === targetSession.id ? { ...s, ...patch, updated_at: now } : s
+                  ),
+                };
+              }
+              return {
+                ...prev,
+                sessions: prev.sessions.map((s) => {
+                  const matches =
+                    s.recurrence_id === targetSession.recurrence_id &&
+                    (scope === 'all' || s.date >= targetSession.date);
+                  return matches
+                    ? {
+                        ...s,
+                        start_time: patch.start_time,
+                        end_time: patch.end_time,
+                        slot_type_id: patch.slot_type_id ?? null,
+                        subject_id: patch.subject_id,
+                        status_id: patch.status_id,
+                        points: patch.points,
+                        note: patch.note,
+                        updated_at: now,
+                      }
+                    : s;
+                }),
+              };
+            });
+            return;
+          }
           const { previous, updatedCount } = await updateRecurringSessions(
             targetSession,
             patch,
@@ -746,12 +1652,75 @@ export function App() {
           );
         }}
         onReconcileRecurring={async (
-          targetSession,
-          patch,
-          nextRule,
-          scope,
-          targetSemester
+          targetSession: Session,
+          patch: Omit<Session, 'id' | 'created_at' | 'updated_at'>,
+          nextRule: RecurrenceRule | null,
+          scope: RecurrenceScope,
+          targetSemester: Semester | null
         ) => {
+          if (isTourActive) {
+            const seriesId = targetSession.recurrence_id;
+            if (!seriesId) return;
+            const now = Date.now();
+            setTourDemoRaw((prev) => {
+              if (!prev) return prev;
+              const seriesSessions = prev.sessions.filter(
+                (s) => s.recurrence_id === seriesId
+              );
+              const hasEarlier = seriesSessions.some(
+                (s) => s.date < targetSession.date
+              );
+              const nextRecurrenceId =
+                nextRule === null
+                  ? null
+                  : scope === 'following' && hasEarlier
+                    ? createId()
+                    : seriesId;
+              const otherSessions = prev.sessions.filter(
+                (s) =>
+                  s.recurrence_id !== seriesId ||
+                  (scope === 'following' && s.date < targetSession.date)
+              );
+              const plan = planSeriesReconciliation({
+                seriesSessions,
+                otherSessions,
+                targetSession,
+                patch,
+                nextRule,
+                nextRecurrenceId,
+                scope,
+                targetSemester,
+                nowMs: now,
+              });
+              const deleteSet = new Set(plan.toDeleteIds);
+              const updateMap = new Map(plan.toUpdate.map((u) => [u.id, u]));
+              const inserted: Session[] = plan.datesToInsert.map((d, idx) => ({
+                id: createId(),
+                date: d,
+                start_time: patch.start_time,
+                end_time: patch.end_time,
+                slot_type_id: patch.slot_type_id ?? null,
+                subject_id: patch.subject_id,
+                status_id: patch.status_id,
+                points: patch.points,
+                note: patch.note?.trim() || undefined,
+                recurrence_id: nextRecurrenceId,
+                recurrence_rule: nextRule,
+                created_at: now + idx,
+                updated_at: now + idx,
+              }));
+              return {
+                ...prev,
+                sessions: [
+                  ...prev.sessions
+                    .filter((s) => !deleteSet.has(s.id))
+                    .map((s) => updateMap.get(s.id) ?? s),
+                  ...inserted,
+                ],
+              };
+            });
+            return;
+          }
           const { previousSnapshots, createdIds, resultingCount } =
             await reconcileRecurringSeries({
               targetSession,
@@ -776,6 +1745,14 @@ export function App() {
           );
         }}
         onDelete={async (id) => {
+          if (isTourActive) {
+            setTourDemoRaw((prev) =>
+              prev
+                ? { ...prev, sessions: prev.sessions.filter((s) => s.id !== id) }
+                : prev
+            );
+            return;
+          }
           const existing = sessions.find((s) => s.id === id);
           await deleteSession(id);
           if (existing) {
@@ -784,6 +1761,27 @@ export function App() {
           }
         }}
         onDeleteRecurring={async (targetSession, scope) => {
+          if (isTourActive) {
+            setTourDemoRaw((prev) => {
+              if (!prev) return prev;
+              if (scope === 'single' || !targetSession.recurrence_id) {
+                return {
+                  ...prev,
+                  sessions: prev.sessions.filter((s) => s.id !== targetSession.id),
+                };
+              }
+              return {
+                ...prev,
+                sessions: prev.sessions.filter((s) => {
+                  const matches =
+                    s.recurrence_id === targetSession.recurrence_id &&
+                    (scope === 'all' || s.date >= targetSession.date);
+                  return !matches;
+                }),
+              };
+            });
+            return;
+          }
           const deleted = await deleteRecurringSessions(targetSession, scope);
           showUndo(
             deleted.length === 1
@@ -792,8 +1790,12 @@ export function App() {
             () => restoreSessions(deleted)
           );
         }}
-        onQuickCreateSubject={addSubject}
-        onQuickCreateStatus={saveStatus}
+        onQuickCreateSubject={handleAddSubjectAction}
+        onQuickCreateStatus={handleSaveStatusAction}
+        onQuickCreateStarterSubjects={(semesterId) =>
+          handleApplyStarterSubjects(semesterId)
+        }
+        onQuickCreateStarterStatuses={handleApplyStarterStatuses}
       />
 
       {/* Slot Types, Statuses, Subjects, Semesters & Preferences Modal */}
@@ -801,28 +1803,34 @@ export function App() {
         open={manageState.open}
         initialTab={manageState.tab}
         todayStr={todayStr}
-        subjects={subjects}
-        statuses={statuses}
-        slotTypes={slotTypes}
-        semesters={semesters}
-        activeSemesterId={activeSemester?.id ?? null}
-        settings={settings}
+        subjects={displaySubjects}
+        statuses={displayStatuses}
+        slotTypes={displaySlotTypes}
+        semesters={displaySemesters}
+        activeSemesterId={displayActiveSemester?.id ?? null}
+        settings={displaySettings}
         onClose={() => setManageState((s) => ({ ...s, open: false }))}
-        onSaveSlotType={saveSlotType}
-        onDeleteSlotType={deleteSlotType}
-        onSaveStatus={saveStatus}
-        onDeleteStatus={deleteStatus}
-        onAddSubject={addSubject}
-        onRenameSubject={renameSubject}
-        onUpdateSubjectColor={updateSubjectColor}
-        onUpdateSubjectSemester={updateSubjectSemester}
-        onDeleteSubject={deleteSubjectAndSessions}
+        onSaveSlotType={handleSaveSlotTypeAction}
+        onDeleteSlotType={handleDeleteSlotTypeAction}
+        onSaveStatus={handleSaveStatusAction}
+        onDeleteStatus={handleDeleteStatusAction}
+        onAddSubject={handleAddSubjectAction}
+        onRenameSubject={handleRenameSubjectAction}
+        onUpdateSubjectColor={handleUpdateSubjectColorAction}
+        onUpdateSubjectSemester={handleUpdateSubjectSemesterAction}
+        onDeleteSubject={handleDeleteSubjectAction}
         onRequestDisableSubject={(subj) => void handleDisableSubject(subj)}
         onEnableSubject={handleEnableSubject}
-        onSaveSemester={saveSemester}
-        onDeleteSemester={deleteSemester}
+        onSaveSemester={handleSaveSemesterAction}
+        onDeleteSemester={handleDeleteSemesterAction}
         onSelectSemester={handleSelectSemester}
-        onUpdateSettings={updateAppSettings}
+        onUpdateSettings={handleUpdateSettingsAction}
+        onApplyStarterSubjects={async () => {
+          await handleApplyStarterSubjects();
+        }}
+        onApplyStarterStatuses={async () => {
+          await handleApplyStarterStatuses();
+        }}
       />
 
       {/* JSON & CSV Backup Modal */}
@@ -862,6 +1870,28 @@ export function App() {
       <ShortcutsModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
+        onOpenTour={startTour}
+      />
+
+      {/* First-Time Quick Start / Post-Tour Choice Card */}
+      <OnboardingWelcomeCard
+        open={welcomeOpen}
+        variant={welcomeVariant}
+        onApplyStarter={handleApplyStarterSetup}
+        onStartTour={startTour}
+        onDismissBlank={dismissOnboarding}
+      />
+
+      {/* 6-Step Guided App Tour (with ephemeral interactive demo data) */}
+      <AppTourOverlay
+        open={tourState.open}
+        steps={tourSteps}
+        stepIndex={Math.min(tourState.stepIndex, tourSteps.length - 1)}
+        isBlankWorkspace={isBlankWorkspace}
+        subDialogOpen={Boolean(popoverState || manageState.open)}
+        onStepChange={handleTourStepChange}
+        onClose={() => closeTour()}
+        onComplete={handleCompleteTour}
       />
 
       {/* Google Calendar-style bottom Undo snackbar */}

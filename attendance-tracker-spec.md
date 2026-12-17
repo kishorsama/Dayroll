@@ -62,7 +62,7 @@ Overall % = Σ(points where status = ATTENDED, and session is not excluded by su
 ## 5. Data Model & Architecture
 
 - **Architecture:** Local-First PC App & PWA (React + TypeScript + Vite + Tailwind CSS + Dexie.js / IndexedDB + `vite-plugin-pwa`), auto-saving to `data/attendance.json` via local Node server (`npm run dev` / `npm start`) with IndexedDB cache and JSON/CSV export/import.
-- **Zero initial setup:** Starts clean with no forced onboarding wizard and no dummy sample data. Subjects, Statuses, and Slot Types can be created directly from the sidebar, settings, or inline while logging a session.
+- **Opt-in starter template & quick tour:** Starts clean with no forced onboarding wizard and no persisted dummy data. First-time users on a blank workspace see a non-blocking Quick Start card offering a 1-click starter template (`DBMS`, `ML`, `IOT` + `Present` [`ATTENDED`], `Absent` [`HELD_NOT_ATTENDED`], `Off` [`EXCLUDED`]) and a replayable 6-step guided tour (rendered with an isolated, in-memory demo preview across Timeline, Subjects, Statuses, Slot Presets, Semesters, and Summary, followed by a starter-setup vs. blank-canvas choice). Subjects, Statuses, and Slot Types can also be created directly from the sidebar, settings, or inline while logging a session.
 
 ### `Subject`
 | Field          | Type    | Notes                                                        |
@@ -133,7 +133,7 @@ Overall % = Σ(points where status = ATTENDED, and session is not excluded by su
   one of the 3 categories.
 - No timetable "versioning" system — the user logs what actually happened on the timeline.
 - No nudges/reminders required for missed logging days (acceptable to backfill anytime).
-- No initial onboarding wizard or dummy seed data — clean blank calendar start.
+- No initial forced wizard or dummy sample sessions — clean blank calendar start with optional opt-in starter subjects/statuses and replayable tour.
 
 ## 8. Future Considerations (not yet built by default)
 

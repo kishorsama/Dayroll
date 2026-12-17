@@ -2,6 +2,7 @@ import { webcrypto } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   createSessionCookieHeader,
+  ensureUsersTable,
   type D1DatabaseLike,
   type D1PreparedStatementLike,
 } from './auth';
@@ -16,11 +17,24 @@ beforeAll(() => {
   }
 });
 
-function createMockDataD1(): D1DatabaseLike {
+const TEST_SECRET = 'test-signing-secret-with-at-least-32-bytes';
+
+function createMockDataD1(): D1DatabaseLike & {
+  seedUser: (user: { id: string; username: string; displayName: string }) => void;
+} {
   let tableReady = false;
+  let authReady = false;
   const rows = new Map<
     string,
     { user_id: string; payload: string; updated_at: string }
+  >();
+  const users = new Map<
+    string,
+    { id: string; username: string; email: string | null; display_name: string; password_hash: string | null }
+  >();
+  const sessions = new Map<
+    string,
+    { id: string; user_id: string; expires_at: number; created_at: string }
   >();
 
   const makeStmt = (
@@ -31,6 +45,22 @@ function createMockDataD1(): D1DatabaseLike {
       return makeStmt(query, values);
     },
     async first<T>() {
+      if (query.includes('FROM auth_sessions')) {
+        if (!authReady) throw new Error('no such table: auth_sessions');
+        const [sid, uid] = bound as [string, string];
+        const s = sessions.get(sid);
+        if (!s || s.user_id !== uid) return null;
+        const u = users.get(uid);
+        if (!u) return null;
+        return {
+          id: u.id,
+          username: u.username,
+          email: u.email,
+          display_name: u.display_name,
+          password_hash: u.password_hash,
+          expires_at: s.expires_at,
+        } as unknown as T;
+      }
       if (!tableReady) throw new Error('no such table: user_attendance');
       const userId = String(bound[0] ?? '');
       const row = rows.get(userId);
@@ -39,6 +69,29 @@ function createMockDataD1(): D1DatabaseLike {
         : null) as T | null;
     },
     async run() {
+      if (query.includes('CREATE TABLE IF NOT EXISTS users')) {
+        authReady = true;
+        return { success: true };
+      }
+      if (
+        query.includes('CREATE TABLE IF NOT EXISTS recovery_codes') ||
+        query.includes('CREATE TABLE IF NOT EXISTS auth_sessions') ||
+        query.includes('CREATE TABLE IF NOT EXISTS auth_rate_limits')
+      ) {
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM auth_sessions WHERE user_id = ? AND expires_at <=')) {
+        const [uid, cutoff] = bound as [string, number];
+        for (const [sid, s] of sessions.entries()) {
+          if (s.user_id === uid && s.expires_at <= cutoff) sessions.delete(sid);
+        }
+        return { success: true };
+      }
+      if (query.includes('INSERT INTO auth_sessions')) {
+        const [id, userId, expiresAt, createdAt] = bound as [string, string, number, string];
+        sessions.set(id, { id, user_id: userId, expires_at: expiresAt, created_at: createdAt });
+        return { success: true };
+      }
       if (query.includes('CREATE TABLE IF NOT EXISTS user_attendance')) {
         tableReady = true;
         return { success: true };
@@ -54,6 +107,15 @@ function createMockDataD1(): D1DatabaseLike {
 
   return {
     prepare: (query: string) => makeStmt(query),
+    seedUser(u) {
+      users.set(u.id, {
+        id: u.id,
+        username: u.username,
+        email: null,
+        display_name: u.displayName,
+        password_hash: 'hash',
+      });
+    },
   };
 }
 
@@ -84,25 +146,25 @@ const makePayload = (subjectName: string) => ({
 });
 
 describe('Cloudflare D1 multi-user /api/data handler', () => {
-  it('returns 503 when DB binding or AUTH_SECRET is missing', async () => {
+  it('returns 503 when DB binding or valid AUTH_SECRET is missing', async () => {
     const noDb = await onRequest({
       request: new Request('https://example.workers.dev/api/data'),
-      env: { AUTH_SECRET: 'secret123' },
+      env: { AUTH_SECRET: TEST_SECRET },
     });
     expect(noDb.status).toBe(503);
 
-    const noSecret = await onRequest({
+    const shortSecret = await onRequest({
       request: new Request('https://example.workers.dev/api/data'),
-      env: { DB: createMockDataD1(), AUTH_SECRET: '   ' },
+      env: { DB: createMockDataD1(), AUTH_SECRET: 'too-short' },
     });
-    expect(noSecret.status).toBe(503);
+    expect(shortSecret.status).toBe(503);
   });
 
   it('rejects unauthenticated requests with 401 and googleEnabled hint', async () => {
     const db = createMockDataD1();
     const env = {
       DB: db,
-      AUTH_SECRET: 'secret123',
+      AUTH_SECRET: TEST_SECRET,
       GOOGLE_CLIENT_ID: 'gid',
       GOOGLE_CLIENT_SECRET: 'gsec',
     };
@@ -118,32 +180,55 @@ describe('Cloudflare D1 multi-user /api/data handler', () => {
     });
   });
 
-  it('isolates data strictly per authenticated user', async () => {
+  it('isolates data strictly per authenticated user and checks same-origin CSRF directly', async () => {
     const db = createMockDataD1();
-    const secret = 'secret123';
-    const env = { DB: db, AUTH_SECRET: secret };
+    await ensureUsersTable(db);
+    db.seedUser({ id: 'user-a', username: 'alice', displayName: 'Alice' });
+    db.seedUser({ id: 'user-b', username: 'bob', displayName: 'Bob' });
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
 
     const cookieA = (
       await createSessionCookieHeader(
         { id: 'user-a', username: 'alice', email: null, displayName: 'Alice' },
-        secret,
-        true
+        TEST_SECRET,
+        true,
+        db
       )
     ).split(';')[0];
 
     const cookieB = (
       await createSessionCookieHeader(
         { id: 'user-b', username: 'bob', email: null, displayName: 'Bob' },
-        secret,
-        true
+        TEST_SECRET,
+        true,
+        db
       )
     ).split(';')[0];
+
+    // Cross-origin PUT blocked directly inside handler too (Pages Function defense-in-depth)
+    const crossOriginPut = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
+        method: 'PUT',
+        headers: {
+          Cookie: cookieA,
+          Origin: 'https://evil.example',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(makePayload('DBMS')),
+      }),
+      env,
+    });
+    expect(crossOriginPut.status).toBe(403);
 
     // User A saves DBMS
     const putA = await onRequest({
       request: new Request('https://example.workers.dev/api/data', {
         method: 'PUT',
-        headers: { Cookie: cookieA, 'Content-Type': 'application/json' },
+        headers: {
+          Cookie: cookieA,
+          Origin: 'https://example.workers.dev',
+          'Content-Type': 'application/json',
+        },
         body: JSON.stringify(makePayload('DBMS')),
       }),
       env,
@@ -168,7 +253,11 @@ describe('Cloudflare D1 multi-user /api/data handler', () => {
     const putB = await onRequest({
       request: new Request('https://example.workers.dev/api/data', {
         method: 'PUT',
-        headers: { Cookie: cookieB, 'Content-Type': 'application/json' },
+        headers: {
+          Cookie: cookieB,
+          Origin: 'https://example.workers.dev',
+          'Content-Type': 'application/json',
+        },
         body: JSON.stringify(makePayload('Networks')),
       }),
       env,
@@ -203,22 +292,42 @@ describe('Cloudflare D1 multi-user /api/data handler', () => {
     expect(jsonB.data.subjects[0].name).toBe('Networks');
   });
 
-  it('rejects malformed JSON, invalid schemas, >2MB payloads, and unsupported methods', async () => {
+  it('rejects non-JSON Content-Type, malformed JSON, invalid element schemas, >2MB payloads, and unsupported methods', async () => {
     const db = createMockDataD1();
-    const secret = 'secret123';
-    const env = { DB: db, AUTH_SECRET: secret };
+    await ensureUsersTable(db);
+    db.seedUser({ id: 'user-a', username: 'alice', displayName: 'Alice' });
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
     const cookie = (
       await createSessionCookieHeader(
         { id: 'user-a', username: 'alice', email: null, displayName: 'Alice' },
-        secret,
-        true
+        TEST_SECRET,
+        true,
+        db
       )
     ).split(';')[0];
+
+    const badCt = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
+        method: 'PUT',
+        headers: {
+          Cookie: cookie,
+          Origin: 'https://example.workers.dev',
+          'Content-Type': 'text/plain',
+        },
+        body: JSON.stringify(makePayload('OS')),
+      }),
+      env,
+    });
+    expect(badCt.status).toBe(415);
 
     const badJson = await onRequest({
       request: new Request('https://example.workers.dev/api/data', {
         method: 'PUT',
-        headers: { Cookie: cookie },
+        headers: {
+          Cookie: cookie,
+          Origin: 'https://example.workers.dev',
+          'Content-Type': 'application/json',
+        },
         body: '{bad',
       }),
       env,
@@ -228,17 +337,46 @@ describe('Cloudflare D1 multi-user /api/data handler', () => {
     const badSchema = await onRequest({
       request: new Request('https://example.workers.dev/api/data', {
         method: 'PUT',
-        headers: { Cookie: cookie },
+        headers: {
+          Cookie: cookie,
+          Origin: 'https://example.workers.dev',
+          'Content-Type': 'application/json',
+        },
         body: JSON.stringify({ version: 2 }),
       }),
       env,
     });
     expect(badSchema.status).toBe(400);
 
+    const badElement = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
+        method: 'PUT',
+        headers: {
+          Cookie: cookie,
+          Origin: 'https://example.workers.dev',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          version: 1,
+          subjects: [{ id: 's1', name: 'OS', color: 'javascript:alert(1)', disabled_mode: 'none', created_at: 1 }],
+          statuses: [],
+          slotTypes: [],
+          sessions: [],
+        }),
+      }),
+      env,
+    });
+    expect(badElement.status).toBe(400);
+
     const tooLarge = await onRequest({
       request: new Request('https://example.workers.dev/api/data', {
         method: 'PUT',
-        headers: { Cookie: cookie, 'Content-Length': String(3 * 1024 * 1024) },
+        headers: {
+          Cookie: cookie,
+          Origin: 'https://example.workers.dev',
+          'Content-Type': 'application/json',
+          'Content-Length': String(3 * 1024 * 1024),
+        },
         body: JSON.stringify(makePayload('OS')),
       }),
       env,
@@ -248,7 +386,7 @@ describe('Cloudflare D1 multi-user /api/data handler', () => {
     const badMethod = await onRequest({
       request: new Request('https://example.workers.dev/api/data', {
         method: 'POST',
-        headers: { Cookie: cookie },
+        headers: { Cookie: cookie, Origin: 'https://example.workers.dev' },
       }),
       env,
     });

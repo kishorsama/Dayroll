@@ -1,17 +1,26 @@
+import { isSameOriginStateChange } from './security';
+
+export interface D1RunResultLike {
+  success?: boolean;
+  meta?: {
+    changes?: number;
+  };
+}
+
 export interface D1PreparedStatementLike {
   bind(...values: unknown[]): D1PreparedStatementLike;
   first<T = Record<string, unknown>>(): Promise<T | null>;
-  run(): Promise<unknown>;
+  run(): Promise<D1RunResultLike | unknown>;
 }
 
 export interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatementLike;
+  batch?(statements: D1PreparedStatementLike[]): Promise<unknown[]>;
 }
 
 export interface CloudEnv {
   DB?: D1DatabaseLike;
   AUTH_SECRET?: string;
-  SYNC_PASSCODE?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
 }
@@ -25,6 +34,7 @@ export interface AuthUser {
 }
 
 interface SessionPayload {
+  sid?: string;
   sub: string;
   u: string;
   e: string | null;
@@ -48,16 +58,42 @@ interface UserRow {
   created_at: string;
 }
 
+interface SessionJoinRow {
+  id: string;
+  username: string;
+  email: string | null;
+  display_name: string;
+  password_hash: string | null;
+  expires_at: number;
+}
+
+interface RecoveryRow {
+  user_id: string;
+  salt: string;
+  hashes_json: string;
+  updated_at: string;
+}
+
+interface RateLimitRow {
+  key: string;
+  attempts: number;
+  window_start: number;
+  blocked_until: number;
+}
+
 const SESSION_COOKIE_NAME = 'att_session';
 const OAUTH_STATE_COOKIE_NAME = 'att_oauth_state';
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const OAUTH_STATE_TTL_SECONDS = 10 * 60; // 10 minutes
-const PBKDF2_ITERATIONS = 10_000;
+const PBKDF2_ITERATIONS = 100_000;
+const MIN_PASSWORD_LENGTH = 8;
+const MAX_PASSWORD_LENGTH = 128;
+const MIN_AUTH_SECRET_LENGTH = 32;
 const MAX_AUTH_BODY_BYTES = 16 * 1024;
 const RECOVERY_CODE_COUNT = 10;
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 chars (no 0/O/1/I)
 const DUMMY_PASSWORD_HASH =
-  'pbkdf2_sha256$10000$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  'pbkdf2_sha256$100000$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
 const CREATE_USERS_TABLE_SQL = `
   CREATE TABLE IF NOT EXISTS users (
@@ -80,12 +116,23 @@ const CREATE_RECOVERY_TABLE_SQL = `
   )
 `;
 
-interface RecoveryRow {
-  user_id: string;
-  salt: string;
-  hashes_json: string;
-  updated_at: string;
-}
+const CREATE_SESSIONS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS auth_sessions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  )
+`;
+
+const CREATE_RATE_LIMITS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS auth_rate_limits (
+    key TEXT PRIMARY KEY,
+    attempts INTEGER NOT NULL,
+    window_start INTEGER NOT NULL,
+    blocked_until INTEGER NOT NULL
+  )
+`;
 
 const initializedAuthDbs = new WeakSet<object>();
 
@@ -101,8 +148,11 @@ export function jsonResponse(
 }
 
 export function getSigningSecret(env?: CloudEnv): string | null {
-  const secret = env?.AUTH_SECRET?.trim() || env?.SYNC_PASSCODE?.trim();
-  return secret ? secret : null;
+  const secret = env?.AUTH_SECRET?.trim();
+  if (!secret || secret.length < MIN_AUTH_SECRET_LENGTH) {
+    return null;
+  }
+  return secret;
 }
 
 export function isGoogleConfigured(env?: CloudEnv): boolean {
@@ -115,6 +165,8 @@ export async function ensureUsersTable(db: D1DatabaseLike): Promise<void> {
   if (initializedAuthDbs.has(db)) return;
   await db.prepare(CREATE_USERS_TABLE_SQL).run();
   await db.prepare(CREATE_RECOVERY_TABLE_SQL).run();
+  await db.prepare(CREATE_SESSIONS_TABLE_SQL).run();
+  await db.prepare(CREATE_RATE_LIMITS_TABLE_SQL).run();
   initializedAuthDbs.add(db);
 }
 
@@ -256,18 +308,99 @@ function isHttpsRequest(request: Request): boolean {
   }
 }
 
+export function isJsonContentType(request: Request): boolean {
+  const ct = request.headers.get('Content-Type');
+  if (!ct) return false;
+  const mediaType = ct.split(';')[0].trim().toLowerCase();
+  return mediaType === 'application/json';
+}
+
+export async function readTextWithLimit(
+  request: Request,
+  maxBytes: number
+): Promise<{ text: string } | { tooLarge: true } | { readError: true }> {
+  const lenHeader = request.headers.get('Content-Length');
+  if (lenHeader) {
+    const declaredLength = Number(lenHeader);
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      return { tooLarge: true };
+    }
+  }
+
+  if (!request.body || typeof request.body.getReader !== 'function') {
+    try {
+      const text = await request.text();
+      if (new TextEncoder().encode(text).byteLength > maxBytes) {
+        return { tooLarge: true };
+      }
+      return { text };
+    } catch {
+      return { readError: true };
+    }
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          void reader.cancel().catch(() => {});
+          return { tooLarge: true };
+        }
+        chunks.push(value);
+      }
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { text: new TextDecoder().decode(merged) };
+  } catch {
+    return { readError: true };
+  }
+}
+
 export async function createSessionCookieHeader(
   user: AuthUser,
   secret: string,
-  isHttps: boolean
+  isHttps: boolean,
+  db?: D1DatabaseLike
 ): Promise<string> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const exp = nowSec + SESSION_TTL_SECONDS;
+  const sessionId = getCrypto().randomUUID();
+
+  if (db) {
+    await ensureUsersTable(db);
+    await db
+      .prepare('DELETE FROM auth_sessions WHERE user_id = ? AND expires_at <= ?')
+      .bind(user.id, nowSec)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO auth_sessions (id, user_id, expires_at, created_at)
+         VALUES (?, ?, ?, ?)`
+      )
+      .bind(sessionId, user.id, exp, new Date().toISOString())
+      .run();
+  }
+
   const payload: SessionPayload = {
+    sid: sessionId,
     sub: user.id,
     u: user.username,
     e: user.email,
     n: user.displayName,
     hp: Boolean(user.hasPassword),
-    exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
+    exp,
   };
   const token = await signPayload(payload, secret);
   return formatCookieHeader(SESSION_COOKIE_NAME, token, SESSION_TTL_SECONDS, isHttps);
@@ -282,23 +415,40 @@ export async function authenticateSession(
   env?: CloudEnv
 ): Promise<AuthUser | null> {
   const secret = getSigningSecret(env);
-  if (!secret) return null;
+  if (!secret || !env?.DB) return null;
+
   const cookies = parseCookies(request.headers.get('Cookie'));
   const rawToken = cookies.get(SESSION_COOKIE_NAME);
   if (!rawToken) return null;
 
   const payload = await verifySignedPayload<SessionPayload>(rawToken, secret);
-  if (!payload || !payload.sub || !payload.u) return null;
-  if (typeof payload.exp !== 'number' || payload.exp <= Math.floor(Date.now() / 1000)) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!payload || !payload.sid || !payload.sub || !payload.u) return null;
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    return null;
+  }
+
+  await ensureUsersTable(env.DB);
+  const row = await env.DB
+    .prepare(
+      `SELECT u.id, u.username, u.email, u.display_name, u.password_hash, s.expires_at
+       FROM auth_sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.id = ? AND s.user_id = ?`
+    )
+    .bind(payload.sid, payload.sub)
+    .first<SessionJoinRow>();
+
+  if (!row || row.expires_at <= nowSec) {
     return null;
   }
 
   return {
-    id: payload.sub,
-    username: payload.u,
-    email: payload.e ?? null,
-    displayName: payload.n || payload.u,
-    hasPassword: Boolean(payload.hp),
+    id: row.id,
+    username: row.username,
+    email: row.email,
+    displayName: row.display_name || row.username,
+    hasPassword: Boolean(row.password_hash),
   };
 }
 
@@ -333,6 +483,13 @@ export async function hashPassword(password: string): Promise<string> {
   getCrypto().getRandomValues(salt);
   const derived = await derivePbkdf2(password, salt, PBKDF2_ITERATIONS);
   return `pbkdf2_sha256$${PBKDF2_ITERATIONS}$${toBase64Url(salt)}$${toBase64Url(derived)}`;
+}
+
+function getPasswordHashIterations(storedHash: string): number | null {
+  const parts = storedHash.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2_sha256') return null;
+  const iterations = Number(parts[1]);
+  return Number.isInteger(iterations) ? iterations : null;
 }
 
 export async function verifyPassword(
@@ -374,22 +531,37 @@ function normalizeIdentifier(raw: unknown): {
   return null;
 }
 
-async function readJsonBody(request: Request): Promise<Record<string, unknown> | null> {
-  const lenHeader = request.headers.get('Content-Length');
-  if (lenHeader && Number(lenHeader) > MAX_AUTH_BODY_BYTES) {
-    return null;
+function isValidPassword(raw: unknown): raw is string {
+  return (
+    typeof raw === 'string' &&
+    raw.length >= MIN_PASSWORD_LENGTH &&
+    raw.length <= MAX_PASSWORD_LENGTH &&
+    raw.trim().length > 0
+  );
+}
+
+async function readJsonBody(request: Request): Promise<{
+  data: Record<string, unknown> | null;
+  unsupportedMedia?: boolean;
+  tooLarge?: boolean;
+}> {
+  if (!isJsonContentType(request)) {
+    return { data: null, unsupportedMedia: true };
+  }
+  const body = await readTextWithLimit(request, MAX_AUTH_BODY_BYTES);
+  if ('tooLarge' in body) {
+    return { data: null, tooLarge: true };
+  }
+  if ('readError' in body) {
+    return { data: null };
   }
   try {
-    const text = await request.text();
-    if (new TextEncoder().encode(text).byteLength > MAX_AUTH_BODY_BYTES) {
-      return null;
-    }
-    const parsed = JSON.parse(text);
-    return parsed && typeof parsed === 'object'
-      ? (parsed as Record<string, unknown>)
-      : null;
+    const parsed = JSON.parse(body.text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? { data: parsed as Record<string, unknown> }
+      : { data: null };
   } catch {
-    return null;
+    return { data: null };
   }
 }
 
@@ -466,12 +638,113 @@ async function saveRecoveryCodes(
     .run();
 }
 
+function getClientIp(request: Request): string {
+  const cfIp = request.headers.get('CF-Connecting-IP')?.trim();
+  if (cfIp) return cfIp.slice(0, 64);
+  return 'unknown';
+}
+
+async function checkRateLimits(
+  db: D1DatabaseLike,
+  keys: readonly string[]
+): Promise<number | null> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  let maxRetryAfter: number | null = null;
+  for (const key of keys) {
+    const row = await db
+      .prepare(
+        'SELECT key, attempts, window_start, blocked_until FROM auth_rate_limits WHERE key = ?'
+      )
+      .bind(key)
+      .first<RateLimitRow>();
+    if (row && row.blocked_until > nowSec) {
+      const waitSec = row.blocked_until - nowSec;
+      maxRetryAfter = maxRetryAfter === null ? waitSec : Math.max(maxRetryAfter, waitSec);
+    }
+  }
+  return maxRetryAfter;
+}
+
+async function recordRateLimitFailure(
+  db: D1DatabaseLike,
+  key: string,
+  maxAttempts: number,
+  windowSeconds: number,
+  blockSeconds: number
+): Promise<void> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const existing = await db
+    .prepare(
+      'SELECT key, attempts, window_start, blocked_until FROM auth_rate_limits WHERE key = ?'
+    )
+    .bind(key)
+    .first<RateLimitRow>();
+
+  let attempts = 1;
+  let windowStart = nowSec;
+  let blockedUntil = 0;
+
+  if (existing && nowSec - existing.window_start < windowSeconds) {
+    attempts = existing.attempts + 1;
+    windowStart = existing.window_start;
+    blockedUntil = existing.blocked_until;
+  }
+
+  if (attempts >= maxAttempts) {
+    blockedUntil = Math.max(blockedUntil, nowSec + blockSeconds);
+  }
+
+  await db
+    .prepare(
+      `INSERT INTO auth_rate_limits (key, attempts, window_start, blocked_until)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         attempts = excluded.attempts,
+         window_start = excluded.window_start,
+         blocked_until = excluded.blocked_until`
+    )
+    .bind(key, attempts, windowStart, blockedUntil)
+    .run();
+}
+
+async function clearRateLimit(db: D1DatabaseLike, key: string): Promise<void> {
+  await db.prepare('DELETE FROM auth_rate_limits WHERE key = ?').bind(key).run();
+}
+
+function rateLimitResponse(retryAfterSec: number): Response {
+  return jsonResponse(
+    { error: 'Too many attempts. Please wait a few minutes and try again.' },
+    429,
+    { 'Retry-After': String(Math.max(1, retryAfterSec)) }
+  );
+}
+
+function isUniqueConstraintError(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    /unique|constraint/i.test(err.message)
+  );
+}
+
 async function handleSignup(
   request: Request,
   db: D1DatabaseLike,
   secret: string
 ): Promise<Response> {
-  const body = await readJsonBody(request);
+  const ipKey = `signup:ip:${getClientIp(request)}`;
+  const retryAfter = await checkRateLimits(db, [ipKey]);
+  if (retryAfter !== null) {
+    return rateLimitResponse(retryAfter);
+  }
+
+  const bodyRes = await readJsonBody(request);
+  if (bodyRes.unsupportedMedia) {
+    return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
+  }
+  if (bodyRes.tooLarge) {
+    return jsonResponse({ error: 'Request body too large.' }, 413);
+  }
+  const body = bodyRes.data;
   if (!body) {
     return jsonResponse({ error: 'Invalid JSON request body.' }, 400);
   }
@@ -487,13 +760,15 @@ async function handleSignup(
     );
   }
 
-  const password = typeof body.password === 'string' ? body.password : '';
-  if (password.length < 6 || password.length > 128) {
+  if (!isValidPassword(body.password)) {
     return jsonResponse(
-      { error: 'Password must be between 6 and 128 characters.' },
+      {
+        error: `Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters and not blank.`,
+      },
       400
     );
   }
+  const password = body.password;
 
   const rawDisplay =
     typeof body.displayName === 'string' ? body.displayName.trim() : '';
@@ -523,20 +798,50 @@ async function handleSignup(
   const createdAt = new Date().toISOString();
   const recovery = await generateRecoveryCodesBundle();
 
-  await db
+  await recordRateLimitFailure(db, ipKey, 10, 3600, 3600);
+
+  const insertUserStmt = db
     .prepare(
       `INSERT INTO users (id, username, email, google_sub, display_name, password_hash, created_at)
        VALUES (?, ?, ?, NULL, ?, ?, ?)`
     )
-    .bind(user.id, user.username, user.email, user.displayName, passwordHash, createdAt)
-    .run();
+    .bind(user.id, user.username, user.email, user.displayName, passwordHash, createdAt);
 
-  await saveRecoveryCodes(db, user.id, recovery.salt, recovery.hashes, createdAt);
+  const insertRecoveryStmt = db
+    .prepare(
+      `INSERT INTO recovery_codes (user_id, salt, hashes_json, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         salt = excluded.salt,
+         hashes_json = excluded.hashes_json,
+         updated_at = excluded.updated_at`
+    )
+    .bind(user.id, recovery.salt, JSON.stringify(recovery.hashes), createdAt);
+
+  try {
+    if (typeof db.batch === 'function') {
+      await db.batch([insertUserStmt, insertRecoveryStmt]);
+    } else {
+      await insertUserStmt.run();
+      try {
+        await insertRecoveryStmt.run();
+      } catch (err) {
+        await db.prepare('DELETE FROM users WHERE id = ?').bind(user.id).run();
+        throw err;
+      }
+    }
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      return jsonResponse({ error: 'That username or email is already registered.' }, 409);
+    }
+    throw err;
+  }
 
   const cookie = await createSessionCookieHeader(
     user,
     secret,
-    isHttpsRequest(request)
+    isHttpsRequest(request),
+    db
   );
   return jsonResponse({ user, recoveryCodes: recovery.plainCodes }, 201, {
     'Set-Cookie': cookie,
@@ -548,14 +853,26 @@ async function handleResetPassword(
   db: D1DatabaseLike,
   secret: string
 ): Promise<Response> {
-  const body = await readJsonBody(request);
+  const ipKey = `reset:ip:${getClientIp(request)}`;
+  const ipBlocked = await checkRateLimits(db, [ipKey]);
+  if (ipBlocked !== null) {
+    return rateLimitResponse(ipBlocked);
+  }
+
+  const bodyRes = await readJsonBody(request);
+  if (bodyRes.unsupportedMedia) {
+    return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
+  }
+  if (bodyRes.tooLarge) {
+    return jsonResponse({ error: 'Request body too large.' }, 413);
+  }
+  const body = bodyRes.data;
   if (!body) {
     return jsonResponse({ error: 'Invalid JSON request body.' }, 400);
   }
 
   const normalized = normalizeIdentifier(body.username);
   const cleanCode = normalizeRecoveryCode(body.recoveryCode);
-  const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
 
   if (!normalized || !cleanCode) {
     return jsonResponse(
@@ -564,23 +881,38 @@ async function handleResetPassword(
     );
   }
 
-  if (newPassword.length < 6 || newPassword.length > 128) {
+  if (!isValidPassword(body.newPassword)) {
     return jsonResponse(
-      { error: 'New password must be between 6 and 128 characters.' },
+      {
+        error: `New password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters and not blank.`,
+      },
       400
     );
+  }
+  const newPassword = body.newPassword;
+
+  const userKey = `reset:u:${normalized.identifier}`;
+  const blocked = await checkRateLimits(db, [ipKey, userKey]);
+  if (blocked !== null) {
+    return rateLimitResponse(blocked);
   }
 
   const row = await db
     .prepare(
       `SELECT id, username, email, google_sub, display_name, password_hash, created_at
        FROM users
-       WHERE username = ? OR email = ?`
+       WHERE username = ? OR email = ?
+       ORDER BY CASE WHEN username = ? THEN 0 ELSE 1 END,
+                CASE WHEN password_hash IS NOT NULL THEN 0 ELSE 1 END
+       LIMIT 1`
     )
-    .bind(normalized.identifier, normalized.identifier)
+    .bind(normalized.identifier, normalized.identifier, normalized.identifier)
     .first<UserRow>();
 
   if (!row || !row.password_hash) {
+    await verifyPassword(newPassword, DUMMY_PASSWORD_HASH);
+    await recordRateLimitFailure(db, ipKey, 15, 900, 900);
+    await recordRateLimitFailure(db, userKey, 5, 900, 900);
     return jsonResponse({ error: 'Invalid username/email or recovery code.' }, 401);
   }
 
@@ -594,6 +926,9 @@ async function handleResetPassword(
     .first<RecoveryRow>();
 
   if (!recoveryRow) {
+    await verifyPassword(newPassword, DUMMY_PASSWORD_HASH);
+    await recordRateLimitFailure(db, ipKey, 15, 900, 900);
+    await recordRateLimitFailure(db, userKey, 5, 900, 900);
     return jsonResponse({ error: 'Invalid username/email or recovery code.' }, 401);
   }
 
@@ -617,6 +952,8 @@ async function handleResetPassword(
   }
 
   if (matchedIndex === -1) {
+    await recordRateLimitFailure(db, ipKey, 15, 900, 900);
+    await recordRateLimitFailure(db, userKey, 5, 900, 900);
     return jsonResponse({ error: 'Invalid username/email or recovery code.' }, 401);
   }
 
@@ -624,17 +961,44 @@ async function handleResetPassword(
   const updatedAt = new Date().toISOString();
   const nextPasswordHash = await hashPassword(newPassword);
 
-  await saveRecoveryCodes(db, row.id, recoveryRow.salt, remaining, updatedAt);
-  await db
+  // Optimistic compare-and-set prevents concurrent TOCTOU reuse of the same recovery code
+  const casResult = (await db
+    .prepare(
+      `UPDATE recovery_codes
+       SET hashes_json = ?, updated_at = ?
+       WHERE user_id = ? AND hashes_json = ?`
+    )
+    .bind(JSON.stringify(remaining), updatedAt, row.id, recoveryRow.hashes_json)
+    .run()) as D1RunResultLike | undefined;
+
+  if (casResult?.meta?.changes === 0) {
+    await recordRateLimitFailure(db, ipKey, 15, 900, 900);
+    await recordRateLimitFailure(db, userKey, 5, 900, 900);
+    return jsonResponse({ error: 'Invalid username/email or recovery code.' }, 401);
+  }
+
+  const updatePwdStmt = db
     .prepare('UPDATE users SET password_hash = ? WHERE id = ?')
-    .bind(nextPasswordHash, row.id)
-    .run();
+    .bind(nextPasswordHash, row.id);
+  const revokeSessionsStmt = db
+    .prepare('DELETE FROM auth_sessions WHERE user_id = ?')
+    .bind(row.id);
+
+  if (typeof db.batch === 'function') {
+    await db.batch([updatePwdStmt, revokeSessionsStmt]);
+  } else {
+    await updatePwdStmt.run();
+    await revokeSessionsStmt.run();
+  }
+
+  await clearRateLimit(db, userKey);
 
   const user = toAuthUser(row);
   const cookie = await createSessionCookieHeader(
     user,
     secret,
-    isHttpsRequest(request)
+    isHttpsRequest(request),
+    db
   );
   return jsonResponse(
     { user, remainingRecoveryCodes: remaining.length },
@@ -683,6 +1047,29 @@ async function handleRegenerateRecoveryCodes(
     return jsonResponse({ error: 'Sign in required.' }, 401);
   }
 
+  const rateKey = `regen:u:${sessionUser.id}`;
+  const retryAfter = await checkRateLimits(db, [rateKey]);
+  if (retryAfter !== null) {
+    return rateLimitResponse(retryAfter);
+  }
+
+  const bodyRes = await readJsonBody(request);
+  if (bodyRes.unsupportedMedia) {
+    return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
+  }
+  if (bodyRes.tooLarge) {
+    return jsonResponse({ error: 'Request body too large.' }, 413);
+  }
+  const body = bodyRes.data;
+  const currentPassword =
+    body && typeof body.currentPassword === 'string' ? body.currentPassword : '';
+  if (!currentPassword) {
+    return jsonResponse(
+      { error: 'Enter your current password to regenerate recovery codes.' },
+      400
+    );
+  }
+
   const userRow = await db
     .prepare('SELECT id, password_hash FROM users WHERE id = ?')
     .bind(sessionUser.id)
@@ -697,6 +1084,14 @@ async function handleRegenerateRecoveryCodes(
       400
     );
   }
+
+  const valid = await verifyPassword(currentPassword, userRow.password_hash);
+  if (!valid) {
+    await recordRateLimitFailure(db, rateKey, 5, 900, 900);
+    return jsonResponse({ error: 'Incorrect current password.' }, 401);
+  }
+
+  await clearRateLimit(db, rateKey);
 
   const recovery = await generateRecoveryCodesBundle();
   await saveRecoveryCodes(
@@ -721,7 +1116,20 @@ async function handleLogin(
   db: D1DatabaseLike,
   secret: string
 ): Promise<Response> {
-  const body = await readJsonBody(request);
+  const ipKey = `login:ip:${getClientIp(request)}`;
+  const ipBlocked = await checkRateLimits(db, [ipKey]);
+  if (ipBlocked !== null) {
+    return rateLimitResponse(ipBlocked);
+  }
+
+  const bodyRes = await readJsonBody(request);
+  if (bodyRes.unsupportedMedia) {
+    return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
+  }
+  if (bodyRes.tooLarge) {
+    return jsonResponse({ error: 'Request body too large.' }, 413);
+  }
+  const body = bodyRes.data;
   if (!body) {
     return jsonResponse({ error: 'Invalid JSON request body.' }, 400);
   }
@@ -732,33 +1140,73 @@ async function handleLogin(
     return jsonResponse({ error: 'Username/email and password are required.' }, 400);
   }
 
+  const userKey = `login:u:${normalized.identifier}`;
+  const blocked = await checkRateLimits(db, [ipKey, userKey]);
+  if (blocked !== null) {
+    return rateLimitResponse(blocked);
+  }
+
   const row = await db
     .prepare(
       `SELECT id, username, email, google_sub, display_name, password_hash, created_at
        FROM users
-       WHERE username = ? OR email = ?`
+       WHERE username = ? OR email = ?
+       ORDER BY CASE WHEN username = ? THEN 0 ELSE 1 END,
+                CASE WHEN password_hash IS NOT NULL THEN 0 ELSE 1 END
+       LIMIT 1`
     )
-    .bind(normalized.identifier, normalized.identifier)
+    .bind(normalized.identifier, normalized.identifier, normalized.identifier)
     .first<UserRow>();
 
   if (!row || !row.password_hash) {
     // Burn comparable PBKDF2 time to avoid leaking account existence or auth method
     await verifyPassword(password, DUMMY_PASSWORD_HASH);
+    await recordRateLimitFailure(db, ipKey, 25, 900, 900);
+    await recordRateLimitFailure(db, userKey, 10, 900, 900);
     return jsonResponse({ error: 'Invalid username/email or password.' }, 401);
   }
 
   const valid = await verifyPassword(password, row.password_hash);
   if (!valid) {
+    await recordRateLimitFailure(db, ipKey, 25, 900, 900);
+    await recordRateLimitFailure(db, userKey, 10, 900, 900);
     return jsonResponse({ error: 'Invalid username/email or password.' }, 401);
+  }
+
+  await clearRateLimit(db, userKey);
+
+  // Transparently upgrade legacy lower-iteration password hashes to current strength
+  const currentIters = getPasswordHashIterations(row.password_hash);
+  if (currentIters !== null && currentIters < PBKDF2_ITERATIONS) {
+    const upgradedHash = await hashPassword(password);
+    await db
+      .prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+      .bind(upgradedHash, row.id)
+      .run();
   }
 
   const user = toAuthUser(row);
   const cookie = await createSessionCookieHeader(
     user,
     secret,
-    isHttpsRequest(request)
+    isHttpsRequest(request),
+    db
   );
   return jsonResponse({ user }, 200, { 'Set-Cookie': cookie });
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = 8000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function handleGoogleStart(
@@ -865,40 +1313,89 @@ async function handleGoogleCallback(
     );
   }
 
-  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      code,
-      client_id: clientId,
-      client_secret: clientSecret,
-      redirect_uri: `${url.origin}/api/auth/callback`,
-      grant_type: 'authorization_code',
-    }),
-  });
+  let tokenRes: Response;
+  try {
+    tokenRes = await fetchWithTimeout('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code,
+        client_id: clientId,
+        client_secret: clientSecret,
+        redirect_uri: `${url.origin}/api/auth/callback`,
+        grant_type: 'authorization_code',
+      }),
+    });
+  } catch {
+    return jsonResponse(
+      { error: 'Failed to contact Google login service.' },
+      502,
+      { 'Set-Cookie': clearStateCookie }
+    );
+  }
 
   if (!tokenRes.ok) {
-    return jsonResponse({ error: 'Failed to exchange Google login code.' }, 502);
+    return jsonResponse(
+      { error: 'Failed to exchange Google login code.' },
+      502,
+      { 'Set-Cookie': clearStateCookie }
+    );
   }
 
-  const tokenJson = (await tokenRes.json()) as { access_token?: string };
+  let tokenJson: { access_token?: string };
+  try {
+    tokenJson = (await tokenRes.json()) as { access_token?: string };
+  } catch {
+    return jsonResponse(
+      { error: 'Invalid response from Google token service.' },
+      502,
+      { 'Set-Cookie': clearStateCookie }
+    );
+  }
   if (!tokenJson.access_token) {
-    return jsonResponse({ error: 'Google response missing access token.' }, 502);
+    return jsonResponse(
+      { error: 'Google response missing access token.' },
+      502,
+      { 'Set-Cookie': clearStateCookie }
+    );
   }
 
-  const profileRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
-    headers: { Authorization: `Bearer ${tokenJson.access_token}` },
-  });
+  let profileRes: Response;
+  try {
+    profileRes = await fetchWithTimeout('https://openidconnect.googleapis.com/v1/userinfo', {
+      headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+    });
+  } catch {
+    return jsonResponse(
+      { error: 'Failed to fetch Google user profile.' },
+      502,
+      { 'Set-Cookie': clearStateCookie }
+    );
+  }
+
   if (!profileRes.ok) {
-    return jsonResponse({ error: 'Failed to fetch Google user profile.' }, 502);
+    return jsonResponse(
+      { error: 'Failed to fetch Google user profile.' },
+      502,
+      { 'Set-Cookie': clearStateCookie }
+    );
   }
 
-  const profile = (await profileRes.json()) as {
+  let profile: {
     sub?: string;
     email?: string;
     email_verified?: boolean;
     name?: string;
   };
+  try {
+    profile = (await profileRes.json()) as typeof profile;
+  } catch {
+    return jsonResponse(
+      { error: 'Invalid response from Google profile service.' },
+      502,
+      { 'Set-Cookie': clearStateCookie }
+    );
+  }
 
   if (!profile.sub || !profile.email || profile.email_verified !== true) {
     return jsonResponse(
@@ -923,18 +1420,30 @@ async function handleGoogleCallback(
 
   if (row) {
     if (row.email !== normalizedEmail) {
-      await db
-        .prepare('UPDATE users SET email = ? WHERE id = ?')
-        .bind(normalizedEmail, row.id)
-        .run();
-      row = { ...row, email: normalizedEmail };
+      try {
+        await db
+          .prepare('UPDATE users SET email = ? WHERE id = ?')
+          .bind(normalizedEmail, row.id)
+          .run();
+        row = { ...row, email: normalizedEmail };
+      } catch (err) {
+        if (isUniqueConstraintError(err)) {
+          return jsonResponse(
+            { error: 'Another account already uses that Google email.' },
+            409,
+            { 'Set-Cookie': clearStateCookie }
+          );
+        }
+        throw err;
+      }
     }
   } else {
     const basePrefix = normalizedEmail
       .split('@')[0]
       .replace(/[^a-z0-9_.-]/g, '')
       .slice(0, 20);
-    let candidateUsername = basePrefix.length >= 3 ? basePrefix : `user_${randomBase64Url(3)}`;
+    let candidateUsername =
+      basePrefix.length >= 3 ? basePrefix : `user_${randomBase64Url(3).toLowerCase()}`;
 
     const taken = await db
       .prepare('SELECT id FROM users WHERE username = ? OR email = ?')
@@ -942,18 +1451,29 @@ async function handleGoogleCallback(
       .first<{ id: string }>();
 
     if (taken) {
-      candidateUsername = `${candidateUsername.slice(0, 22)}_${randomBase64Url(3)}`;
+      candidateUsername = `${candidateUsername.slice(0, 22)}_${randomBase64Url(3).toLowerCase()}`;
     }
 
     const id = getCrypto().randomUUID();
     const createdAt = new Date().toISOString();
-    await db
-      .prepare(
-        `INSERT INTO users (id, username, email, google_sub, display_name, password_hash, created_at)
-         VALUES (?, ?, ?, ?, ?, NULL, ?)`
-      )
-      .bind(id, candidateUsername, normalizedEmail, profile.sub, displayName, createdAt)
-      .run();
+    try {
+      await db
+        .prepare(
+          `INSERT INTO users (id, username, email, google_sub, display_name, password_hash, created_at)
+           VALUES (?, ?, ?, ?, ?, NULL, ?)`
+        )
+        .bind(id, candidateUsername, normalizedEmail, profile.sub, displayName, createdAt)
+        .run();
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        return jsonResponse(
+          { error: 'Account creation conflicted. Please try signing in again.' },
+          409,
+          { 'Set-Cookie': clearStateCookie }
+        );
+      }
+      throw err;
+    }
 
     row = {
       id,
@@ -971,22 +1491,42 @@ async function handleGoogleCallback(
   headers.set('Cache-Control', 'no-store');
   headers.append(
     'Set-Cookie',
-    await createSessionCookieHeader(toAuthUser(row), secret, isHttps)
+    await createSessionCookieHeader(toAuthUser(row), secret, isHttps, db)
   );
   headers.append('Set-Cookie', clearStateCookie);
 
   return new Response(null, { status: 302, headers });
 }
 
+async function revokeSessionFromRequest(
+  request: Request,
+  env: CloudEnv
+): Promise<void> {
+  const secret = getSigningSecret(env);
+  if (!secret || !env.DB) return;
+  const cookies = parseCookies(request.headers.get('Cookie'));
+  const rawToken = cookies.get(SESSION_COOKIE_NAME);
+  if (!rawToken) return;
+  const payload = await verifySignedPayload<SessionPayload>(rawToken, secret);
+  if (!payload?.sid) return;
+  await ensureUsersTable(env.DB);
+  await env.DB.prepare('DELETE FROM auth_sessions WHERE id = ?').bind(payload.sid).run();
+}
+
 export async function handleAuthRequest(
   request: Request,
   env: CloudEnv
 ): Promise<Response> {
+  if (!isSameOriginStateChange(request)) {
+    return jsonResponse({ error: 'Forbidden cross-origin request.' }, 403);
+  }
+
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method.toUpperCase();
 
   if (path === '/api/auth/logout' && method === 'POST') {
+    await revokeSessionFromRequest(request, env);
     return jsonResponse(
       { ok: true },
       200,
@@ -1016,7 +1556,7 @@ export async function handleAuthRequest(
   const secret = getSigningSecret(env);
   if (!secret) {
     return jsonResponse(
-      { error: 'AUTH_SECRET environment variable is not configured.' },
+      { error: 'AUTH_SECRET environment variable must be at least 32 characters.' },
       503
     );
   }
@@ -1047,4 +1587,3 @@ export async function handleAuthRequest(
 
   return jsonResponse({ error: 'Not found' }, 404);
 }
-

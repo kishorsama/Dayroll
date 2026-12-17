@@ -1,13 +1,20 @@
-import { isValidBackupPayload } from '../../shared/backupPayload.mjs';
+import { sanitizeBackupPayload } from '../../shared/backupPayload.mjs';
 import {
   authenticateSession,
   getSigningSecret,
   isGoogleConfigured,
+  isJsonContentType,
   jsonResponse,
+  readTextWithLimit,
   type AuthUser,
   type CloudEnv,
   type D1DatabaseLike,
 } from './auth';
+import {
+  isHttpsUrl,
+  isSameOriginStateChange,
+  withSecurityHeaders,
+} from './security';
 
 export type { CloudEnv, D1DatabaseLike, D1PreparedStatementLike } from './auth';
 
@@ -54,8 +61,8 @@ async function handleGet(
       return jsonResponse({ exists: false, storage: 'cloud', user, googleEnabled }, 200);
     }
 
-    const parsed = JSON.parse(row.payload);
-    if (!isValidBackupPayload(parsed)) {
+    const sanitized = sanitizeBackupPayload(JSON.parse(row.payload));
+    if (!sanitized) {
       return jsonResponse(
         { error: 'Stored cloud attendance data has invalid schema.' },
         500
@@ -67,7 +74,7 @@ async function handleGet(
         exists: true,
         storage: 'cloud',
         updated_at: row.updated_at,
-        data: parsed,
+        data: sanitized,
         user,
         googleEnabled,
       },
@@ -86,39 +93,35 @@ async function handlePut(
   db: D1DatabaseLike,
   user: AuthUser
 ): Promise<Response> {
-  const contentLengthHeader = request.headers.get('Content-Length');
-  if (contentLengthHeader) {
-    const declaredLength = Number(contentLengthHeader);
-    if (Number.isFinite(declaredLength) && declaredLength > MAX_CLOUD_PAYLOAD_BYTES) {
-      return jsonResponse({ error: 'Payload too large (2 MB limit per user).' }, 413);
-    }
+  if (!isJsonContentType(request)) {
+    return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
   }
 
-  let text: string;
-  try {
-    text = await request.text();
-  } catch {
-    return jsonResponse({ error: 'Failed to read request body.' }, 400);
-  }
-
-  const byteLength = new TextEncoder().encode(text).byteLength;
-  if (byteLength > MAX_CLOUD_PAYLOAD_BYTES) {
+  const body = await readTextWithLimit(request, MAX_CLOUD_PAYLOAD_BYTES);
+  if ('tooLarge' in body) {
     return jsonResponse({ error: 'Payload too large (2 MB limit per user).' }, 413);
+  }
+  if ('readError' in body) {
+    return jsonResponse({ error: 'Failed to read request body.' }, 400);
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(body.text);
   } catch {
     return jsonResponse({ error: 'Invalid JSON payload.' }, 400);
   }
 
-  if (!isValidBackupPayload(parsed)) {
+  const sanitized = sanitizeBackupPayload(parsed);
+  if (!sanitized) {
     return jsonResponse({ error: 'Invalid attendance backup payload.' }, 400);
   }
 
   const savedAt = new Date().toISOString();
-  const formatted = JSON.stringify(parsed);
+  const formatted = JSON.stringify(sanitized);
+  if (new TextEncoder().encode(formatted).byteLength > MAX_CLOUD_PAYLOAD_BYTES) {
+    return jsonResponse({ error: 'Payload too large (2 MB limit per user).' }, 413);
+  }
 
   try {
     await db
@@ -146,50 +149,58 @@ async function handlePut(
  */
 export async function onRequest(context: PagesFunctionContext): Promise<Response> {
   const { request, env } = context;
+  const isHttps = isHttpsUrl(request.url);
+  const finish = (res: Response) => withSecurityHeaders(res, { isApi: true, isHttps });
+
+  if (!isSameOriginStateChange(request)) {
+    return finish(jsonResponse({ error: 'Forbidden cross-origin request.' }, 403));
+  }
 
   if (!env?.DB) {
-    return jsonResponse(
-      { error: 'Cloudflare D1 binding "DB" is not configured.' },
-      503
+    return finish(
+      jsonResponse({ error: 'Cloudflare D1 binding "DB" is not configured.' }, 503)
     );
   }
 
   if (!getSigningSecret(env)) {
-    return jsonResponse(
-      { error: 'AUTH_SECRET environment variable is not configured.' },
-      503
+    return finish(
+      jsonResponse(
+        { error: 'AUTH_SECRET environment variable must be at least 32 characters.' },
+        503
+      )
     );
   }
 
   const googleEnabled = isGoogleConfigured(env);
   const user = await authenticateSession(request, env);
   if (!user) {
-    return jsonResponse(
-      {
-        error: 'Sign in required to sync attendance across devices.',
-        authRequired: true,
-        googleEnabled,
-      },
-      401
+    return finish(
+      jsonResponse(
+        {
+          error: 'Sign in required to sync attendance across devices.',
+          authRequired: true,
+          googleEnabled,
+        },
+        401
+      )
     );
   }
 
   try {
     await ensureTable(env.DB);
   } catch {
-    return jsonResponse(
-      { error: 'Failed to initialize D1 storage table.' },
-      500
+    return finish(
+      jsonResponse({ error: 'Failed to initialize D1 storage table.' }, 500)
     );
   }
 
   const method = request.method.toUpperCase();
   if (method === 'GET') {
-    return handleGet(env.DB, user, googleEnabled);
+    return finish(await handleGet(env.DB, user, googleEnabled));
   }
   if (method === 'PUT') {
-    return handlePut(request, env.DB, user);
+    return finish(await handlePut(request, env.DB, user));
   }
 
-  return jsonResponse({ error: 'Method not allowed' }, 405, { Allow: 'GET, PUT' });
+  return finish(jsonResponse({ error: 'Method not allowed' }, 405, { Allow: 'GET, PUT' }));
 }

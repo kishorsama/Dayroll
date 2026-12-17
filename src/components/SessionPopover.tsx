@@ -134,6 +134,8 @@ interface SessionPopoverProps {
     category: StatusCategory;
     color: string;
   }) => Promise<Status>;
+  onQuickCreateStarterSubjects?: (semesterId: string | null) => Promise<Subject[]>;
+  onQuickCreateStarterStatuses?: () => Promise<Status[]>;
 }
 
 export function SessionPopover(props: SessionPopoverProps) {
@@ -166,6 +168,8 @@ function SessionPopoverContent({
   onDeleteRecurring,
   onQuickCreateSubject,
   onQuickCreateStatus,
+  onQuickCreateStarterSubjects,
+  onQuickCreateStarterStatuses,
 }: SessionPopoverContentProps) {
   const isEdit = state.mode === 'edit' && Boolean(state.session);
   const editSession = state.session;
@@ -374,6 +378,24 @@ function SessionPopoverContent({
   });
   const { getFloatingProps } = useInteractions([dismiss]);
 
+  useEffect(() => {
+    if (!customRecurrenceOpen && !pendingScopeAction) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (customRecurrenceOpen) {
+        setCustomRecurrenceOpen(false);
+        setRepeatPreset(repeatRule ? inferPresetFromRule(repeatRule, date) : 'NONE');
+      } else if (pendingScopeAction) {
+        setPendingScopeAction(null);
+        setPendingSavePayload(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [customRecurrenceOpen, pendingScopeAction, repeatRule, date]);
+
   const repeatPresetOptions = useMemo(() => getRepeatPresetOptions(date), [date]);
 
   const { previewRepeatDates, skippedRepeatCount, hasFutureRepeatDates } = useMemo(() => {
@@ -512,8 +534,8 @@ function SessionPopoverContent({
     if (!subjectId) return setError('Please select or create a subject.');
     if (!statusId) return setError('Please select or create a status.');
     const parsedPts = Number(points);
-    if (Number.isNaN(parsedPts) || parsedPts < 0) {
-      return setError('Points must be 0 or greater.');
+    if (!Number.isFinite(parsedPts) || parsedPts < 0 || parsedPts > 1000) {
+      return setError('Points must be between 0 and 1000.');
     }
 
     const basePayload = {
@@ -603,6 +625,7 @@ function SessionPopoverContent({
       />
       <div
         ref={refs.setFloating}
+        data-tour-subdialog="true"
         style={{
           ...floatingStyles,
           visibility: isPositioned ? 'visible' : 'hidden',
@@ -870,6 +893,24 @@ function SessionPopoverContent({
               </select>
             </div>
 
+            {selectableSubjects.length === 0 && !showAddSubject && onQuickCreateStarterSubjects && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const created = await onQuickCreateStarterSubjects(
+                    popoverSemester?.id ?? null
+                  );
+                  if (created[0]) {
+                    handleSubjectChange(created[0].id, created[0]);
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-gcal-blueTint/65 hover:bg-gcal-blueTint text-gcal-blue text-[11px] font-medium transition-colors"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Add starter (DBMS, ML, IOT)</span>
+              </button>
+            )}
+
             {showAddSubject && (
               <div className="p-2 rounded-lg bg-gcal-shell border border-gcal-border space-y-2">
                 <div className="flex gap-1.5">
@@ -926,9 +967,26 @@ function SessionPopoverContent({
             </div>
 
             {statuses.length === 0 ? (
-              <p className="text-[12px] text-gcal-textSubtle">
-                No statuses yet. Click &ldquo;+ New status&rdquo; to create labels like P, AB, DL, or H.
-              </p>
+              <div className="space-y-1.5">
+                <p className="text-[12px] text-gcal-textSubtle">
+                  No statuses yet. Click &ldquo;+ New status&rdquo; to create labels like Present, Absent, or Off.
+                </p>
+                {!showAddStatus && onQuickCreateStarterStatuses && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const created = await onQuickCreateStarterStatuses();
+                      const preferred =
+                        created.find((st) => st.category === 'ATTENDED') ?? created[0];
+                      if (preferred) setStatusId(preferred.id);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-gcal-blueTint/65 hover:bg-gcal-blueTint text-gcal-blue text-[11px] font-medium transition-colors"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add Present, Absent, Off</span>
+                  </button>
+                )}
+              </div>
             ) : (
               <div className="flex flex-wrap gap-1.5">
                 {statuses.map((st) => {

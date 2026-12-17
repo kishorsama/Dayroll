@@ -9,6 +9,23 @@ const DIST_DIR = path.resolve(__dirname, 'dist');
 const PORT = Number(process.env.PORT || 4173);
 const HOST = process.env.HOST || '127.0.0.1';
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+const CSP_HEADER = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "manifest-src 'self'",
+  "worker-src 'self'",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "object-src 'none'",
+].join('; ');
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -22,15 +39,66 @@ const MIME_TYPES = {
   '.woff2': 'font/woff2',
 };
 
-const handleApi = createAttendanceFileHandler(__dirname);
+function extractHostname(hostHeader) {
+  if (!hostHeader || typeof hostHeader !== 'string') return '';
+  const trimmed = hostHeader.trim().toLowerCase();
+  if (trimmed.startsWith('[')) {
+    const closeIdx = trimmed.indexOf(']');
+    return closeIdx > 0 ? trimmed.slice(0, closeIdx + 1) : '';
+  }
+  const colonIdx = trimmed.indexOf(':');
+  return colonIdx === -1 ? trimmed : trimmed.slice(0, colonIdx);
+}
 
-async function serveStatic(reqPath, res) {
-  const cleanRel = decodeURIComponent(reqPath.split('?')[0]).replace(/^\/+/, '');
-  let targetPath = path.resolve(DIST_DIR, cleanRel || 'index.html');
+export function isAllowedHostHeader(hostHeader, boundHost = HOST) {
+  if (!LOOPBACK_HOSTS.has(boundHost.toLowerCase())) {
+    return true;
+  }
+  const hostname = extractHostname(hostHeader);
+  return LOOPBACK_HOSTS.has(hostname);
+}
+
+function applyStaticSecurityHeaders(res, ext, baseName) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (ext === '.html') {
+    res.setHeader('Content-Security-Policy', CSP_HEADER);
+  }
+  if (baseName === 'sw.js' || baseName === 'registerSW.js' || baseName === 'index.html') {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  }
+}
+
+export async function serveStatic(reqPath, res, distDir = DIST_DIR) {
+  let decodedPath;
+  try {
+    decodedPath = decodeURIComponent(reqPath.split('?')[0]);
+  } catch {
+    res.statusCode = 400;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.end('Bad Request');
+    return;
+  }
+
+  const cleanRel = decodedPath.replace(/^\/+/, '');
+  if (cleanRel === '_headers' || cleanRel.split('/').some((seg) => seg.startsWith('.'))) {
+    res.statusCode = 404;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.end('Not Found');
+    return;
+  }
+
+  let targetPath = path.resolve(distDir, cleanRel || 'index.html');
 
   // Prevent directory traversal outside dist/
-  if (targetPath !== DIST_DIR && !targetPath.startsWith(DIST_DIR + path.sep)) {
+  if (targetPath !== distDir && !targetPath.startsWith(distDir + path.sep)) {
     res.statusCode = 403;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.end('Forbidden');
     return;
   }
@@ -44,35 +112,65 @@ async function serveStatic(reqPath, res) {
     }
   } catch {
     // SPA fallback to index.html for route navigation
-    targetPath = path.join(DIST_DIR, 'index.html');
+    targetPath = path.join(distDir, 'index.html');
   }
 
   try {
     const content = await fs.readFile(targetPath);
     const ext = path.extname(targetPath).toLowerCase();
+    const baseName = path.basename(targetPath);
     res.statusCode = 200;
     res.setHeader('Content-Type', MIME_TYPES[ext] || 'application/octet-stream');
-    if (path.basename(targetPath) === 'sw.js' || path.basename(targetPath) === 'index.html') {
-      res.setHeader('Cache-Control', 'no-cache');
-    }
+    applyStaticSecurityHeaders(res, ext, baseName);
     res.end(content);
   } catch {
     res.statusCode = 404;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.end('Build not found. Run "npm run build" before "npm start".');
   }
 }
 
-const server = http.createServer(async (req, res) => {
-  const urlPath = (req.url || '/').split('?')[0];
-  if (urlPath === '/api/data') {
-    await handleApi(req, res);
-    return;
-  }
-  await serveStatic(urlPath, res);
-});
+export function createAppServer(rootDir = __dirname, boundHost = HOST) {
+  const apiHandler = createAttendanceFileHandler(rootDir);
+  const distDir = path.resolve(rootDir, 'dist');
 
-server.listen(PORT, HOST, () => {
-  console.log(`Attendance Tracker running at http://${HOST}:${PORT}`);
-  console.log(`Data file: ${path.resolve(__dirname, 'data', 'attendance.json')}`);
-});
+  return http.createServer(async (req, res) => {
+    try {
+      if (!isAllowedHostHeader(req.headers.host, boundHost)) {
+        res.statusCode = 403;
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.end('Forbidden host');
+        return;
+      }
 
+      const urlPath = (req.url || '/').split('?')[0];
+      if (urlPath === '/api/data') {
+        await apiHandler(req, res);
+        return;
+      }
+      await serveStatic(urlPath, res, distDir);
+    } catch {
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+      }
+      if (!res.writableEnded) {
+        res.end('Internal Server Error');
+      }
+    }
+  });
+}
+
+const isEntrypoint =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isEntrypoint) {
+  const server = createAppServer(__dirname, HOST);
+  server.listen(PORT, HOST, () => {
+    console.log(`Attendance Tracker running at http://${HOST}:${PORT}`);
+    console.log(`Data file: ${path.resolve(__dirname, 'data', 'attendance.json')}`);
+  });
+}

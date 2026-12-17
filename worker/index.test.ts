@@ -1,28 +1,31 @@
 import { describe, expect, it, vi } from 'vitest';
 import worker from './index';
 
+const TEST_SECRET = 'test-signing-secret-with-at-least-32-bytes';
+
 describe('Cloudflare Worker entrypoint', () => {
   it('routes /api/data to the D1 sync handler with API security headers', async () => {
     const res = await worker.fetch(new Request('https://example.workers.dev/api/data'), {
-      AUTH_SECRET: 'secret',
+      AUTH_SECRET: TEST_SECRET,
     });
     expect(res.status).toBe(503);
     expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     expect(res.headers.get('x-frame-options')).toBe('DENY');
     expect(res.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    expect(res.headers.get('strict-transport-security')).toBe('max-age=31536000');
     expect(await res.json()).toMatchObject({
       error: 'Cloudflare D1 binding "DB" is not configured.',
     });
   });
 
-  it('blocks cross-origin state-changing API requests (CSRF defense)', async () => {
+  it('blocks cross-origin and provenance-missing state-changing API requests (CSRF defense)', async () => {
     const badOrigin = await worker.fetch(
       new Request('https://example.workers.dev/api/data', {
         method: 'PUT',
         headers: { Origin: 'https://evil.example' },
         body: '{}',
       }),
-      { AUTH_SECRET: 'secret' }
+      { AUTH_SECRET: TEST_SECRET }
     );
     expect(badOrigin.status).toBe(403);
 
@@ -31,15 +34,41 @@ describe('Cloudflare Worker entrypoint', () => {
         method: 'POST',
         headers: { 'Sec-Fetch-Site': 'cross-site' },
       }),
-      { AUTH_SECRET: 'secret' }
+      { AUTH_SECRET: TEST_SECRET }
     );
     expect(crossSite.status).toBe(403);
+
+    const sameSiteWithoutOrigin = await worker.fetch(
+      new Request('https://example.workers.dev/api/auth/logout', {
+        method: 'POST',
+        headers: { 'Sec-Fetch-Site': 'same-site' },
+      }),
+      { AUTH_SECRET: TEST_SECRET }
+    );
+    expect(sameSiteWithoutOrigin.status).toBe(403);
+
+    const noProvenance = await worker.fetch(
+      new Request('https://example.workers.dev/api/auth/logout', {
+        method: 'POST',
+      }),
+      { AUTH_SECRET: TEST_SECRET }
+    );
+    expect(noProvenance.status).toBe(403);
+
+    const sameOrigin = await worker.fetch(
+      new Request('https://example.workers.dev/api/auth/logout', {
+        method: 'POST',
+        headers: { Origin: 'https://example.workers.dev', 'Sec-Fetch-Site': 'same-origin' },
+      }),
+      { AUTH_SECRET: TEST_SECRET }
+    );
+    expect(sameOrigin.status).toBe(200);
   });
 
   it('routes /api/auth/me to the auth handler', async () => {
     const res = await worker.fetch(
       new Request('https://example.workers.dev/api/auth/me'),
-      { AUTH_SECRET: 'secret' }
+      { AUTH_SECRET: TEST_SECRET }
     );
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
@@ -49,7 +78,7 @@ describe('Cloudflare Worker entrypoint', () => {
     });
   });
 
-  it('delegates non-API requests to ASSETS and attaches CSP + framing headers on HTML', async () => {
+  it('delegates non-API requests to ASSETS and attaches CSP, HSTS, and framing headers on HTML', async () => {
     const assetsFetch = vi.fn(
       async () =>
         new Response('<html>SPA</html>', {
@@ -63,7 +92,9 @@ describe('Cloudflare Worker entrypoint', () => {
     });
     expect(res.status).toBe(200);
     expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(res.headers.get('content-security-policy')).toContain("script-src 'self'");
     expect(res.headers.get('x-frame-options')).toBe('DENY');
+    expect(res.headers.get('strict-transport-security')).toBe('max-age=31536000');
     expect(await res.text()).toBe('<html>SPA</html>');
     expect(assetsFetch).toHaveBeenCalledWith(req);
   });
@@ -87,5 +118,17 @@ describe('Cloudflare Worker entrypoint', () => {
       { ASSETS: { fetch: assetsFetch } }
     );
     expect(regRes.headers.get('cache-control')).toBe('no-cache, no-store, must-revalidate');
+  });
+
+  it('catches unhandled ASSETS errors and returns 500 with security headers', async () => {
+    const assetsFetch = vi.fn(async () => {
+      throw new Error('Asset fetch failed');
+    });
+    const res = await worker.fetch(new Request('https://example.workers.dev/'), {
+      ASSETS: { fetch: assetsFetch },
+    });
+    expect(res.status).toBe(500);
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
   });
 });

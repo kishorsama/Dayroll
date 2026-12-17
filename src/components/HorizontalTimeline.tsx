@@ -608,6 +608,7 @@ export function HorizontalTimeline({
   return (
     <div
       ref={rootRef}
+      data-tour="timeline-canvas"
       className="flex-1 min-w-0 min-h-0 flex flex-col bg-gcal-surface rounded-[24px] border border-gcal-border/80 overflow-hidden shadow-[0_1px_2px_rgba(60,64,67,0.08)] touch-callout-none select-none relative"
     >
       <div ref={scrollContainerRef} className="flex-1 overflow-auto gcal-scroll relative">
@@ -616,7 +617,10 @@ export function HorizontalTimeline({
           style={{ minWidth: `${minTimelineWidthPx + 88}px` }}
         >
           {/* Sticky Top Time Ruler (matches Google Calendar hour labels) */}
-          <div className="sticky top-0 z-30 bg-gcal-surface border-b border-gcal-border flex">
+          <div
+            data-tour="timeline-header"
+            className="sticky top-0 z-30 bg-gcal-surface border-b border-gcal-border flex"
+          >
             {/* Sticky Top-Left Corner ("IST" / Timezone label like GCal) */}
             <div
               {...dateRailSwipeHandlers}
@@ -665,7 +669,10 @@ export function HorizontalTimeline({
 
               {/* Optional configured SlotType strip right beneath the hour numbers */}
               {slotTypes.length > 0 && (
-                <div className="h-6 border-t border-gcal-borderLight relative bg-gcal-shell/60">
+                <div
+                  data-tour="timeline-slot-guides"
+                  className="h-6 border-t border-gcal-borderLight relative bg-gcal-shell/60"
+                >
                   {slotTypes.map((slot) => {
                     const sMin = Math.max(startTotalMin, parseTimeToMinutes(slot.start_time));
                     const eMin = Math.min(endTotalMin, parseTimeToMinutes(slot.end_time));
@@ -700,9 +707,13 @@ export function HorizontalTimeline({
 
           {/* 7 Day Rows (Horizontal Google Calendar layout) */}
           <div className="flex-1 flex flex-col divide-y divide-gcal-border">
-            {weekDates.map((dateObj) => {
+            {weekDates.map((dateObj, rowIndex) => {
               const dateStr = formatLocalDate(dateObj);
               const isToday = dateStr === todayStr;
+              const hasTodayInWeek = weekDates.some(
+                (d) => formatLocalDate(d) === todayStr
+              );
+              const isTourRow = isToday || (!hasTodayInWeek && rowIndex === 0);
               const inSemester = isDateInSemester(dateStr, activeSemester);
               const daySessions = sessionsByDate.get(dateStr) ?? [];
               const packed = packDaySessions(daySessions);
@@ -712,6 +723,7 @@ export function HorizontalTimeline({
               return (
                 <div
                   key={dateStr}
+                  data-tour={isTourRow ? 'timeline-active-row' : undefined}
                   className={`flex flex-1 min-h-[82px] ${
                     !inSemester
                       ? 'bg-gcal-shell/80'
