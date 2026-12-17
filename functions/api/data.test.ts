@@ -395,4 +395,96 @@ describe('Cloudflare D1 multi-user /api/data handler', () => {
     expect(badMethod.status).toBe(405);
     expect(badMethod.headers.get('allow')).toBe('GET, PUT');
   });
+
+  it('preserves valid session room_source attribution across /api/data round-trip and rejects malformed room_source', async () => {
+    const db = createMockDataD1();
+    await ensureUsersTable(db);
+    db.seedUser({ id: 'u-attr', username: 'alice', displayName: 'Alice' });
+    const cookie = (
+      await createSessionCookieHeader(
+        { id: 'u-attr', username: 'alice', email: null, displayName: 'Alice' },
+        TEST_SECRET,
+        true,
+        db
+      )
+    ).split(';')[0];
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+    const base = makePayload('DBMS');
+    const validPayload = {
+      ...base,
+      sessions: [
+        {
+          id: 's-room-1',
+          date: '2026-12-18',
+          start_time: '10:30',
+          end_time: '11:30',
+          subject_id: 'sub-DBMS',
+          status_id: 'st-1',
+          points: 1,
+          room_source: {
+            userId: 'u-bob',
+            username: 'bob',
+            displayName: 'Bob',
+            roomName: 'Sem 6',
+          },
+          created_at: 100,
+          updated_at: 100,
+        },
+      ],
+    };
+
+    const putRes = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
+        method: 'PUT',
+        headers: {
+          Cookie: cookie,
+          Origin: 'https://example.workers.dev',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(validPayload),
+      }),
+      env,
+    });
+    expect(putRes.status).toBe(200);
+
+    const getRes = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
+        headers: { Cookie: cookie },
+      }),
+      env,
+    });
+    expect(getRes.status).toBe(200);
+    const loaded = (await getRes.json()) as {
+      data: { sessions: Array<{ id: string; room_source?: unknown }> };
+    };
+    expect(loaded.data.sessions[0].room_source).toEqual({
+      userId: 'u-bob',
+      username: 'bob',
+      displayName: 'Bob',
+      roomName: 'Sem 6',
+    });
+
+    const badAttrPut = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
+        method: 'PUT',
+        headers: {
+          Cookie: cookie,
+          Origin: 'https://example.workers.dev',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          ...base,
+          sessions: [
+            {
+              ...validPayload.sessions[0],
+              room_source: { userId: '' },
+            },
+          ],
+        }),
+      }),
+      env,
+    });
+    expect(badAttrPut.status).toBe(400);
+  });
 });

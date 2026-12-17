@@ -8,7 +8,7 @@ import {
   useFloating,
   useInteractions,
 } from '@floating-ui/react';
-import { Copy, Plus, Repeat, RotateCcw, Trash2, X } from 'lucide-react';
+import { Copy, Plus, Repeat, RotateCcw, Trash2, Users, X } from 'lucide-react';
 import type { RecurrenceScope } from '../hooks/useAttendanceData';
 import type {
   RecurrenceRule,
@@ -22,6 +22,7 @@ import type {
 } from '../types';
 import {
   filterSubjectsBySemester,
+  findDuplicateStatusLabel,
   isDateInSemester,
   resolveSubjectIdOnDateChange,
 } from '../utils/attendance';
@@ -514,14 +515,24 @@ function SessionPopoverContent({
   const handleCreateStatusInline = async () => {
     const trimmed = newStatusLabel.trim();
     if (!trimmed) return;
-    const created = await onQuickCreateStatus({
-      label: trimmed,
-      category: newStatusCategory,
-      color: newStatusColor,
-    });
-    setStatusId(created.id);
-    setNewStatusLabel('');
-    setShowAddStatus(false);
+    const dup = findDuplicateStatusLabel(trimmed, statuses);
+    if (dup) {
+      setError(`A status named "${dup.label}" already exists.`);
+      return;
+    }
+    setError('');
+    try {
+      const created = await onQuickCreateStatus({
+        label: trimmed,
+        category: newStatusCategory,
+        color: newStatusColor,
+      });
+      setStatusId(created.id);
+      setNewStatusLabel('');
+      setShowAddStatus(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create status.');
+    }
   };
 
   const handleSavePayload = async () => {
@@ -649,9 +660,18 @@ function SessionPopoverContent({
               </p>
             )}
             {isSeriesItem && (
-              <p className="text-[11px] font-medium text-gcal-blue mt-0.5 inline-flex items-center gap-1">
+              <p className="text-[11px] font-medium text-gcal-blue mt-0.5 flex items-center gap-1">
                 <Repeat className="w-3 h-3 shrink-0" />
                 <span>Repeating session · {seriesCount} in series</span>
+              </p>
+            )}
+            {isEdit && !isDuplicating && editSession?.room_source && (
+              <p className="text-[11px] font-medium text-gcal-textMuted mt-0.5 flex items-center gap-1">
+                <Users className="w-3 h-3 shrink-0 text-gcal-blue" />
+                <span>
+                  From {editSession.room_source.displayName} (@
+                  {editSession.room_source.username}) · {editSession.room_source.roomName}
+                </span>
               </p>
             )}
           </div>

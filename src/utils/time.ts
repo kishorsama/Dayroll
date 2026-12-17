@@ -300,24 +300,35 @@ export interface PackedSession {
   endMinutes: number;
 }
 
-/**
- * Packs overlapping sessions within a single day row into non-overlapping horizontal lanes
- * so concurrent entries stack cleanly like Google Calendar events.
- */
-export function packDaySessions(sessions: Session[]): PackedSession[] {
-  if (sessions.length === 0) return [];
+export interface PackedInterval<T> {
+  item: T;
+  lane: number;
+  laneCount: number;
+  startMinutes: number;
+  endMinutes: number;
+}
 
-  const sorted = [...sessions]
-    .map((session) => {
-      const startMinutes = parseTimeToMinutes(session.start_time);
-      const rawEnd = parseTimeToMinutes(session.end_time);
+/**
+ * Packs overlapping time intervals within a single day row into non-overlapping horizontal lanes.
+ */
+export function packTimeIntervals<T>(
+  items: readonly T[],
+  getRange: (item: T) => { start_time: string; end_time: string }
+): PackedInterval<T>[] {
+  if (items.length === 0) return [];
+
+  const sorted = [...items]
+    .map((item) => {
+      const range = getRange(item);
+      const startMinutes = parseTimeToMinutes(range.start_time);
+      const rawEnd = parseTimeToMinutes(range.end_time);
       const endMinutes = rawEnd > startMinutes ? rawEnd : startMinutes + 30;
-      return { session, startMinutes, endMinutes };
+      return { item, startMinutes, endMinutes };
     })
     .sort((a, b) => a.startMinutes - b.startMinutes || b.endMinutes - a.endMinutes);
 
   // Connected overlap clusters share the same laneCount
-  const result: PackedSession[] = [];
+  const result: PackedInterval<T>[] = [];
   let cluster: typeof sorted = [];
   let clusterEnd = -1;
 
@@ -326,42 +337,56 @@ export function packDaySessions(sessions: Session[]): PackedSession[] {
     const laneEnds: number[] = [];
     const assigned: { item: (typeof sorted)[number]; lane: number }[] = [];
 
-    for (const item of cluster) {
-      let laneIdx = laneEnds.findIndex((end) => end <= item.startMinutes);
+    for (const entry of cluster) {
+      let laneIdx = laneEnds.findIndex((end) => end <= entry.startMinutes);
       if (laneIdx === -1) {
         laneIdx = laneEnds.length;
-        laneEnds.push(item.endMinutes);
+        laneEnds.push(entry.endMinutes);
       } else {
-        laneEnds[laneIdx] = item.endMinutes;
+        laneEnds[laneIdx] = entry.endMinutes;
       }
-      assigned.push({ item, lane: laneIdx });
+      assigned.push({ item: entry, lane: laneIdx });
     }
 
     const laneCount = laneEnds.length;
-    for (const { item, lane } of assigned) {
+    for (const { item: entry, lane } of assigned) {
       result.push({
-        session: item.session,
+        item: entry.item,
         lane,
         laneCount,
-        startMinutes: item.startMinutes,
-        endMinutes: item.endMinutes,
+        startMinutes: entry.startMinutes,
+        endMinutes: entry.endMinutes,
       });
     }
   };
 
-  for (const item of sorted) {
-    if (cluster.length === 0 || item.startMinutes < clusterEnd) {
-      cluster.push(item);
-      clusterEnd = Math.max(clusterEnd, item.endMinutes);
+  for (const entry of sorted) {
+    if (cluster.length === 0 || entry.startMinutes < clusterEnd) {
+      cluster.push(entry);
+      clusterEnd = Math.max(clusterEnd, entry.endMinutes);
     } else {
       flushCluster();
-      cluster = [item];
-      clusterEnd = item.endMinutes;
+      cluster = [entry];
+      clusterEnd = entry.endMinutes;
     }
   }
   flushCluster();
 
   return result;
+}
+
+/**
+ * Packs overlapping sessions within a single day row into non-overlapping horizontal lanes
+ * so concurrent entries stack cleanly like Google Calendar events.
+ */
+export function packDaySessions(sessions: Session[]): PackedSession[] {
+  return packTimeIntervals(sessions, (s) => s).map((entry) => ({
+    session: entry.item,
+    lane: entry.lane,
+    laneCount: entry.laneCount,
+    startMinutes: entry.startMinutes,
+    endMinutes: entry.endMinutes,
+  }));
 }
 
 const WEEKDAY_SHORT = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];

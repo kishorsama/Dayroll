@@ -13,6 +13,7 @@ import type {
 } from '../types';
 import {
   filterSubjectsBySemester,
+  findDuplicateStatusLabel,
   findOverlappingSemester,
   getSemesterProgress,
 } from '../utils/attendance';
@@ -117,6 +118,7 @@ export function ManageModal({
   const [statusLabel, setStatusLabel] = useState('');
   const [statusCategory, setStatusCategory] = useState<StatusCategory>('ATTENDED');
   const [statusColor, setStatusColor] = useState(CATEGORY_DEFAULT_COLOR.ATTENDED);
+  const [statusError, setStatusError] = useState('');
 
   // Subject form state
   const [newSubj, setNewSubj] = useState('');
@@ -182,18 +184,32 @@ export function ManageModal({
     setStatusLabel('');
     setStatusCategory('ATTENDED');
     setStatusColor(CATEGORY_DEFAULT_COLOR.ATTENDED);
+    setStatusError('');
   };
 
   const handleSaveStatusSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!statusLabel.trim()) return;
-    await onSaveStatus({
-      id: editingStatusId,
-      label: statusLabel.trim(),
-      category: statusCategory,
-      color: statusColor,
-    });
-    resetStatusForm();
+    const clean = statusLabel.trim();
+    if (!clean) return;
+    setStatusError('');
+    const dup = findDuplicateStatusLabel(clean, statuses, editingStatusId);
+    if (dup) {
+      setStatusError(`A status named "${dup.label}" already exists.`);
+      return;
+    }
+    try {
+      await onSaveStatus({
+        id: editingStatusId,
+        label: clean,
+        category: statusCategory,
+        color: statusColor,
+      });
+      resetStatusForm();
+    } catch (err) {
+      setStatusError(
+        err instanceof Error ? err.message : 'Failed to save status.'
+      );
+    }
   };
 
   const resetSemForm = () => {
@@ -481,7 +497,10 @@ export function ManageModal({
                   <input
                     type="text"
                     value={statusLabel}
-                    onChange={(e) => setStatusLabel(e.target.value)}
+                    onChange={(e) => {
+                      setStatusLabel(e.target.value);
+                      if (statusError) setStatusError('');
+                    }}
                     placeholder="Label (e.g. Present, Absent, Off)"
                     className="h-9 px-3 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
                   />
@@ -517,6 +536,12 @@ export function ManageModal({
                     {editingStatusId ? 'Update status' : 'Add status'}
                   </button>
                 </div>
+
+                {statusError && (
+                  <p className="text-[12px] text-red-600 dark:text-red-400 font-medium">
+                    {statusError}
+                  </p>
+                )}
               </form>
 
               <div className="space-y-2">
@@ -569,6 +594,7 @@ export function ManageModal({
                             setStatusLabel(st.label);
                             setStatusCategory(st.category);
                             setStatusColor(st.color);
+                            setStatusError('');
                           }}
                           className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover"
                           aria-label={`Edit ${st.label}`}

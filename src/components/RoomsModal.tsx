@@ -1,0 +1,1880 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  BellOff,
+  CalendarClock,
+  Check,
+  Cloud,
+  Copy,
+  KeyRound,
+  Loader2,
+  LogOut,
+  Plus,
+  RefreshCw,
+  Shield,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  UserCheck,
+  UserPlus,
+  Users,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import type {
+  RoomDetail,
+  RoomMemberDetail,
+  RoomSummary,
+  SlotType,
+  Status,
+  StatusCategory,
+  Subject,
+  TrustPattern,
+  WeekdayIndex,
+} from '../types';
+import {
+  formatStatusCategoryHint,
+  pickUniqueStatusLabel,
+} from '../utils/attendance';
+import {
+  countActiveTrustPatternSlots,
+  createEmptyTrustPattern,
+  formatRoomCode,
+  normalizeRoomCode,
+} from '../utils/rooms';
+import { UserAvatar } from './UserAvatar';
+
+interface RoomsModalProps {
+  open: boolean;
+  isCloudReady: boolean;
+  currentUserId: string | null;
+  initialRoomId?: string | null;
+  rooms: RoomSummary[];
+  pendingRooms: RoomSummary[];
+  localSubjects: Subject[];
+  localStatuses: Status[];
+  slotTypes: SlotType[];
+  weekStartsOn: 0 | 1;
+  loading: boolean;
+  error: string | null;
+  onClose: () => void;
+  onOpenCloudSignIn: () => void;
+  onOpenSlotTypesSettings: () => void;
+  onRefresh: () => Promise<void>;
+  onCreateRoom: (name: string, description?: string) => Promise<RoomSummary>;
+  onJoinRoom: (
+    code: string
+  ) => Promise<{ roomId: string; roomName: string; message?: string }>;
+  onFetchRoomDetail: (roomId: string) => Promise<RoomDetail>;
+  onReviewJoinRequest: (
+    roomId: string,
+    targetUserId: string,
+    action: 'accept' | 'reject'
+  ) => Promise<void>;
+  onRegenerateCode: (roomId: string) => Promise<string>;
+  onRemoveOrLeave: (roomId: string, targetUserId: string) => Promise<void>;
+  onDeleteRoom: (roomId: string) => Promise<void>;
+  onCreateLocalSubject: (name: string, color?: string) => Promise<Subject>;
+  onCreateLocalStatus: (input: {
+    label: string;
+    category: StatusCategory;
+    color: string;
+  }) => Promise<Status>;
+  onSaveInheritances: (
+    roomId: string,
+    items: Array<{
+      sourceUserId: string;
+      sourceSubjectId: string;
+      sourceSubjectName: string;
+      localSubjectId: string;
+    }>,
+    completeOnboarding?: boolean,
+    statusItems?: Array<{
+      sourceUserId: string;
+      sourceStatusId: string;
+      sourceStatusLabel: string;
+      localStatusId: string;
+    }>
+  ) => Promise<void>;
+  onUpdateMemberPreference: (
+    roomId: string,
+    targetUserId: string,
+    patch: { isMuted?: boolean; isTrusted?: boolean; trustPattern?: TrustPattern }
+  ) => Promise<void>;
+}
+
+type DetailTab = 'subjects' | 'members' | 'settings';
+
+const WEEKDAY_LABELS: Record<WeekdayIndex, string> = {
+  0: 'Sun',
+  1: 'Mon',
+  2: 'Tue',
+  3: 'Wed',
+  4: 'Thu',
+  5: 'Fri',
+  6: 'Sat',
+};
+
+export function RoomsModal({
+  open,
+  isCloudReady,
+  currentUserId,
+  initialRoomId = null,
+  rooms,
+  pendingRooms,
+  localSubjects,
+  localStatuses,
+  slotTypes,
+  weekStartsOn,
+  loading,
+  error,
+  onClose,
+  onOpenCloudSignIn,
+  onOpenSlotTypesSettings,
+  onRefresh,
+  onCreateRoom,
+  onJoinRoom,
+  onFetchRoomDetail,
+  onReviewJoinRequest,
+  onRegenerateCode,
+  onRemoveOrLeave,
+  onDeleteRoom,
+  onCreateLocalSubject,
+  onCreateLocalStatus,
+  onSaveInheritances,
+  onUpdateMemberPreference,
+}: RoomsModalProps) {
+  const [selectedRoomId, setSelectedRoomId] = useState<string | null>(initialRoomId);
+  const [detail, setDetail] = useState<RoomDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailTab, setDetailTab] = useState<DetailTab>('members');
+
+  // Create / Join forms
+  const [lobbyAction, setLobbyAction] = useState<'join' | 'create'>('join');
+  const [createName, setCreateName] = useState('');
+  const [createDesc, setCreateDesc] = useState('');
+  const [joinCode, setJoinCode] = useState('');
+  const [actionBusy, setActionBusy] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [copiedCodeRoomId, setCopiedCodeRoomId] = useState<string | null>(null);
+
+  // Inheritance draft map: `${sourceUserId}:${sourceSubjectId}` -> { selected, localSubjectId }
+  const [inheritanceDraft, setInheritanceDraft] = useState<
+    Record<string, { selected: boolean; localSubjectId: string }>
+  >({});
+
+  // Status inheritance draft map: `${sourceUserId}:${sourceStatusId}` -> { selected, localStatusId }
+  const [statusInheritanceDraft, setStatusInheritanceDraft] = useState<
+    Record<string, { selected: boolean; localStatusId: string }>
+  >({});
+
+  // Expanded pattern editor per member ID
+  const [expandedPatternUserId, setExpandedPatternUserId] = useState<string | null>(null);
+  const [confirmDanger, setConfirmDanger] = useState<'leave' | 'delete' | null>(null);
+
+  const orderedWeekdays: WeekdayIndex[] = useMemo(
+    () =>
+      weekStartsOn === 1
+        ? [1, 2, 3, 4, 5, 6, 0]
+        : [0, 1, 2, 3, 4, 5, 6],
+    [weekStartsOn]
+  );
+
+  const hydrateInheritanceDraft = useCallback(
+    (roomDetail: RoomDetail) => {
+      const existingMap = new Map<string, string>();
+      for (const inh of roomDetail.inheritances) {
+        existingMap.set(`${inh.sourceUserId}:${inh.sourceSubjectId}`, inh.localSubjectId);
+      }
+
+      const next: Record<string, { selected: boolean; localSubjectId: string }> = {};
+      for (const member of roomDetail.members) {
+        if (member.user.id === currentUserId) continue;
+        for (const subj of member.subjects) {
+          const key = `${member.user.id}:${subj.id}`;
+          const savedLocalId = existingMap.get(key);
+          const nameMatch = localSubjects.find(
+            (ls) => ls.name.trim().toLowerCase() === subj.name.trim().toLowerCase()
+          );
+          const defaultTarget =
+            savedLocalId && localSubjects.some((ls) => ls.id === savedLocalId)
+              ? savedLocalId
+              : nameMatch?.id ?? '__NEW__';
+          next[key] = {
+            selected: Boolean(savedLocalId),
+            localSubjectId: defaultTarget,
+          };
+        }
+      }
+      setInheritanceDraft(next);
+
+      const existingStatusMap = new Map<string, string>();
+      for (const sInh of roomDetail.statusInheritances ?? []) {
+        existingStatusMap.set(
+          `${sInh.sourceUserId}:${sInh.sourceStatusId}`,
+          sInh.localStatusId
+        );
+      }
+
+      const nextStatuses: Record<string, { selected: boolean; localStatusId: string }> = {};
+      for (const member of roomDetail.members) {
+        if (member.user.id === currentUserId) continue;
+        for (const st of member.statuses ?? []) {
+          const key = `${member.user.id}:${st.id}`;
+          const savedLocalId = existingStatusMap.get(key);
+          const normLabel = st.label.trim().toLowerCase();
+          const exactMatch = localStatuses.find(
+            (ls) =>
+              ls.label.trim().toLowerCase() === normLabel &&
+              ls.category === st.category
+          );
+          const defaultTarget =
+            savedLocalId && localStatuses.some((ls) => ls.id === savedLocalId)
+              ? savedLocalId
+              : exactMatch?.id ?? '__NEW__';
+          nextStatuses[key] = {
+            selected: Boolean(savedLocalId),
+            localStatusId: defaultTarget,
+          };
+        }
+      }
+      setStatusInheritanceDraft(nextStatuses);
+    },
+    [currentUserId, localStatuses, localSubjects]
+  );
+
+  const loadRoomDetail = useCallback(
+    async (roomId: string, preserveTab = false) => {
+      setDetailLoading(true);
+      setLocalError(null);
+      try {
+        const fetched = await onFetchRoomDetail(roomId);
+        setDetail(fetched);
+        hydrateInheritanceDraft(fetched);
+        if (!preserveTab) {
+          if (!fetched.room.onboardingCompleted) {
+            setDetailTab('subjects');
+          } else if (fetched.joinRequests.length > 0) {
+            setDetailTab('members');
+          } else {
+            setDetailTab('members');
+          }
+        }
+      } catch (err) {
+        setLocalError(
+          err instanceof Error ? err.message : 'Failed to load room details.'
+        );
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    [hydrateInheritanceDraft, onFetchRoomDetail]
+  );
+
+  useEffect(() => {
+    if (!open) {
+      setSelectedRoomId(null);
+      setDetail(null);
+      setLocalError(null);
+      setStatusMessage(null);
+      setExpandedPatternUserId(null);
+      setConfirmDanger(null);
+      return;
+    }
+    if (initialRoomId) {
+      setSelectedRoomId(initialRoomId);
+    }
+  }, [open, initialRoomId]);
+
+  useEffect(() => {
+    if (!open || !isCloudReady || !selectedRoomId) return;
+    void loadRoomDetail(selectedRoomId, false);
+  }, [open, isCloudReady, selectedRoomId, loadRoomDetail]);
+
+  if (!open) return null;
+
+  const displayedError = localError || error;
+
+  const handleCopyCode = async (roomId: string, code: string) => {
+    try {
+      await navigator.clipboard.writeText(formatRoomCode(code));
+      setCopiedCodeRoomId(roomId);
+      setTimeout(() => setCopiedCodeRoomId(null), 2000);
+    } catch {
+      setStatusMessage(`Room code: ${formatRoomCode(code)}`);
+    }
+  };
+
+  const handleCreateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    setStatusMessage(null);
+    const trimmed = createName.trim();
+    if (trimmed.length < 2) {
+      setLocalError('Room name must be at least 2 characters.');
+      return;
+    }
+    setActionBusy(true);
+    try {
+      const created = await onCreateRoom(trimmed, createDesc.trim() || undefined);
+      setCreateName('');
+      setCreateDesc('');
+      setStatusMessage(
+        `Created "${created.name}". Share code ${created.code ?? ''} with your classmates.`
+      );
+      setSelectedRoomId(created.id);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Failed to create room.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleJoinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    setStatusMessage(null);
+    const clean = normalizeRoomCode(joinCode);
+    if (clean.length < 6) {
+      setLocalError('Enter a valid room invite code.');
+      return;
+    }
+    setActionBusy(true);
+    try {
+      const res = await onJoinRoom(clean);
+      setJoinCode('');
+      setStatusMessage(
+        res.message ||
+          `Join request sent to "${res.roomName}". Only the room creator can approve it.`
+      );
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Failed to join room.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleSaveInheritancesSubmit = async () => {
+    if (!detail) return;
+    setLocalError(null);
+    setStatusMessage(null);
+    setActionBusy(true);
+    try {
+      const createdLocalByKey = new Map<string, Subject>();
+      const itemsToSave: Array<{
+        sourceUserId: string;
+        sourceSubjectId: string;
+        sourceSubjectName: string;
+        localSubjectId: string;
+      }> = [];
+
+      for (const member of detail.members) {
+        if (member.user.id === currentUserId) continue;
+        for (const subj of member.subjects) {
+          const key = `${member.user.id}:${subj.id}`;
+          const draft = inheritanceDraft[key];
+          if (!draft?.selected) continue;
+
+          let targetLocalId = draft.localSubjectId;
+          if (!targetLocalId || targetLocalId === '__NEW__') {
+            const normName = subj.name.trim().toLowerCase();
+            let createdOrFound =
+              createdLocalByKey.get(normName) ??
+              localSubjects.find((ls) => ls.name.trim().toLowerCase() === normName);
+            if (!createdOrFound) {
+              createdOrFound = await onCreateLocalSubject(subj.name, subj.color);
+              createdLocalByKey.set(normName, createdOrFound);
+            }
+            targetLocalId = createdOrFound.id;
+          }
+
+          itemsToSave.push({
+            sourceUserId: member.user.id,
+            sourceSubjectId: subj.id,
+            sourceSubjectName: subj.name,
+            localSubjectId: targetLocalId,
+          });
+        }
+      }
+
+      const createdLocalStatusByKey = new Map<string, Status>();
+      const knownLocalStatuses: Status[] = [...localStatuses];
+      const statusItemsToSave: Array<{
+        sourceUserId: string;
+        sourceStatusId: string;
+        sourceStatusLabel: string;
+        localStatusId: string;
+      }> = [];
+
+      for (const member of detail.members) {
+        if (member.user.id === currentUserId) continue;
+        for (const st of member.statuses ?? []) {
+          const key = `${member.user.id}:${st.id}`;
+          const draft = statusInheritanceDraft[key];
+          if (!draft?.selected) continue;
+
+          let targetLocalId = draft.localStatusId;
+          if (!targetLocalId || targetLocalId === '__NEW__') {
+            const normKey = `${st.label.trim().toLowerCase()}:${st.category}`;
+            let createdOrFound =
+              createdLocalStatusByKey.get(normKey) ??
+              knownLocalStatuses.find(
+                (ls) =>
+                  ls.label.trim().toLowerCase() === st.label.trim().toLowerCase() &&
+                  ls.category === st.category
+              );
+            if (!createdOrFound) {
+              const uniqueLabel = pickUniqueStatusLabel(
+                st.label,
+                knownLocalStatuses,
+                st.category
+              );
+              createdOrFound = await onCreateLocalStatus({
+                label: uniqueLabel,
+                category: st.category,
+                color: st.color,
+              });
+              createdLocalStatusByKey.set(normKey, createdOrFound);
+              knownLocalStatuses.push(createdOrFound);
+            }
+            targetLocalId = createdOrFound.id;
+          }
+
+          statusItemsToSave.push({
+            sourceUserId: member.user.id,
+            sourceStatusId: st.id,
+            sourceStatusLabel: st.label,
+            localStatusId: targetLocalId,
+          });
+        }
+      }
+
+      await onSaveInheritances(detail.room.id, itemsToSave, true, statusItemsToSave);
+      await loadRoomDetail(detail.room.id, true);
+      if (itemsToSave.length === 0 && statusItemsToSave.length === 0) {
+        setStatusMessage('Room setup saved (nothing inherited yet).');
+      } else {
+        const parts: string[] = [];
+        if (itemsToSave.length > 0) {
+          parts.push(
+            `${itemsToSave.length} subject${itemsToSave.length === 1 ? '' : 's'}`
+          );
+        }
+        if (statusItemsToSave.length > 0) {
+          parts.push(
+            `${statusItemsToSave.length} status${
+              statusItemsToSave.length === 1 ? '' : 'es'
+            }`
+          );
+        }
+        setStatusMessage(
+          `Saved ${parts.join(' and ')} inherited. Suggestions will sync to your timeline.`
+        );
+      }
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Failed to save subject inheritance.'
+      );
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleTogglePreference = async (
+    member: RoomMemberDetail,
+    patch: { isMuted?: boolean; isTrusted?: boolean; trustPattern?: TrustPattern }
+  ) => {
+    if (!detail) return;
+    setLocalError(null);
+    setActionBusy(true);
+    const normalizedPatch = { ...patch };
+    if (normalizedPatch.isMuted === true) {
+      normalizedPatch.isTrusted = false;
+      setExpandedPatternUserId((cur) => (cur === member.user.id ? null : cur));
+    } else if (normalizedPatch.isTrusted === true) {
+      normalizedPatch.isMuted = false;
+    }
+    try {
+      await onUpdateMemberPreference(detail.room.id, member.user.id, normalizedPatch);
+      await loadRoomDetail(detail.room.id, true);
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Failed to update member preference.'
+      );
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const toggleSlotInPattern = (
+    member: RoomMemberDetail,
+    slotId: string,
+    mode: 'anyDay' | WeekdayIndex
+  ) => {
+    const current = member.preference?.trustPattern ?? createEmptyTrustPattern();
+    const next: TrustPattern = {
+      enabled: true,
+      anyDaySlotIds: [...current.anyDaySlotIds],
+      weekdaySlots: { ...current.weekdaySlots },
+    };
+
+    if (mode === 'anyDay') {
+      if (next.anyDaySlotIds.includes(slotId)) {
+        next.anyDaySlotIds = next.anyDaySlotIds.filter((id) => id !== slotId);
+      } else {
+        next.anyDaySlotIds.push(slotId);
+      }
+    } else {
+      const dayList = [...(next.weekdaySlots[mode] ?? [])];
+      if (dayList.includes(slotId)) {
+        const filtered = dayList.filter((id) => id !== slotId);
+        if (filtered.length > 0) next.weekdaySlots[mode] = filtered;
+        else delete next.weekdaySlots[mode];
+      } else {
+        dayList.push(slotId);
+        next.weekdaySlots[mode] = dayList;
+      }
+    }
+
+    void handleTogglePreference(member, { trustPattern: next });
+  };
+
+  const otherMembers = detail
+    ? detail.members.filter((m) => m.user.id !== currentUserId)
+    : [];
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/30 dark:bg-black/60"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-[24px] sm:rounded-[28px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 overflow-hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="rooms-modal-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="px-4 sm:px-5 pt-4 pb-3 border-b border-gcal-border flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            {detail && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedRoomId(null);
+                  setDetail(null);
+                  setLocalError(null);
+                  setStatusMessage(null);
+                  setConfirmDanger(null);
+                }}
+                aria-label="Back to all rooms"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
+            <Users className="w-5 h-5 text-gcal-blue shrink-0" />
+            <div className="min-w-0">
+              <h2
+                id="rooms-modal-title"
+                className="text-[17px] sm:text-[18px] font-medium text-gcal-text truncate"
+              >
+                {detail ? detail.room.name : 'Rooms & Clubs'}
+              </h2>
+              {detail && detail.room.description && (
+                <p className="text-[11px] text-gcal-textSubtle truncate">
+                  {detail.room.description}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isCloudReady && (
+              <button
+                type="button"
+                disabled={loading || detailLoading}
+                onClick={() => {
+                  void onRefresh();
+                  if (selectedRoomId) void loadRoomDetail(selectedRoomId, true);
+                }}
+                title="Refresh rooms & suggestions"
+                aria-label="Refresh rooms"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 ${loading || detailLoading ? 'animate-spin' : ''}`}
+                />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto gcal-scroll p-4 sm:p-5 space-y-4">
+          {!isCloudReady ? (
+            <div className="p-6 rounded-2xl bg-gcal-surfaceAlt/60 border border-gcal-borderLight text-center space-y-3">
+              <div className="w-12 h-12 rounded-2xl bg-gcal-blueTint text-gcal-blue flex items-center justify-center mx-auto">
+                <Cloud className="w-6 h-6" />
+              </div>
+              <div className="space-y-1 max-w-md mx-auto">
+                <h3 className="text-[15px] font-medium text-gcal-text">
+                  Sign in to Cloud Sync to use Rooms
+                </h3>
+                <p className="text-[13px] text-gcal-textMuted leading-relaxed">
+                  Rooms let you join a class or study club via code, inherit subjects from
+                  members, mute or trust specific classmates, and review suggested classes on
+                  your timeline.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenCloudSignIn();
+                }}
+                className="h-10 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium inline-flex items-center gap-2 transition-colors"
+              >
+                <Cloud className="w-4 h-4" />
+                <span>Sign in / Create Cloud Account</span>
+              </button>
+            </div>
+          ) : detail ? (
+            <>
+              {/* Room Invite Code Strip */}
+              <div className="p-3 sm:p-3.5 rounded-2xl bg-gcal-surfaceAlt/70 border border-gcal-borderLight flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <span className="text-[12px] text-gcal-textMuted font-medium">
+                    Room Code:
+                  </span>
+                  <code className="px-2.5 py-1 rounded-lg bg-gcal-surface border border-gcal-border font-mono text-[13px] font-semibold tracking-wider text-gcal-text">
+                    {detail.room.code}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      detail.room.code && void handleCopyCode(detail.room.id, detail.room.code)
+                    }
+                    className="h-7 px-2.5 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[11px] font-medium text-gcal-text inline-flex items-center gap-1"
+                  >
+                    {copiedCodeRoomId === detail.room.id ? (
+                      <>
+                        <Check className="w-3 h-3 text-gcal-green" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <div className="text-[11px] text-gcal-textSubtle">
+                  {detail.room.role === 'creator'
+                    ? 'You are the room creator · Only you can approve join requests'
+                    : `Member · ${detail.room.memberCount} members`}
+                </div>
+              </div>
+
+              {displayedError && (
+                <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800/60 text-[12px] text-red-700 dark:text-red-200 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{displayedError}</span>
+                </div>
+              )}
+
+              {statusMessage && (
+                <div className="p-3 rounded-xl bg-gcal-greenBg/70 border border-gcal-green/30 text-[12px] text-gcal-text flex items-center gap-2">
+                  <Check className="w-4 h-4 text-gcal-green shrink-0" />
+                  <span>{statusMessage}</span>
+                </div>
+              )}
+
+              {/* Room Sub-tabs */}
+              <div className="flex items-center gap-1 border-b border-gcal-border">
+                <button
+                  type="button"
+                  onClick={() => setDetailTab('subjects')}
+                  className={`px-3.5 py-2 text-[13px] font-medium border-b-2 transition-colors inline-flex items-center gap-1.5 ${
+                    detailTab === 'subjects'
+                      ? 'border-gcal-blue text-gcal-blue'
+                      : 'border-transparent text-gcal-textMuted hover:text-gcal-text'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>
+                    {detail.room.onboardingCompleted
+                      ? `Inherit (${detail.inheritances.length + (detail.statusInheritances?.length ?? 0)})`
+                      : 'Accept & Inherit'}
+                  </span>
+                  {!detail.room.onboardingCompleted && (
+                    <span className="w-2 h-2 rounded-full bg-gcal-blue" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setDetailTab('members')}
+                  className={`px-3.5 py-2 text-[13px] font-medium border-b-2 transition-colors inline-flex items-center gap-1.5 ${
+                    detailTab === 'members'
+                      ? 'border-gcal-blue text-gcal-blue'
+                      : 'border-transparent text-gcal-textMuted hover:text-gcal-text'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Members ({detail.members.length})</span>
+                  {detail.joinRequests.length > 0 && (
+                    <span className="px-1.5 py-[1px] rounded-full bg-amber-500 text-white text-[10px] font-semibold">
+                      {detail.joinRequests.length}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setDetailTab('settings')}
+                  className={`px-3.5 py-2 text-[13px] font-medium border-b-2 transition-colors inline-flex items-center gap-1.5 ${
+                    detailTab === 'settings'
+                      ? 'border-gcal-blue text-gcal-blue'
+                      : 'border-transparent text-gcal-textMuted hover:text-gcal-text'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Room Info</span>
+                </button>
+              </div>
+
+              {/* TAB 1: SUBJECT INHERITANCE */}
+              {detailTab === 'subjects' && (
+                <div className="space-y-4">
+                  <div className="p-3.5 rounded-2xl bg-gcal-blueTint/35 border border-gcal-blue/25 space-y-1">
+                    <div className="text-[13px] font-medium text-gcal-text">
+                      {detail.room.onboardingCompleted
+                        ? 'Choose which subjects and statuses to inherit'
+                        : `Welcome to ${detail.room.name}! Choose subjects & statuses to inherit`}
+                    </div>
+                    <p className="text-[12px] text-gcal-textMuted leading-relaxed">
+                      Pick the member subjects you want to follow, and optionally inherit
+                      specific statuses (e.g. Present, Absent, or Off) so synced sessions apply
+                      your mapped status instead of defaulting to Pending / Off.
+                    </p>
+                  </div>
+
+                  {otherMembers.length === 0 ? (
+                    <div className="p-6 rounded-2xl border border-dashed border-gcal-border text-center text-[13px] text-gcal-textMuted">
+                      No other accepted members in this room yet. Share the room code{' '}
+                      <strong className="text-gcal-text">{detail.room.code}</strong> so
+                      classmates can request to join!
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {otherMembers.map((member) => {
+                        const isMuted = Boolean(member.preference?.isMuted);
+                        const isTrusted = !isMuted && Boolean(member.preference?.isTrusted);
+                        return (
+                          <div
+                            key={member.user.id}
+                            className="rounded-2xl border border-gcal-borderLight bg-gcal-surface p-3.5 space-y-2.5"
+                          >
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <UserAvatar user={member.user} size="sm" />
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-[14px] font-medium text-gcal-text truncate">
+                                      {member.user.displayName}
+                                    </span>
+                                    {member.role === 'creator' && (
+                                      <span className="px-1.5 py-0.5 rounded bg-gcal-blueTint text-gcal-blue text-[10px] font-semibold">
+                                        Creator
+                                      </span>
+                                    )}
+                                    {isMuted && (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-200 text-[10px] font-medium inline-flex items-center gap-1">
+                                        <VolumeX className="w-2.5 h-2.5" />
+                                        Muted
+                                      </span>
+                                    )}
+                                    {!isMuted && isTrusted && (
+                                      <span className="px-1.5 py-0.5 rounded bg-gcal-greenBg text-gcal-green text-[10px] font-medium inline-flex items-center gap-1">
+                                        <ShieldCheck className="w-2.5 h-2.5" />
+                                        Trusted
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-gcal-textSubtle">
+                                    @{member.user.username}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+
+                            {member.subjects.length === 0 ? (
+                              <p className="text-[12px] text-gcal-textSubtle pl-1">
+                                This member hasn&apos;t synced any subjects yet.
+                              </p>
+                            ) : (
+                              <div className="space-y-1.5">
+                                {member.subjects.map((subj) => {
+                                  const key = `${member.user.id}:${subj.id}`;
+                                  const draft = inheritanceDraft[key] ?? {
+                                    selected: false,
+                                    localSubjectId: '__NEW__',
+                                  };
+                                  return (
+                                    <div
+                                      key={subj.id}
+                                      className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 rounded-xl border transition-colors ${
+                                        draft.selected
+                                          ? 'border-gcal-blue/50 bg-gcal-blueTint/20'
+                                          : 'border-gcal-borderLight bg-gcal-shell/50'
+                                      }`}
+                                    >
+                                      <label className="flex items-center gap-2.5 min-w-0 cursor-pointer flex-1">
+                                        <input
+                                          type="checkbox"
+                                          checked={draft.selected}
+                                          onChange={(e) => {
+                                            const checked = e.target.checked;
+                                            setInheritanceDraft((prev) => ({
+                                              ...prev,
+                                              [key]: {
+                                                ...draft,
+                                                selected: checked,
+                                              },
+                                            }));
+                                          }}
+                                          className="w-4 h-4 accent-gcal-blue rounded shrink-0"
+                                        />
+                                        <span
+                                          className="w-3 h-3 rounded-full shrink-0"
+                                          style={{ backgroundColor: subj.color }}
+                                        />
+                                        <span className="text-[13px] font-medium text-gcal-text truncate">
+                                          {subj.name}
+                                        </span>
+                                        {subj.disabled_mode !== 'none' && (
+                                          <span className="text-[10px] text-gcal-textSubtle">
+                                            (disabled locally)
+                                          </span>
+                                        )}
+                                      </label>
+
+                                      {draft.selected && (
+                                        <div className="flex items-center gap-1.5 shrink-0 pl-6 sm:pl-0">
+                                          <span className="text-[11px] text-gcal-textMuted">
+                                            Map to:
+                                          </span>
+                                          <select
+                                            aria-label={`Local subject for ${subj.name} from ${member.user.displayName}`}
+                                            value={draft.localSubjectId}
+                                            onChange={(e) => {
+                                              const val = e.target.value;
+                                              setInheritanceDraft((prev) => ({
+                                                ...prev,
+                                                [key]: { ...draft, localSubjectId: val },
+                                              }));
+                                            }}
+                                            className="h-8 max-w-[190px] px-2 rounded-lg border border-gcal-border bg-gcal-surface text-[12px] text-gcal-text focus:outline-none focus:border-gcal-blue"
+                                          >
+                                            <option value="__NEW__">
+                                              + Create &quot;{subj.name}&quot;
+                                            </option>
+                                            {localSubjects.map((ls) => (
+                                              <option key={ls.id} value={ls.id}>
+                                                {ls.name}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            {(member.statuses ?? []).length > 0 && (
+                              <div className="pt-2 border-t border-gcal-borderLight space-y-1.5">
+                                <div className="flex items-center justify-between gap-2 px-1">
+                                  <span className="text-[11px] font-medium text-gcal-textMuted">
+                                    Inherit statuses (optional)
+                                  </span>
+                                  <span className="text-[10px] text-gcal-textSubtle">
+                                    Unchecked defaults to Pending / Off
+                                  </span>
+                                </div>
+                                <div className="space-y-1.5">
+                                  {(member.statuses ?? []).map((st) => {
+                                    const stKey = `${member.user.id}:${st.id}`;
+                                    const stDraft = statusInheritanceDraft[stKey] ?? {
+                                      selected: false,
+                                      localStatusId: '__NEW__',
+                                    };
+                                    const catHint = formatStatusCategoryHint(st.category);
+                                    const suggestedCreateLabel = pickUniqueStatusLabel(
+                                      st.label,
+                                      localStatuses,
+                                      st.category
+                                    );
+                                    return (
+                                      <div
+                                        key={st.id}
+                                        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 rounded-xl border transition-colors ${
+                                          stDraft.selected
+                                            ? 'border-gcal-blue/50 bg-gcal-blueTint/20'
+                                            : 'border-gcal-borderLight bg-gcal-shell/50'
+                                        }`}
+                                      >
+                                        <label className="flex items-center gap-2.5 min-w-0 cursor-pointer flex-1">
+                                          <input
+                                            type="checkbox"
+                                            checked={stDraft.selected}
+                                            onChange={(e) => {
+                                              const checked = e.target.checked;
+                                              setStatusInheritanceDraft((prev) => ({
+                                                ...prev,
+                                                [stKey]: {
+                                                  ...stDraft,
+                                                  selected: checked,
+                                                },
+                                              }));
+                                            }}
+                                            className="w-4 h-4 accent-gcal-blue rounded shrink-0"
+                                          />
+                                          <span
+                                            className="w-3 h-3 rounded-full shrink-0"
+                                            style={{ backgroundColor: st.color }}
+                                          />
+                                          <span className="text-[13px] font-medium text-gcal-text truncate">
+                                            {st.label}
+                                          </span>
+                                          <span className="text-[10px] text-gcal-textSubtle shrink-0">
+                                            ({catHint})
+                                          </span>
+                                        </label>
+
+                                        {stDraft.selected && (
+                                          <div className="flex items-center gap-1.5 shrink-0 pl-6 sm:pl-0">
+                                            <span className="text-[11px] text-gcal-textMuted">
+                                              Map to:
+                                            </span>
+                                            <select
+                                              aria-label={`Local status for ${st.label} from ${member.user.displayName}`}
+                                              value={stDraft.localStatusId}
+                                              onChange={(e) => {
+                                                const val = e.target.value;
+                                                setStatusInheritanceDraft((prev) => ({
+                                                  ...prev,
+                                                  [stKey]: { ...stDraft, localStatusId: val },
+                                                }));
+                                              }}
+                                              className="h-8 max-w-[190px] px-2 rounded-lg border border-gcal-border bg-gcal-surface text-[12px] text-gcal-text focus:outline-none focus:border-gcal-blue"
+                                            >
+                                              <option value="__NEW__">
+                                                + Create &quot;{suggestedCreateLabel}&quot;
+                                              </option>
+                                              {localStatuses.map((ls) => (
+                                                <option key={ls.id} value={ls.id}>
+                                                  {ls.label} ({formatStatusCategoryHint(ls.category)})
+                                                </option>
+                                              ))}
+                                            </select>
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {otherMembers.length > 0 && (
+                    <div className="flex items-center justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => void handleSaveInheritancesSubmit()}
+                        className="h-10 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium inline-flex items-center gap-2 transition-colors disabled:opacity-60"
+                      >
+                        {actionBusy ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Check className="w-4 h-4" />
+                        )}
+                        <span>
+                          {detail.room.onboardingCompleted
+                            ? 'Save Inheritance'
+                            : 'Accept Room & Save'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 2: MEMBERS, JOIN APPROVALS, MUTE, TRUST & SLOT PATTERNS */}
+              {detailTab === 'members' && (
+                <div className="space-y-4">
+                  {/* Creator-only Join Requests */}
+                  {detail.room.role === 'creator' && detail.joinRequests.length > 0 && (
+                    <div className="p-3.5 rounded-2xl bg-amber-50/80 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/50 space-y-2.5">
+                      <div className="flex items-center gap-2 text-[13px] font-medium text-amber-950 dark:text-amber-100">
+                        <UserPlus className="w-4 h-4" />
+                        <span>
+                          Pending Join Requests ({detail.joinRequests.length})
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {detail.joinRequests.map((req) => (
+                          <div
+                            key={req.user.id}
+                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-gcal-surface border border-gcal-borderLight"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <UserAvatar user={req.user} size="sm" />
+                              <div className="min-w-0">
+                                <div className="text-[13px] font-medium text-gcal-text truncate">
+                                  {req.user.displayName}
+                                </div>
+                                <div className="text-[11px] text-gcal-textSubtle truncate">
+                                  @{req.user.username}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={actionBusy}
+                                onClick={async () => {
+                                  setActionBusy(true);
+                                  try {
+                                    await onReviewJoinRequest(
+                                      detail.room.id,
+                                      req.user.id,
+                                      'accept'
+                                    );
+                                    await loadRoomDetail(detail.room.id, true);
+                                  } catch (err) {
+                                    setLocalError(
+                                      err instanceof Error ? err.message : 'Failed to accept.'
+                                    );
+                                  } finally {
+                                    setActionBusy(false);
+                                  }
+                                }}
+                                className="h-8 px-3 rounded-full bg-gcal-green text-white text-[12px] font-medium hover:brightness-110 inline-flex items-center gap-1"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Accept</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={actionBusy}
+                                onClick={async () => {
+                                  setActionBusy(true);
+                                  try {
+                                    await onReviewJoinRequest(
+                                      detail.room.id,
+                                      req.user.id,
+                                      'reject'
+                                    );
+                                    await loadRoomDetail(detail.room.id, true);
+                                  } catch (err) {
+                                    setLocalError(
+                                      err instanceof Error ? err.message : 'Failed to reject.'
+                                    );
+                                  } finally {
+                                    setActionBusy(false);
+                                  }
+                                }}
+                                className="h-8 px-3 rounded-full border border-gcal-border text-[12px] text-gcal-textMuted hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400"
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Accepted Members List */}
+                  <div className="space-y-2.5">
+                    {detail.members.map((member) => {
+                      const isSelf = member.user.id === currentUserId;
+                      const pref = member.preference;
+                      const isMuted = Boolean(pref?.isMuted);
+                      const isTrusted = !isMuted && Boolean(pref?.isTrusted);
+                      const pattern = pref?.trustPattern ?? createEmptyTrustPattern();
+                      const patternCount = countActiveTrustPatternSlots(pattern);
+                      const patternOpen = expandedPatternUserId === member.user.id;
+
+                      return (
+                        <div
+                          key={member.user.id}
+                          className="rounded-2xl border border-gcal-borderLight bg-gcal-surface p-3.5 space-y-3"
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <UserAvatar user={member.user} size="sm" />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-[14px] font-medium text-gcal-text truncate">
+                                    {member.user.displayName}
+                                  </span>
+                                  {isSelf && (
+                                    <span className="px-1.5 py-0.5 rounded bg-gcal-surfaceAlt text-gcal-textMuted text-[10px] font-medium">
+                                      You
+                                    </span>
+                                  )}
+                                  {member.role === 'creator' && (
+                                    <span className="px-1.5 py-0.5 rounded bg-gcal-blueTint text-gcal-blue text-[10px] font-semibold">
+                                      Creator
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-gcal-textSubtle">
+                                  @{member.user.username} · {member.subjects.length} subject
+                                  {member.subjects.length === 1 ? '' : 's'}
+                                </div>
+                              </div>
+                            </div>
+
+                            {!isSelf && (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {/* Mute toggle (mutually exclusive with Trust) */}
+                                <button
+                                  type="button"
+                                  disabled={actionBusy}
+                                  onClick={() =>
+                                    void handleTogglePreference(
+                                      member,
+                                      isMuted
+                                        ? { isMuted: false }
+                                        : { isMuted: true, isTrusted: false }
+                                    )
+                                  }
+                                  title={
+                                    isMuted
+                                      ? 'Unmute member so their suggestions show in your timeline'
+                                      : 'Mute member (turns off Trust and hides their suggestions from your timeline)'
+                                  }
+                                  className={`h-8 px-3 rounded-full text-[12px] font-medium border inline-flex items-center gap-1.5 transition-colors ${
+                                    isMuted
+                                      ? 'bg-amber-100 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700/60 text-amber-900 dark:text-amber-200'
+                                      : 'bg-gcal-shell border-gcal-border text-gcal-textMuted hover:bg-gcal-hover'
+                                  }`}
+                                >
+                                  {isMuted ? (
+                                    <>
+                                      <VolumeX className="w-3.5 h-3.5" />
+                                      <span>Muted</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Volume2 className="w-3.5 h-3.5" />
+                                      <span>Mute</span>
+                                    </>
+                                  )}
+                                </button>
+
+                                {/* Trust toggle (mutually exclusive with Mute) */}
+                                <button
+                                  type="button"
+                                  disabled={actionBusy}
+                                  onClick={() =>
+                                    void handleTogglePreference(
+                                      member,
+                                      isTrusted
+                                        ? { isTrusted: false }
+                                        : { isTrusted: true, isMuted: false }
+                                    )
+                                  }
+                                  title={
+                                    isTrusted
+                                      ? 'Disable auto-accept for this member'
+                                      : 'Trust member (turns off Mute and auto-accepts inherited sessions matching your Slot Presets)'
+                                  }
+                                  className={`h-8 px-3 rounded-full text-[12px] font-medium border inline-flex items-center gap-1.5 transition-colors ${
+                                    isTrusted
+                                      ? 'bg-gcal-greenBg border-gcal-green/40 text-gcal-green'
+                                      : 'bg-gcal-shell border-gcal-border text-gcal-textMuted hover:bg-gcal-hover'
+                                  }`}
+                                >
+                                  {isTrusted ? (
+                                    <>
+                                      <ShieldCheck className="w-3.5 h-3.5" />
+                                      <span>Trusted</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Shield className="w-3.5 h-3.5" />
+                                      <span>Trust</span>
+                                    </>
+                                  )}
+                                </button>
+
+                                {/* Slot Pattern toggle — available ONLY after member is Trusted and not Muted */}
+                                {!isMuted && isTrusted && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedPatternUserId((cur) =>
+                                        cur === member.user.id ? null : member.user.id
+                                      )
+                                    }
+                                    className={`h-8 px-3 rounded-full text-[12px] font-medium border inline-flex items-center gap-1.5 transition-colors ${
+                                      patternOpen || pattern.enabled
+                                        ? 'bg-gcal-blueTint border-gcal-blue/40 text-gcal-blue'
+                                        : 'bg-gcal-shell border-gcal-border text-gcal-textMuted hover:bg-gcal-hover'
+                                    }`}
+                                  >
+                                    <CalendarClock className="w-3.5 h-3.5" />
+                                    <span>
+                                      Pattern
+                                      {pattern.enabled && slotTypes.length > 0
+                                        ? ` (${patternCount})`
+                                        : ''}
+                                    </span>
+                                  </button>
+                                )}
+
+                                {detail.room.role === 'creator' && (
+                                  <button
+                                    type="button"
+                                    disabled={actionBusy}
+                                    onClick={async () => {
+                                      setActionBusy(true);
+                                      try {
+                                        await onRemoveOrLeave(
+                                          detail.room.id,
+                                          member.user.id
+                                        );
+                                        await loadRoomDetail(detail.room.id, true);
+                                      } catch (err) {
+                                        setLocalError(
+                                          err instanceof Error
+                                            ? err.message
+                                            : 'Failed to remove member.'
+                                        );
+                                      } finally {
+                                        setActionBusy(false);
+                                      }
+                                    }}
+                                    title={`Remove ${member.user.displayName}`}
+                                    aria-label={`Remove ${member.user.displayName}`}
+                                    className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          {!isSelf && isMuted && (
+                            <div className="px-3 py-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/40 text-[11px] text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                              <BellOff className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                Muted — changes from {member.user.displayName} will not show on
+                                your timeline, even for inherited subjects.
+                              </span>
+                            </div>
+                          )}
+
+                          {!isSelf && !isMuted && isTrusted && pref?.sessionsSinceMs && (
+                            <div className="px-3 py-1.5 rounded-xl bg-gcal-greenBg/50 border border-gcal-green/25 text-[11px] text-gcal-green flex items-center gap-1.5">
+                              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                Trusted since{' '}
+                                {new Date(pref.sessionsSinceMs).toLocaleString(undefined, {
+                                  month: 'short',
+                                  day: 'numeric',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}{' '}
+                                — older sessions are ignored; new matching sessions auto-accept.
+                              </span>
+                            </div>
+                          )}
+
+                          {!isSelf && !isMuted && isTrusted && slotTypes.length === 0 && (
+                            <div className="px-3 py-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/40 text-[11px] text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                              <span>
+                                No Slot Presets created yet — auto-accept only runs when a session
+                                matches one of your Slot Presets.
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onClose();
+                                  onOpenSlotTypesSettings();
+                                }}
+                                className="h-7 px-2.5 rounded-full bg-gcal-blue text-gcal-onBlue text-[11px] font-medium shrink-0"
+                              >
+                                Create Slot Presets
+                              </button>
+                            </div>
+                          )}
+
+                          {/* Pattern Editor (only after Trusted and not Muted!) */}
+                          {!isSelf && !isMuted && isTrusted && patternOpen && (
+                            <div className="p-3 rounded-xl bg-gcal-shell border border-gcal-borderLight space-y-3">
+                              {slotTypes.length === 0 ? (
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[12px]">
+                                  <p className="text-gcal-textMuted">
+                                    Auto-accept and slot patterns require{' '}
+                                    <strong className="text-gcal-text">Slot Presets</strong>.
+                                    Create at least one Slot Preset in Settings → Slot Types to
+                                    match incoming sessions.
+                                  </p>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onClose();
+                                      onOpenSlotTypesSettings();
+                                    }}
+                                    className="h-8 px-3 rounded-full bg-gcal-blueTint text-gcal-blue text-[12px] font-medium shrink-0 self-start sm:self-auto"
+                                  >
+                                    Create Slot Presets
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                      <div className="text-[12px] font-medium text-gcal-text">
+                                        Trusted Slot Pattern for {member.user.displayName}
+                                      </div>
+                                      <div className="text-[11px] text-gcal-textSubtle">
+                                        {pattern.enabled
+                                          ? 'Checked day & slot cells auto-accept; sessions outside them show as suggestions to Accept or Reject.'
+                                          : 'Auto-accepting inherited sessions that match any of your Slot Presets (non-matching times remain suggestions).'}
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={actionBusy}
+                                      onClick={() =>
+                                        void handleTogglePreference(member, {
+                                          trustPattern: {
+                                            ...pattern,
+                                            enabled: !pattern.enabled,
+                                          },
+                                        })
+                                      }
+                                      className={`h-8 px-3 rounded-full text-[11px] font-medium border transition-colors ${
+                                        pattern.enabled
+                                          ? 'bg-gcal-blue text-gcal-onBlue border-gcal-blue'
+                                          : 'bg-gcal-surface border-gcal-border text-gcal-text hover:bg-gcal-hover'
+                                      }`}
+                                    >
+                                      {pattern.enabled
+                                        ? 'Slot Pattern: ON'
+                                        : 'Enable Slot Pattern'}
+                                    </button>
+                                  </div>
+
+                                  {pattern.enabled && (
+                                    <div className="overflow-x-auto gcal-scroll">
+                                      <table className="w-full text-left border-collapse text-[11px]">
+                                        <thead>
+                                          <tr className="border-b border-gcal-border text-gcal-textSubtle">
+                                            <th className="py-1.5 pr-2 font-medium">
+                                              Slot Preset
+                                            </th>
+                                            <th className="py-1.5 px-1.5 text-center font-medium text-gcal-blue">
+                                              Any day
+                                            </th>
+                                            {orderedWeekdays.map((wd) => (
+                                              <th
+                                                key={wd}
+                                                className="py-1.5 px-1 text-center font-medium"
+                                              >
+                                                {WEEKDAY_LABELS[wd]}
+                                              </th>
+                                            ))}
+                                          </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-gcal-borderLight">
+                                          {slotTypes.map((slot) => {
+                                            const anyDayChecked =
+                                              pattern.anyDaySlotIds.includes(slot.id);
+                                            return (
+                                              <tr key={slot.id}>
+                                                <td className="py-2 pr-2">
+                                                  <div className="font-medium text-gcal-text truncate max-w-[140px]">
+                                                    {slot.name}
+                                                  </div>
+                                                  <div className="text-[10px] text-gcal-textSubtle tabular-nums">
+                                                    {slot.start_time}–{slot.end_time}
+                                                  </div>
+                                                </td>
+                                                <td className="py-2 px-1.5 text-center">
+                                                  <input
+                                                    type="checkbox"
+                                                    aria-label={`Auto-accept ${slot.name} on any day`}
+                                                    checked={anyDayChecked}
+                                                    disabled={actionBusy}
+                                                    onChange={() =>
+                                                      toggleSlotInPattern(
+                                                        member,
+                                                        slot.id,
+                                                        'anyDay'
+                                                      )
+                                                    }
+                                                    className="w-4 h-4 accent-gcal-blue rounded cursor-pointer"
+                                                  />
+                                                </td>
+                                                {orderedWeekdays.map((wd) => {
+                                                  const dayChecked =
+                                                    anyDayChecked ||
+                                                    Boolean(
+                                                      pattern.weekdaySlots[wd]?.includes(
+                                                        slot.id
+                                                      )
+                                                    );
+                                                  return (
+                                                    <td
+                                                      key={wd}
+                                                      className="py-2 px-1 text-center"
+                                                    >
+                                                      <input
+                                                        type="checkbox"
+                                                        aria-label={`Auto-accept ${slot.name} on ${WEEKDAY_LABELS[wd]}`}
+                                                        checked={dayChecked}
+                                                        disabled={actionBusy || anyDayChecked}
+                                                        onChange={() =>
+                                                          toggleSlotInPattern(
+                                                            member,
+                                                            slot.id,
+                                                            wd
+                                                          )
+                                                        }
+                                                        className={`w-4 h-4 accent-gcal-blue rounded cursor-pointer ${
+                                                          anyDayChecked ? 'opacity-60' : ''
+                                                        }`}
+                                                      />
+                                                    </td>
+                                                  );
+                                                })}
+                                              </tr>
+                                            );
+                                          })}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 3: ROOM INFO & ADMIN */}
+              {detailTab === 'settings' && (
+                <div className="space-y-3">
+                  {detail.room.role === 'creator' ? (
+                    <>
+                      <div className="p-4 rounded-2xl border border-gcal-borderLight bg-gcal-surface flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <div className="text-[13px] font-medium text-gcal-text">
+                            Regenerate invite code
+                          </div>
+                          <div className="text-[11px] text-gcal-textSubtle">
+                            Invalidates the old invite code so new users must use the new code.
+                            Existing members stay in the room.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={async () => {
+                            setActionBusy(true);
+                            try {
+                              const nextCode = await onRegenerateCode(detail.room.id);
+                              setStatusMessage(`New room code generated: ${nextCode}`);
+                              await loadRoomDetail(detail.room.id, true);
+                            } catch (err) {
+                              setLocalError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Failed to regenerate room code.'
+                              );
+                            } finally {
+                              setActionBusy(false);
+                            }
+                          }}
+                          className="h-9 px-4 rounded-full border border-gcal-border bg-gcal-shell hover:bg-gcal-hover text-[12px] font-medium text-gcal-text inline-flex items-center gap-1.5 shrink-0"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>Regenerate code</span>
+                        </button>
+                      </div>
+
+                      <div className="p-4 rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50/50 dark:bg-red-950/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <div className="text-[13px] font-medium text-red-700 dark:text-red-300">
+                            Delete room
+                          </div>
+                          <div className="text-[11px] text-gcal-textSubtle">
+                            Permanently deletes this room for all members. Logged sessions already
+                            on timelines remain untouched.
+                          </div>
+                        </div>
+                        {confirmDanger === 'delete' ? (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDanger(null)}
+                              className="h-8 px-3 rounded-full border border-gcal-border text-[12px] text-gcal-textMuted"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={async () => {
+                                setActionBusy(true);
+                                try {
+                                  await onDeleteRoom(detail.room.id);
+                                  setSelectedRoomId(null);
+                                  setDetail(null);
+                                  setConfirmDanger(null);
+                                  setStatusMessage(`Deleted room "${detail.room.name}".`);
+                                } catch (err) {
+                                  setLocalError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Failed to delete room.'
+                                  );
+                                } finally {
+                                  setActionBusy(false);
+                                }
+                              }}
+                              className="h-8 px-3.5 rounded-full bg-red-600 text-white text-[12px] font-medium hover:bg-red-700"
+                            >
+                              Confirm delete
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDanger('delete')}
+                            className="h-9 px-4 rounded-full border border-red-300 dark:border-red-800 text-red-600 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950/60 text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete room</span>
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="p-4 rounded-2xl border border-gcal-borderLight bg-gcal-surface flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[13px] font-medium text-gcal-text">
+                          Leave room
+                        </div>
+                        <div className="text-[11px] text-gcal-textSubtle">
+                          Stops sharing &amp; removes room inheritance rules. Previously accepted
+                          sessions stay in your attendance log.
+                        </div>
+                      </div>
+                      {confirmDanger === 'leave' ? (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDanger(null)}
+                            className="h-8 px-3 rounded-full border border-gcal-border text-[12px] text-gcal-textMuted"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actionBusy || !currentUserId}
+                            onClick={async () => {
+                              if (!currentUserId) return;
+                              setActionBusy(true);
+                              try {
+                                await onRemoveOrLeave(detail.room.id, currentUserId);
+                                setSelectedRoomId(null);
+                                setDetail(null);
+                                setConfirmDanger(null);
+                                setStatusMessage(`Left room "${detail.room.name}".`);
+                              } catch (err) {
+                                setLocalError(
+                                  err instanceof Error ? err.message : 'Failed to leave room.'
+                                );
+                              } finally {
+                                setActionBusy(false);
+                              }
+                            }}
+                            className="h-8 px-3.5 rounded-full bg-red-600 text-white text-[12px] font-medium hover:bg-red-700"
+                          >
+                            Confirm leave
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDanger('leave')}
+                          className="h-9 px-4 rounded-full border border-gcal-border text-gcal-text hover:bg-gcal-hover text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>Leave room</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            /* LOBBY VIEW */
+            <>
+              {displayedError && (
+                <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800/60 text-[12px] text-red-700 dark:text-red-200 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{displayedError}</span>
+                </div>
+              )}
+
+              {statusMessage && (
+                <div className="p-3 rounded-xl bg-gcal-greenBg/70 border border-gcal-green/30 text-[12px] text-gcal-text flex items-center gap-2">
+                  <Check className="w-4 h-4 text-gcal-green shrink-0" />
+                  <span>{statusMessage}</span>
+                </div>
+              )}
+
+              {/* Join or Create Room Card */}
+              <div className="p-4 rounded-2xl bg-gcal-surfaceAlt/70 border border-gcal-borderLight space-y-3">
+                <div
+                  role="tablist"
+                  className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-gcal-shell border border-gcal-borderLight"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={lobbyAction === 'join'}
+                    onClick={() => {
+                      setLobbyAction('join');
+                      setLocalError(null);
+                    }}
+                    className={`h-8 rounded-lg text-[13px] font-medium transition-colors ${
+                      lobbyAction === 'join'
+                        ? 'bg-gcal-surface text-gcal-text shadow-xs'
+                        : 'text-gcal-textMuted hover:text-gcal-text'
+                    }`}
+                  >
+                    Join via Code
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={lobbyAction === 'create'}
+                    onClick={() => {
+                      setLobbyAction('create');
+                      setLocalError(null);
+                    }}
+                    className={`h-8 rounded-lg text-[13px] font-medium transition-colors ${
+                      lobbyAction === 'create'
+                        ? 'bg-gcal-surface text-gcal-text shadow-xs'
+                        : 'text-gcal-textMuted hover:text-gcal-text'
+                    }`}
+                  >
+                    Create Room
+                  </button>
+                </div>
+
+                {lobbyAction === 'join' ? (
+                  <form onSubmit={(e) => void handleJoinSubmit(e)} className="space-y-2.5">
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={joinCode}
+                        onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                        placeholder="Enter room code (e.g. ABCD-EFGH)"
+                        disabled={actionBusy}
+                        className="flex-1 h-10 px-3 rounded-xl border border-gcal-border bg-gcal-surface font-mono text-[13px] uppercase tracking-wider text-gcal-text focus:outline-none focus:border-gcal-blue"
+                      />
+                      <button
+                        type="submit"
+                        disabled={actionBusy}
+                        className="h-10 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60"
+                      >
+                        <UserCheck className="w-4 h-4" />
+                        <span>Request to join</span>
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-gcal-textSubtle">
+                      Only the room creator can approve join requests. Once accepted, your
+                      synced subjects and sessions are shared with room members.
+                    </p>
+                  </form>
+                ) : (
+                  <form onSubmit={(e) => void handleCreateSubmit(e)} className="space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={createName}
+                        onChange={(e) => setCreateName(e.target.value)}
+                        placeholder="Room / club name (e.g. Sem 6 CSE-A)"
+                        disabled={actionBusy}
+                        className="h-10 px-3 rounded-xl border border-gcal-border bg-gcal-surface text-[13px] text-gcal-text focus:outline-none focus:border-gcal-blue"
+                      />
+                      <input
+                        type="text"
+                        value={createDesc}
+                        onChange={(e) => setCreateDesc(e.target.value)}
+                        placeholder="Short description (optional)"
+                        disabled={actionBusy}
+                        className="h-10 px-3 rounded-xl border border-gcal-border bg-gcal-surface text-[13px] text-gcal-text focus:outline-none focus:border-gcal-blue"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[11px] text-gcal-textSubtle">
+                        Generates an invite code. Accepted members can see each other&apos;s
+                        subjects &amp; timetable sessions.
+                      </p>
+                      <button
+                        type="submit"
+                        disabled={actionBusy}
+                        className="h-9 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>Create room</span>
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              {/* Accepted Rooms */}
+              <div className="space-y-2">
+                <div className="text-[12px] font-medium text-gcal-textMuted px-1">
+                  Your Rooms ({rooms.length})
+                </div>
+                {rooms.length === 0 ? (
+                  <p className="text-[13px] text-gcal-textSubtle text-center py-6 border border-dashed border-gcal-borderLight rounded-2xl">
+                    You aren&apos;t in any rooms yet. Create one or join with an invite code
+                    above.
+                  </p>
+                ) : (
+                  rooms.map((room) => (
+                    <div
+                      key={room.id}
+                      onClick={() => setSelectedRoomId(room.id)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedRoomId(room.id);
+                        }
+                      }}
+                      className="p-3.5 rounded-2xl border border-gcal-borderLight bg-gcal-surface hover:bg-gcal-hover/50 transition-colors cursor-pointer flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[14px] font-medium text-gcal-text truncate">
+                            {room.name}
+                          </span>
+                          {room.role === 'creator' && (
+                            <span className="px-1.5 py-0.5 rounded bg-gcal-blueTint text-gcal-blue text-[10px] font-semibold">
+                              Creator
+                            </span>
+                          )}
+                          {!room.onboardingCompleted && (
+                            <span className="px-2 py-0.5 rounded-full bg-gcal-blue text-gcal-onBlue text-[10px] font-medium">
+                              Setup subjects
+                            </span>
+                          )}
+                          {room.pendingRequestCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-semibold">
+                              {room.pendingRequestCount} join request
+                              {room.pendingRequestCount === 1 ? '' : 's'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[12px] text-gcal-textMuted flex items-center gap-2 flex-wrap">
+                          <span>
+                            {room.memberCount} member{room.memberCount === 1 ? '' : 's'}
+                          </span>
+                          <span>·</span>
+                          <span>{room.inheritedCount} inherited subjects</span>
+                          {room.code && (
+                            <>
+                              <span>·</span>
+                              <span className="font-mono text-[11px]">{room.code}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <span className="text-[12px] font-medium text-gcal-blue shrink-0">
+                        Open →
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Pending Join Requests Sent */}
+              {pendingRooms.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  <div className="text-[12px] font-medium text-gcal-textMuted px-1">
+                    Waiting for Creator Approval ({pendingRooms.length})
+                  </div>
+                  {pendingRooms.map((room) => (
+                    <div
+                      key={room.id}
+                      className="px-3.5 py-2.5 rounded-xl border border-gcal-borderLight bg-gcal-shell/60 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-medium text-gcal-text truncate">
+                          {room.name}
+                        </div>
+                        <div className="text-[11px] text-gcal-textSubtle">
+                          Pending approval from room creator
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 text-[11px] font-medium shrink-0">
+                        Pending
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+

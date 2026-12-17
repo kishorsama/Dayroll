@@ -18,6 +18,8 @@ import {
   calculateSemesterSummaries,
   filterSessionsBySemester,
   filterSubjectsBySemester,
+  findDuplicateStatusLabel,
+  pickAutoExcludedStatusLabel,
   sortSubjectsAlphabetically,
 } from '../utils/attendance';
 import { pickNextSubjectColor } from '../utils/colors';
@@ -197,9 +199,19 @@ export async function deleteSubjectAndSessions(id: string): Promise<void> {
 export async function saveStatus(
   input: Omit<Status, 'id' | 'created_at'> & { id?: string }
 ): Promise<Status> {
+  const cleanLabel = input.label.trim();
+  if (!cleanLabel) {
+    throw new Error('Status label is required.');
+  }
+  const existingStatuses = await db.statuses.toArray();
+  const duplicate = findDuplicateStatusLabel(cleanLabel, existingStatuses, input.id);
+  if (duplicate) {
+    throw new Error(`A status named "${duplicate.label}" already exists.`);
+  }
+
   if (input.id) {
     await db.statuses.update(input.id, {
-      label: input.label.trim(),
+      label: cleanLabel,
       category: input.category,
       color: input.color,
     });
@@ -209,7 +221,7 @@ export async function saveStatus(
   }
   const status: Status = {
     id: createId(),
-    label: input.label.trim(),
+    label: cleanLabel,
     category: input.category,
     color: input.color,
     created_at: Date.now(),
@@ -309,24 +321,197 @@ export type RecurrenceScope = 'single' | 'following' | 'all';
 
 const PENDING_STATUS_COLOR = '#5f6368';
 
-async function getOrCreatePendingStatusId(): Promise<string> {
+export async function getOrCreateExcludedStatusId(
+  kind: 'pending' | 'off' = 'pending'
+): Promise<string> {
   const existingStatuses = await db.statuses.toArray();
-  const found = existingStatuses.find(
-    (st) =>
-      st.category === 'EXCLUDED' &&
-      st.label.trim().toLowerCase() === 'pending'
-  );
+  const excluded = existingStatuses.filter((st) => st.category === 'EXCLUDED');
+
+  if (kind === 'off') {
+    const offMatch =
+      excluded.find((st) => st.label.trim().toLowerCase() === 'off') ??
+      excluded.find((st) => st.label.trim().toLowerCase() === 'class off') ??
+      excluded.find((st) => st.label.trim().toLowerCase() !== 'pending');
+    if (offMatch) return offMatch.id;
+
+    const createdOff: Status = {
+      id: createId(),
+      label: pickAutoExcludedStatusLabel('off', existingStatuses),
+      category: 'EXCLUDED',
+      color: PENDING_STATUS_COLOR,
+      created_at: Date.now(),
+    };
+    await db.statuses.add(createdOff);
+    return createdOff.id;
+  }
+
+  const found =
+    excluded.find((st) => st.label.trim().toLowerCase() === 'pending') ??
+    excluded.find((st) => st.label.trim().toLowerCase() === 'room pending');
   if (found) return found.id;
 
   const created: Status = {
     id: createId(),
-    label: 'Pending',
+    label: pickAutoExcludedStatusLabel('pending', existingStatuses),
     category: 'EXCLUDED',
     color: PENDING_STATUS_COLOR,
     created_at: Date.now(),
   };
   await db.statuses.add(created);
   return created.id;
+}
+
+async function getOrCreatePendingStatusId(): Promise<string> {
+  return getOrCreateExcludedStatusId('pending');
+}
+
+export async function createSessionsFromRoomSuggestions(
+  items: Array<{
+    isExcluded: boolean;
+    targetStatusId?: string | null;
+    buildFields: (targetStatusId: string) => Omit<Session, 'id' | 'created_at' | 'updated_at'>;
+  }>,
+  replaceSessionIds: string[] = []
+): Promise<{ created: Session[]; replacedSessions: Session[] }> {
+  if (items.length === 0) return { created: [], replacedSessions: [] };
+  const uniqueReplaceIds = Array.from(new Set(replaceSessionIds.filter(Boolean)));
+  const now = Date.now();
+  const result = await db.transaction('rw', [db.statuses, db.sessions], async () => {
+    let pendingStatusId: string | null = null;
+    let offStatusId: string | null = null;
+    let validStatusIds: Set<string> | null = null;
+    if (items.some((item) => Boolean(item.targetStatusId))) {
+      const allStatuses = await db.statuses.toArray();
+      validStatusIds = new Set(allStatuses.map((s) => s.id));
+    }
+
+    const replacedSessions: Session[] = [];
+    if (uniqueReplaceIds.length > 0) {
+      const existing = await db.sessions.bulkGet(uniqueReplaceIds);
+      for (const s of existing) {
+        if (s) replacedSessions.push(s);
+      }
+      if (replacedSessions.length > 0) {
+        await db.sessions.bulkDelete(replacedSessions.map((s) => s.id));
+      }
+    }
+
+    const toAdd: Session[] = [];
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      let statusId: string;
+      if (item.targetStatusId && validStatusIds?.has(item.targetStatusId)) {
+        statusId = item.targetStatusId;
+      } else if (item.isExcluded) {
+        if (!offStatusId) {
+          offStatusId = await getOrCreateExcludedStatusId('off');
+        }
+        statusId = offStatusId;
+      } else {
+        if (!pendingStatusId) {
+          pendingStatusId = await getOrCreateExcludedStatusId('pending');
+        }
+        statusId = pendingStatusId;
+      }
+      const fields = item.buildFields(statusId);
+      toAdd.push({
+        id: createId(),
+        date: fields.date,
+        start_time: fields.start_time,
+        end_time: fields.end_time,
+        slot_type_id: fields.slot_type_id ?? null,
+        subject_id: fields.subject_id,
+        status_id: fields.status_id,
+        points: fields.points,
+        note: fields.note?.trim() || undefined,
+        ...(fields.room_source ? { room_source: fields.room_source } : {}),
+        created_at: now + i,
+        updated_at: now + i,
+      });
+    }
+
+    await db.sessions.bulkAdd(toAdd);
+    return { created: toAdd, replacedSessions };
+  });
+
+  scheduleFileSync();
+  return result;
+}
+
+export async function applyRoomSessionUpdate(
+  existingSessionId: string | null | undefined,
+  patch: {
+    date: string;
+    start_time: string;
+    end_time: string;
+    slot_type_id?: string | null;
+    subject_id: string;
+    points: number;
+    note?: string;
+    room_source?: Session['room_source'];
+    targetStatusId?: string | null;
+    isExcluded: boolean;
+  }
+): Promise<{ previous: Session | null; updated: Session }> {
+  const now = Date.now();
+  const result = await db.transaction('rw', [db.statuses, db.sessions], async () => {
+    const targetStatusExists = patch.targetStatusId
+      ? Boolean(await db.statuses.get(patch.targetStatusId))
+      : false;
+    const existing = existingSessionId
+      ? await db.sessions.get(existingSessionId)
+      : undefined;
+
+    if (existing) {
+      const previous = { ...existing };
+      let nextStatusId = existing.status_id;
+      if (patch.targetStatusId && targetStatusExists) {
+        nextStatusId = patch.targetStatusId;
+      } else if (patch.isExcluded) {
+        nextStatusId = await getOrCreateExcludedStatusId('off');
+      }
+      const nextRoomSource = patch.room_source ?? existing.room_source;
+      const updated: Session = {
+        ...existing,
+        date: patch.date,
+        start_time: patch.start_time,
+        end_time: patch.end_time,
+        slot_type_id: patch.slot_type_id ?? null,
+        subject_id: patch.subject_id,
+        status_id: nextStatusId,
+        points: patch.points,
+        note: patch.note?.trim() || existing.note,
+        ...(nextRoomSource ? { room_source: nextRoomSource } : {}),
+        updated_at: now,
+      };
+      await db.sessions.put(updated);
+      return { previous, updated };
+    }
+
+    const statusId =
+      patch.targetStatusId && targetStatusExists
+        ? patch.targetStatusId
+        : await getOrCreateExcludedStatusId(patch.isExcluded ? 'off' : 'pending');
+    const created: Session = {
+      id: createId(),
+      date: patch.date,
+      start_time: patch.start_time,
+      end_time: patch.end_time,
+      slot_type_id: patch.slot_type_id ?? null,
+      subject_id: patch.subject_id,
+      status_id: statusId,
+      points: patch.points,
+      note: patch.note?.trim() || undefined,
+      ...(patch.room_source ? { room_source: patch.room_source } : {}),
+      created_at: now,
+      updated_at: now,
+    };
+    await db.sessions.add(created);
+    return { previous: null, updated: created };
+  });
+
+  scheduleFileSync();
+  return result;
 }
 
 export async function saveRecurringSessions(

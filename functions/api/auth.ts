@@ -1,3 +1,4 @@
+import { cleanupUserRoomsOnAccountDelete } from './roomsSchema';
 import { isSameOriginStateChange } from './security';
 
 export interface D1RunResultLike {
@@ -10,6 +11,7 @@ export interface D1RunResultLike {
 export interface D1PreparedStatementLike {
   bind(...values: unknown[]): D1PreparedStatementLike;
   first<T = Record<string, unknown>>(): Promise<T | null>;
+  all?<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
   run(): Promise<D1RunResultLike | unknown>;
 }
 
@@ -676,7 +678,7 @@ async function readJsonBody(request: Request): Promise<{
   }
 }
 
-function buildAvatarUrl(updatedAt: string | null | undefined): string | null {
+export function buildAvatarUrl(updatedAt: string | null | undefined): string | null {
   return updatedAt ? `/api/auth/avatar?v=${encodeURIComponent(updatedAt)}` : null;
 }
 
@@ -919,13 +921,13 @@ async function saveRecoveryCodes(
     .run();
 }
 
-function getClientIp(request: Request): string | null {
+export function getClientIp(request: Request): string | null {
   const cfIp = request.headers.get('CF-Connecting-IP')?.trim();
   if (cfIp) return cfIp.slice(0, 64);
   return null;
 }
 
-function buildRateLimitKeys(
+export function buildRateLimitKeys(
   prefix: string,
   clientIp: string | null,
   identifier?: string
@@ -940,7 +942,7 @@ function buildRateLimitKeys(
   return keys;
 }
 
-async function checkRateLimits(
+export async function checkRateLimits(
   db: D1DatabaseLike,
   keys: readonly string[]
 ): Promise<number | null> {
@@ -962,7 +964,7 @@ async function checkRateLimits(
   return maxRetryAfter;
 }
 
-async function recordRateLimitFailure(
+export async function recordRateLimitFailure(
   db: D1DatabaseLike,
   key: string,
   maxAttempts: number,
@@ -1018,11 +1020,11 @@ async function recordRateLimitFailure(
   }
 }
 
-async function clearRateLimit(db: D1DatabaseLike, key: string): Promise<void> {
+export async function clearRateLimit(db: D1DatabaseLike, key: string): Promise<void> {
   await db.prepare('DELETE FROM auth_rate_limits WHERE key = ?').bind(key).run();
 }
 
-function rateLimitResponse(retryAfterSec: number): Response {
+export function rateLimitResponse(retryAfterSec: number): Response {
   return jsonResponse(
     { error: 'Too many attempts. Please wait a few minutes and try again.' },
     429,
@@ -1030,7 +1032,7 @@ function rateLimitResponse(retryAfterSec: number): Response {
   );
 }
 
-function isUniqueConstraintError(err: unknown): boolean {
+export function isUniqueConstraintError(err: unknown): boolean {
   return (
     err instanceof Error &&
     /unique|constraint/i.test(err.message)
@@ -1512,6 +1514,7 @@ async function handleDeleteAccount(
   }
 
   await ensureAttendanceTable(db);
+  await cleanupUserRoomsOnAccountDelete(db, userRow.id);
 
   const rateKeysToClear = [
     rateKey,

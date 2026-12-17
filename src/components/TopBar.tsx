@@ -19,6 +19,7 @@ import {
   Moon,
   Settings,
   Sun,
+  Users,
 } from 'lucide-react';
 import type { FileSyncState } from '../db/fileSync';
 import { usePeriodTransition } from '../hooks/usePeriodTransition';
@@ -51,6 +52,8 @@ interface TopBarProps {
   onOpenTour: () => void;
   onRetryFileSync: () => void;
   onOpenSyncModal: () => void;
+  onOpenRooms: () => void;
+  roomsBadgeCount?: number;
   showInstallAction?: boolean;
   onInstallApp?: () => void;
 }
@@ -103,6 +106,8 @@ export function TopBar({
   onOpenTour,
   onRetryFileSync,
   onOpenSyncModal,
+  onOpenRooms,
+  roomsBadgeCount = 0,
   showInstallAction = false,
   onInstallApp,
 }: TopBarProps) {
@@ -134,9 +139,15 @@ export function TopBar({
           onClick={onToggleSidebar}
           aria-expanded={sidebarOpen}
           aria-label="Toggle sidebar"
-          className="w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors shrink-0"
+          className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors shrink-0"
         >
           <Menu className="w-5 h-5" />
+          {roomsBadgeCount > 0 && (
+            <span
+              aria-hidden="true"
+              className="sm:hidden absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-gcal-blue"
+            />
+          )}
         </button>
 
         {/* GCal-style date tile icon + title (hidden on narrow windows to keep header spacious) */}
@@ -358,6 +369,22 @@ export function TopBar({
             <span>Install</span>
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={onOpenRooms}
+          title="Rooms & Clubs — share sessions & inherit subjects"
+          aria-label="Rooms and Clubs"
+          className="hidden sm:inline-flex relative items-center gap-1.5 h-8 px-2.5 rounded-full border border-gcal-borderLight bg-gcal-surface hover:bg-gcal-hover text-gcal-text text-[12px] font-medium transition-colors shrink-0"
+        >
+          <Users className="w-3.5 h-3.5 text-gcal-blue shrink-0" />
+          <span className="hidden xl:inline">Rooms</span>
+          {roomsBadgeCount > 0 && (
+            <span className="px-1.5 py-[1px] rounded-full bg-gcal-blue text-gcal-onBlue text-[10px] font-semibold tabular-nums leading-none">
+              {roomsBadgeCount}
+            </span>
+          )}
+        </button>
 
         <button
           type="button"

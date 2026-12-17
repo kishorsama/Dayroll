@@ -1,4 +1,4 @@
-import type { Semester, Session, Status, Subject } from '../types';
+import type { Semester, Session, Status, StatusCategory, Subject } from '../types';
 
 export interface SubjectStats {
   subject: Subject;
@@ -615,5 +615,82 @@ export function getTargetGuidance(
     canMissPoints: 0,
     needAttendPoints: Math.max(1, needed),
   };
+}
+
+export function formatStatusCategoryHint(category: StatusCategory): string {
+  switch (category) {
+    case 'ATTENDED':
+      return 'Attended';
+    case 'HELD_NOT_ATTENDED':
+      return 'Missed';
+    case 'EXCLUDED':
+      return 'Excluded';
+  }
+}
+
+export function findDuplicateStatusLabel<T extends Pick<Status, 'id' | 'label'>>(
+  label: string,
+  statuses: readonly T[],
+  excludeId?: string
+): T | undefined {
+  const norm = label.trim().toLowerCase();
+  if (!norm) return undefined;
+  return statuses.find(
+    (st) => st.id !== excludeId && st.label.trim().toLowerCase() === norm
+  );
+}
+
+export function pickUniqueStatusLabel(
+  desiredLabel: string,
+  existingStatuses: readonly Pick<Status, 'label'>[],
+  category?: StatusCategory
+): string {
+  const base = desiredLabel.trim() || 'Status';
+  const used = new Set(existingStatuses.map((st) => st.label.trim().toLowerCase()));
+  if (!used.has(base.toLowerCase())) {
+    return base;
+  }
+
+  if (category) {
+    const withCat = `${base} (${formatStatusCategoryHint(category)})`;
+    if (!used.has(withCat.toLowerCase())) {
+      return withCat;
+    }
+    let idx = 2;
+    while (used.has(`${base} (${formatStatusCategoryHint(category)} ${idx})`.toLowerCase())) {
+      idx += 1;
+    }
+    return `${base} (${formatStatusCategoryHint(category)} ${idx})`;
+  }
+
+  let idx = 2;
+  while (used.has(`${base} ${idx}`.toLowerCase())) {
+    idx += 1;
+  }
+  return `${base} ${idx}`;
+}
+
+export function pickAutoExcludedStatusLabel(
+  kind: 'pending' | 'off',
+  existingStatuses: readonly Pick<Status, 'label'>[]
+): string {
+  const used = new Set(existingStatuses.map((st) => st.label.trim().toLowerCase()));
+  const candidates =
+    kind === 'off'
+      ? ['Off', 'Class Off', 'Cancelled', 'No Class']
+      : ['Pending', 'Room Pending', 'Unmarked'];
+
+  for (const cand of candidates) {
+    if (!used.has(cand.toLowerCase())) {
+      return cand;
+    }
+  }
+
+  const base = kind === 'off' ? 'Class Off' : 'Pending';
+  let idx = 2;
+  while (used.has(`${base} ${idx}`.toLowerCase())) {
+    idx += 1;
+  }
+  return `${base} ${idx}`;
 }
 

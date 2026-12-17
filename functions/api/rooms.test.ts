@@ -1,0 +1,1801 @@
+import { webcrypto } from 'node:crypto';
+import { beforeAll, describe, expect, it } from 'vitest';
+import {
+  createSessionCookieHeader,
+  ensureUsersTable,
+  type D1DatabaseLike,
+  type D1PreparedStatementLike,
+} from './auth';
+import { handleRoomsRequest } from './rooms';
+import { cleanupUserRoomsOnAccountDelete } from './roomsSchema';
+
+beforeAll(() => {
+  if (!globalThis.crypto?.subtle) {
+    Object.defineProperty(globalThis, 'crypto', {
+      value: webcrypto,
+      configurable: true,
+    });
+  }
+});
+
+const TEST_SECRET = 'test-signing-secret-with-at-least-32-bytes';
+const ORIGIN = 'https://example.workers.dev';
+
+interface MockUser {
+  id: string;
+  username: string;
+  display_name: string;
+  email: string | null;
+  password_hash: string | null;
+}
+
+interface MockRoom {
+  id: string;
+  name: string;
+  description: string | null;
+  code: string;
+  creator_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface MockMember {
+  room_id: string;
+  user_id: string;
+  role: string;
+  status: string;
+  onboarding_completed: number;
+  joined_at: string;
+  accepted_at: string | null;
+}
+
+interface MockPref {
+  room_id: string;
+  viewer_user_id: string;
+  target_user_id: string;
+  is_muted: number;
+  is_trusted: number;
+  trust_pattern_json: string | null;
+  sessions_since_ms: number | null;
+  updated_at: string;
+}
+
+interface MockInheritance {
+  id: string;
+  room_id: string;
+  viewer_user_id: string;
+  source_user_id: string;
+  source_subject_id: string;
+  source_subject_name: string;
+  local_subject_id: string;
+  sessions_since_ms: number | null;
+  created_at: string;
+}
+
+interface MockStatusInheritance {
+  id: string;
+  room_id: string;
+  viewer_user_id: string;
+  source_user_id: string;
+  source_status_id: string;
+  source_status_label: string;
+  local_status_id: string;
+  created_at: string;
+}
+
+interface MockSuggestionState {
+  room_id: string;
+  viewer_user_id: string;
+  source_user_id: string;
+  source_session_id: string;
+  status: string;
+  viewer_session_id: string | null;
+  accepted_fingerprint: string | null;
+  updated_at: string;
+}
+
+function createMockRoomsD1(): D1DatabaseLike & {
+  seedUser: (id: string, username: string, displayName: string) => void;
+  setAttendance: (userId: string, payload: Record<string, unknown>) => void;
+  getRoomsCount: () => number;
+} {
+  const users = new Map<string, MockUser>();
+  const authSessions = new Map<
+    string,
+    { id: string; user_id: string; expires_at: number; created_at: string }
+  >();
+  const rateLimits = new Map<
+    string,
+    { key: string; attempts: number; window_start: number; blocked_until: number }
+  >();
+  const attendance = new Map<string, { payload: string; updated_at: string }>();
+  const rooms = new Map<string, MockRoom>();
+  const members: MockMember[] = [];
+  const prefs: MockPref[] = [];
+  const inheritances: MockInheritance[] = [];
+  const statusInheritances: MockStatusInheritance[] = [];
+  const suggestionStates: MockSuggestionState[] = [];
+
+  const makeStmt = (
+    query: string,
+    bound: unknown[] = []
+  ): D1PreparedStatementLike => ({
+    bind(...values: unknown[]) {
+      return makeStmt(query, values);
+    },
+    async first<T>() {
+      if (query.includes('FROM auth_sessions s')) {
+        const [sid, uid] = bound as [string, string];
+        const sess = authSessions.get(sid);
+        if (!sess || sess.user_id !== uid) return null;
+        const u = users.get(uid);
+        if (!u) return null;
+        return {
+          id: u.id,
+          username: u.username,
+          email: u.email,
+          display_name: u.display_name,
+          password_hash: u.password_hash,
+          avatar_updated_at: null,
+          expires_at: sess.expires_at,
+        } as unknown as T;
+      }
+      if (query.includes('FROM auth_rate_limits')) {
+        return (rateLimits.get(String(bound[0] ?? '')) ?? null) as T | null;
+      }
+      if (query.includes('FROM rooms WHERE code = ?')) {
+        const code = String(bound[0] ?? '');
+        for (const r of rooms.values()) {
+          if (r.code === code) return r as unknown as T;
+        }
+        return null;
+      }
+      if (query.includes('FROM rooms WHERE id = ?')) {
+        return (rooms.get(String(bound[0] ?? '')) ?? null) as T | null;
+      }
+      if (query.includes('SELECT COUNT(*) AS cnt FROM room_members')) {
+        const roomId = String(bound[0] ?? '');
+        const wantStatus = query.includes("status = 'pending'") ? 'pending' : 'accepted';
+        const cnt = members.filter(
+          (m) => m.room_id === roomId && m.status === wantStatus
+        ).length;
+        return { cnt } as unknown as T;
+      }
+      if (query.includes('SELECT COUNT(*) AS cnt FROM room_subject_inheritances')) {
+        const [roomId, viewerId] = bound as [string, string];
+        const cnt = inheritances.filter(
+          (i) => i.room_id === roomId && i.viewer_user_id === viewerId
+        ).length;
+        return { cnt } as unknown as T;
+      }
+      if (
+        query.includes('FROM room_members') &&
+        query.includes("AND status = 'accepted'") &&
+        query.includes('LIMIT 1')
+      ) {
+        const [roomId, excludeUserId] = bound as [string, string];
+        const found = members.find(
+          (m) =>
+            m.room_id === roomId &&
+            m.user_id !== excludeUserId &&
+            m.status === 'accepted'
+        );
+        return (found ? { user_id: found.user_id } : null) as T | null;
+      }
+      if (
+        query.includes('FROM room_members WHERE room_id = ? AND user_id = ?')
+      ) {
+        const [roomId, userId] = bound as [string, string];
+        const found = members.find(
+          (m) =>
+            m.room_id === roomId &&
+            m.user_id === userId &&
+            (!query.includes("status = 'accepted'") || m.status === 'accepted')
+        );
+        return (found ?? null) as T | null;
+      }
+      if (query.includes('FROM room_member_preferences')) {
+        const [roomId, viewerId, targetId] = bound as [string, string, string];
+        const found = prefs.find(
+          (p) =>
+            p.room_id === roomId &&
+            p.viewer_user_id === viewerId &&
+            p.target_user_id === targetId
+        );
+        return (found ?? null) as T | null;
+      }
+      if (query.includes('FROM users u') && query.includes('WHERE u.id = ?')) {
+        const userId = String(bound[0] ?? '');
+        const u = users.get(userId);
+        if (!u) return null;
+        const att = attendance.get(userId);
+        return {
+          id: u.id,
+          username: u.username,
+          display_name: u.display_name,
+          avatar_updated_at: null,
+          attendance_payload: att?.payload ?? null,
+        } as unknown as T;
+      }
+      return null;
+    },
+    async all<T>() {
+      if (query.includes('SELECT id FROM rooms WHERE creator_id = ?')) {
+        const creatorId = String(bound[0] ?? '');
+        return {
+          results: Array.from(rooms.values())
+            .filter((r) => r.creator_id === creatorId)
+            .map((r) => ({ id: r.id })) as unknown as T[],
+        };
+      }
+      if (query.includes('FROM room_members m') && query.includes('JOIN rooms r')) {
+        const userId = String(bound[0] ?? '');
+        const allowedStatuses = query.includes("IN ('accepted', 'pending')")
+          ? new Set(['accepted', 'pending'])
+          : new Set(['accepted']);
+        const res = members
+          .filter((m) => m.user_id === userId && allowedStatuses.has(m.status))
+          .map((m) => {
+            const r = rooms.get(m.room_id)!;
+            return {
+              ...r,
+              role: m.role,
+              membership_status: m.status,
+              onboarding_completed: m.onboarding_completed,
+              joined_at: m.joined_at,
+            };
+          });
+        return { results: res as unknown as T[] };
+      }
+      if (query.includes('FROM room_members m') && query.includes('JOIN users u')) {
+        const roomId = String(bound[0] ?? '');
+        const res = members
+          .filter(
+            (m) =>
+              m.room_id === roomId &&
+              (m.status === 'accepted' || m.status === 'pending')
+          )
+          .map((m) => {
+            const u = users.get(m.user_id)!;
+            const att = attendance.get(m.user_id);
+            return {
+              user_id: m.user_id,
+              role: m.role,
+              status: m.status,
+              onboarding_completed: m.onboarding_completed,
+              joined_at: m.joined_at,
+              accepted_at: m.accepted_at,
+              username: u.username,
+              display_name: u.display_name,
+              avatar_updated_at: null,
+              attendance_payload: att?.payload ?? null,
+            };
+          });
+        return { results: res as unknown as T[] };
+      }
+      if (query.includes('SELECT user_id FROM room_members')) {
+        const roomId = String(bound[0] ?? '');
+        return {
+          results: members
+            .filter((m) => m.room_id === roomId && m.status === 'accepted')
+            .map((m) => ({ user_id: m.user_id })) as unknown as T[],
+        };
+      }
+      if (query.includes('SELECT room_id FROM room_members')) {
+        const userId = String(bound[0] ?? '');
+        return {
+          results: members
+            .filter((m) => m.user_id === userId && m.status === 'accepted')
+            .map((m) => ({ room_id: m.room_id })) as unknown as T[],
+        };
+      }
+      if (query.includes('FROM room_member_preferences')) {
+        if (query.includes('WHERE room_id = ? AND viewer_user_id = ?')) {
+          const [roomId, viewerId] = bound as [string, string];
+          return {
+            results: prefs.filter(
+              (p) => p.room_id === roomId && p.viewer_user_id === viewerId
+            ) as unknown as T[],
+          };
+        }
+        const viewerId = String(bound[0] ?? '');
+        return {
+          results: prefs.filter((p) => p.viewer_user_id === viewerId) as unknown as T[],
+        };
+      }
+      if (query.includes('FROM room_subject_inheritances')) {
+        if (query.includes('WHERE room_id = ? AND viewer_user_id = ?')) {
+          const [roomId, viewerId] = bound as [string, string];
+          return {
+            results: inheritances.filter(
+              (i) => i.room_id === roomId && i.viewer_user_id === viewerId
+            ) as unknown as T[],
+          };
+        }
+        const viewerId = String(bound[0] ?? '');
+        return {
+          results: inheritances.filter(
+            (i) => i.viewer_user_id === viewerId
+          ) as unknown as T[],
+        };
+      }
+      if (query.includes('FROM room_status_inheritances')) {
+        if (query.includes('WHERE room_id = ? AND viewer_user_id = ?')) {
+          const [roomId, viewerId] = bound as [string, string];
+          return {
+            results: statusInheritances.filter(
+              (i) => i.room_id === roomId && i.viewer_user_id === viewerId
+            ) as unknown as T[],
+          };
+        }
+        const viewerId = String(bound[0] ?? '');
+        return {
+          results: statusInheritances.filter(
+            (i) => i.viewer_user_id === viewerId
+          ) as unknown as T[],
+        };
+      }
+      if (query.includes('FROM room_suggestion_states')) {
+        const viewerId = String(bound[0] ?? '');
+        return {
+          results: suggestionStates.filter(
+            (s) => s.viewer_user_id === viewerId
+          ) as unknown as T[],
+        };
+      }
+      return { results: [] };
+    },
+    async run() {
+      if (query.includes('INSERT INTO auth_sessions')) {
+        const [id, userId, expiresAt, createdAt] = bound as [
+          string,
+          string,
+          number,
+          string,
+        ];
+        authSessions.set(id, {
+          id,
+          user_id: userId,
+          expires_at: expiresAt,
+          created_at: createdAt,
+        });
+        return { success: true };
+      }
+      if (query.includes('INSERT INTO auth_rate_limits')) {
+        const [key, nowSec, immediateBlock, , windowSeconds, , , , , , , maxAttempts, blockUntil] =
+          bound as [
+            string,
+            number,
+            number,
+            number,
+            number,
+            number,
+            number,
+            number,
+            number,
+            number,
+            number,
+            number,
+            number,
+          ];
+        const existing = rateLimits.get(key);
+        let attempts = 1;
+        let windowStart = nowSec;
+        let blockedUntil = immediateBlock;
+        if (existing && nowSec - existing.window_start < windowSeconds) {
+          attempts = existing.attempts + 1;
+          windowStart = existing.window_start;
+          blockedUntil =
+            attempts >= maxAttempts
+              ? Math.max(existing.blocked_until, blockUntil)
+              : existing.blocked_until;
+        }
+        rateLimits.set(key, {
+          key,
+          attempts,
+          window_start: windowStart,
+          blocked_until: blockedUntil,
+        });
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM auth_rate_limits WHERE key = ?')) {
+        rateLimits.delete(String(bound[0] ?? ''));
+        return { success: true };
+      }
+      if (query.includes('INSERT INTO rooms')) {
+        const [id, name, description, code, creatorId, createdAt, updatedAt] =
+          bound as [string, string, string | null, string, string, string, string];
+        for (const r of rooms.values()) {
+          if (r.code === code) throw new Error('UNIQUE constraint failed: rooms.code');
+        }
+        rooms.set(id, {
+          id,
+          name,
+          description,
+          code,
+          creator_id: creatorId,
+          created_at: createdAt,
+          updated_at: updatedAt,
+        });
+        return { success: true };
+      }
+      if (query.includes('UPDATE rooms SET code = ?')) {
+        const [code, updatedAt, roomId] = bound as [string, string, string];
+        const r = rooms.get(roomId);
+        if (r) {
+          r.code = code;
+          r.updated_at = updatedAt;
+        }
+        return { success: true };
+      }
+      if (query.includes('UPDATE rooms SET creator_id = ?')) {
+        const [creatorId, updatedAt, roomId] = bound as [string, string, string];
+        const r = rooms.get(roomId);
+        if (r) {
+          r.creator_id = creatorId;
+          r.updated_at = updatedAt;
+        }
+        return { success: true };
+      }
+      if (query.includes('INSERT INTO room_members')) {
+        if (query.includes("'creator', 'accepted'")) {
+          const [roomId, userId, joinedAt, acceptedAt] = bound as [
+            string,
+            string,
+            string,
+            string,
+          ];
+          members.push({
+            room_id: roomId,
+            user_id: userId,
+            role: 'creator',
+            status: 'accepted',
+            onboarding_completed: 1,
+            joined_at: joinedAt,
+            accepted_at: acceptedAt,
+          });
+        } else {
+          const [roomId, userId, joinedAt] = bound as [string, string, string];
+          members.push({
+            room_id: roomId,
+            user_id: userId,
+            role: 'member',
+            status: 'pending',
+            onboarding_completed: 0,
+            joined_at: joinedAt,
+            accepted_at: null,
+          });
+        }
+        return { success: true };
+      }
+      if (query.includes("UPDATE room_members") && query.includes("SET status = 'accepted'")) {
+        const [acceptedAt, roomId, userId] = bound as [string, string, string];
+        const found = members.find(
+          (m) => m.room_id === roomId && m.user_id === userId
+        );
+        if (found) {
+          found.status = 'accepted';
+          found.accepted_at = acceptedAt;
+          found.onboarding_completed = 0;
+        }
+        return { success: true };
+      }
+      if (query.includes("UPDATE room_members") && query.includes("SET status = 'rejected'")) {
+        const [roomId, userId] = bound as [string, string];
+        const found = members.find(
+          (m) => m.room_id === roomId && m.user_id === userId
+        );
+        if (found) {
+          found.status = 'rejected';
+          found.accepted_at = null;
+        }
+        return { success: true };
+      }
+      if (query.includes("UPDATE room_members") && query.includes("SET status = 'pending'")) {
+        const [joinedAt, roomId, userId] = bound as [string, string, string];
+        const found = members.find(
+          (m) => m.room_id === roomId && m.user_id === userId
+        );
+        if (found) {
+          found.status = 'pending';
+          found.joined_at = joinedAt;
+          found.accepted_at = null;
+          found.onboarding_completed = 0;
+        }
+        return { success: true };
+      }
+      if (query.includes('UPDATE room_members SET onboarding_completed = 1')) {
+        const [roomId, userId] = bound as [string, string];
+        const found = members.find(
+          (m) => m.room_id === roomId && m.user_id === userId
+        );
+        if (found) found.onboarding_completed = 1;
+        return { success: true };
+      }
+      if (query.includes("UPDATE room_members SET role = 'creator'")) {
+        const [roomId, userId] = bound as [string, string];
+        const found = members.find(
+          (m) => m.room_id === roomId && m.user_id === userId
+        );
+        if (found) found.role = 'creator';
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM room_subject_inheritances WHERE room_id = ? AND viewer_user_id = ?')) {
+        const [roomId, viewerId] = bound as [string, string];
+        for (let i = inheritances.length - 1; i >= 0; i -= 1) {
+          if (
+            inheritances[i].room_id === roomId &&
+            inheritances[i].viewer_user_id === viewerId
+          ) {
+            inheritances.splice(i, 1);
+          }
+        }
+        return { success: true };
+      }
+      if (query.includes('INSERT INTO room_subject_inheritances')) {
+        const [
+          id,
+          roomId,
+          viewerId,
+          sourceUserId,
+          sourceSubjectId,
+          sourceSubjectName,
+          localSubjectId,
+          sessionsSinceMs,
+          createdAt,
+        ] = bound as [
+          string,
+          string,
+          string,
+          string,
+          string,
+          string,
+          string,
+          number | null,
+          string,
+        ];
+        inheritances.push({
+          id,
+          room_id: roomId,
+          viewer_user_id: viewerId,
+          source_user_id: sourceUserId,
+          source_subject_id: sourceSubjectId,
+          source_subject_name: sourceSubjectName,
+          local_subject_id: localSubjectId,
+          sessions_since_ms: sessionsSinceMs ?? null,
+          created_at: createdAt,
+        });
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM room_status_inheritances WHERE room_id = ? AND viewer_user_id = ?')) {
+        const [roomId, viewerId] = bound as [string, string];
+        for (let i = statusInheritances.length - 1; i >= 0; i -= 1) {
+          if (
+            statusInheritances[i].room_id === roomId &&
+            statusInheritances[i].viewer_user_id === viewerId
+          ) {
+            statusInheritances.splice(i, 1);
+          }
+        }
+        return { success: true };
+      }
+      if (query.includes('INSERT INTO room_status_inheritances')) {
+        const [
+          id,
+          roomId,
+          viewerId,
+          sourceUserId,
+          sourceStatusId,
+          sourceStatusLabel,
+          localStatusId,
+          createdAt,
+        ] = bound as [string, string, string, string, string, string, string, string];
+        statusInheritances.push({
+          id,
+          room_id: roomId,
+          viewer_user_id: viewerId,
+          source_user_id: sourceUserId,
+          source_status_id: sourceStatusId,
+          source_status_label: sourceStatusLabel,
+          local_status_id: localStatusId,
+          created_at: createdAt,
+        });
+        return { success: true };
+      }
+      if (query.includes('INSERT INTO room_member_preferences')) {
+        const [
+          roomId,
+          viewerId,
+          targetId,
+          isMuted,
+          isTrusted,
+          trustPatternJson,
+          sessionsSinceMs,
+          updatedAt,
+        ] = bound as [
+          string,
+          string,
+          string,
+          number,
+          number,
+          string | null,
+          number | null,
+          string,
+        ];
+        const existing = prefs.find(
+          (p) =>
+            p.room_id === roomId &&
+            p.viewer_user_id === viewerId &&
+            p.target_user_id === targetId
+        );
+        if (existing) {
+          existing.is_muted = isMuted;
+          existing.is_trusted = isTrusted;
+          existing.trust_pattern_json = trustPatternJson;
+          existing.sessions_since_ms = sessionsSinceMs ?? null;
+          existing.updated_at = updatedAt;
+        } else {
+          prefs.push({
+            room_id: roomId,
+            viewer_user_id: viewerId,
+            target_user_id: targetId,
+            is_muted: isMuted,
+            is_trusted: isTrusted,
+            trust_pattern_json: trustPatternJson,
+            sessions_since_ms: sessionsSinceMs ?? null,
+            updated_at: updatedAt,
+          });
+        }
+        return { success: true };
+      }
+      if (
+        query.includes('DELETE FROM room_suggestion_states') &&
+        query.includes('source_session_id = ?')
+      ) {
+        const [roomId, viewerId, sourceUserId, sourceSessionId] = bound as [
+          string,
+          string,
+          string,
+          string,
+        ];
+        for (let i = suggestionStates.length - 1; i >= 0; i -= 1) {
+          const s = suggestionStates[i];
+          if (
+            s.room_id === roomId &&
+            s.viewer_user_id === viewerId &&
+            s.source_user_id === sourceUserId &&
+            s.source_session_id === sourceSessionId
+          ) {
+            suggestionStates.splice(i, 1);
+          }
+        }
+        return { success: true };
+      }
+      if (query.includes('INSERT INTO room_suggestion_states')) {
+        const [
+          roomId,
+          viewerId,
+          sourceUserId,
+          sourceSessionId,
+          status,
+          viewerSessionId,
+          fingerprint,
+          updatedAt,
+        ] = bound as [
+          string,
+          string,
+          string,
+          string,
+          string,
+          string | null,
+          string | null,
+          string,
+        ];
+        const existing = suggestionStates.find(
+          (s) =>
+            s.room_id === roomId &&
+            s.viewer_user_id === viewerId &&
+            s.source_user_id === sourceUserId &&
+            s.source_session_id === sourceSessionId
+        );
+        if (existing) {
+          existing.status = status;
+          if (viewerSessionId) existing.viewer_session_id = viewerSessionId;
+          existing.accepted_fingerprint = fingerprint;
+          existing.updated_at = updatedAt;
+        } else {
+          suggestionStates.push({
+            room_id: roomId,
+            viewer_user_id: viewerId,
+            source_user_id: sourceUserId,
+            source_session_id: sourceSessionId,
+            status,
+            viewer_session_id: viewerSessionId,
+            accepted_fingerprint: fingerprint,
+            updated_at: updatedAt,
+          });
+        }
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM room_suggestion_states WHERE room_id = ? AND')) {
+        const [roomId, u1] = bound as [string, string];
+        for (let i = suggestionStates.length - 1; i >= 0; i -= 1) {
+          if (
+            suggestionStates[i].room_id === roomId &&
+            (suggestionStates[i].viewer_user_id === u1 ||
+              suggestionStates[i].source_user_id === u1)
+          ) {
+            suggestionStates.splice(i, 1);
+          }
+        }
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM room_status_inheritances WHERE room_id = ? AND')) {
+        const [roomId, u1] = bound as [string, string];
+        for (let i = statusInheritances.length - 1; i >= 0; i -= 1) {
+          if (
+            statusInheritances[i].room_id === roomId &&
+            (statusInheritances[i].viewer_user_id === u1 ||
+              statusInheritances[i].source_user_id === u1)
+          ) {
+            statusInheritances.splice(i, 1);
+          }
+        }
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM room_subject_inheritances WHERE room_id = ? AND')) {
+        const [roomId, u1] = bound as [string, string];
+        for (let i = inheritances.length - 1; i >= 0; i -= 1) {
+          if (
+            inheritances[i].room_id === roomId &&
+            (inheritances[i].viewer_user_id === u1 ||
+              inheritances[i].source_user_id === u1)
+          ) {
+            inheritances.splice(i, 1);
+          }
+        }
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM room_member_preferences WHERE room_id = ? AND')) {
+        const [roomId, u1] = bound as [string, string];
+        for (let i = prefs.length - 1; i >= 0; i -= 1) {
+          if (
+            prefs[i].room_id === roomId &&
+            (prefs[i].viewer_user_id === u1 || prefs[i].target_user_id === u1)
+          ) {
+            prefs.splice(i, 1);
+          }
+        }
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM room_members WHERE room_id = ? AND user_id = ?')) {
+        const [roomId, userId] = bound as [string, string];
+        for (let i = members.length - 1; i >= 0; i -= 1) {
+          if (members[i].room_id === roomId && members[i].user_id === userId) {
+            members.splice(i, 1);
+          }
+        }
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM room_suggestion_states WHERE room_id = ?')) {
+        const roomId = String(bound[0] ?? '');
+        for (let i = suggestionStates.length - 1; i >= 0; i -= 1) {
+          if (suggestionStates[i].room_id === roomId) suggestionStates.splice(i, 1);
+        }
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM room_status_inheritances WHERE room_id = ?')) {
+        const roomId = String(bound[0] ?? '');
+        for (let i = statusInheritances.length - 1; i >= 0; i -= 1) {
+          if (statusInheritances[i].room_id === roomId) statusInheritances.splice(i, 1);
+        }
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM room_subject_inheritances WHERE room_id = ?')) {
+        const roomId = String(bound[0] ?? '');
+        for (let i = inheritances.length - 1; i >= 0; i -= 1) {
+          if (inheritances[i].room_id === roomId) inheritances.splice(i, 1);
+        }
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM room_member_preferences WHERE room_id = ?')) {
+        const roomId = String(bound[0] ?? '');
+        for (let i = prefs.length - 1; i >= 0; i -= 1) {
+          if (prefs[i].room_id === roomId) prefs.splice(i, 1);
+        }
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM room_members WHERE room_id = ?')) {
+        const roomId = String(bound[0] ?? '');
+        for (let i = members.length - 1; i >= 0; i -= 1) {
+          if (members[i].room_id === roomId) members.splice(i, 1);
+        }
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM rooms WHERE id = ?')) {
+        rooms.delete(String(bound[0] ?? ''));
+        return { success: true };
+      }
+      if (query.includes('DELETE FROM room_members WHERE user_id = ?')) {
+        const uid = String(bound[0] ?? '');
+        for (let i = members.length - 1; i >= 0; i -= 1) {
+          if (members[i].user_id === uid) members.splice(i, 1);
+        }
+        return { success: true };
+      }
+      return { success: true };
+    },
+  });
+
+  return {
+    prepare: (query: string) => makeStmt(query),
+    seedUser(id, username, displayName) {
+      users.set(id, {
+        id,
+        username,
+        display_name: displayName,
+        email: null,
+        password_hash: 'hash',
+      });
+    },
+    setAttendance(userId, payload) {
+      attendance.set(userId, {
+        payload: JSON.stringify(payload),
+        updated_at: new Date().toISOString(),
+      });
+    },
+    getRoomsCount() {
+      return rooms.size;
+    },
+  };
+}
+
+async function makeCookie(
+  db: D1DatabaseLike,
+  id: string,
+  username: string,
+  displayName: string
+): Promise<string> {
+  const header = await createSessionCookieHeader(
+    { id, username, email: null, displayName },
+    TEST_SECRET,
+    true,
+    db
+  );
+  return header.split(';')[0];
+}
+
+function makeSnapshot(
+  subjectId: string,
+  subjectName: string,
+  sessions: Array<{
+    id: string;
+    date: string;
+    start_time: string;
+    end_time: string;
+    status_id?: string;
+    created_at?: number;
+    updated_at?: number;
+  }>
+) {
+  return {
+    version: 1,
+    exported_at: '2026-12-17T00:00:00.000Z',
+    subjects: [
+      {
+        id: subjectId,
+        name: subjectName,
+        color: '#4285f4',
+        disabled_mode: 'none',
+        disabled_from: null,
+        created_at: 1,
+      },
+    ],
+    statuses: [
+      { id: 'st-p', label: 'Present', category: 'ATTENDED', color: '#0b8043', created_at: 1 },
+      { id: 'st-a', label: 'Absent', category: 'HELD_NOT_ATTENDED', color: '#c5221f', created_at: 2 },
+      { id: 'st-off', label: 'Off', category: 'EXCLUDED', color: '#5f6368', created_at: 3 },
+    ],
+    slotTypes: [],
+    sessions: sessions.map((s) => ({
+      id: s.id,
+      date: s.date,
+      start_time: s.start_time,
+      end_time: s.end_time,
+      subject_id: subjectId,
+      status_id: s.status_id ?? 'st-p',
+      points: 1,
+      created_at: s.created_at ?? 1,
+      updated_at: s.updated_at ?? 100,
+    })),
+  };
+}
+
+describe('Cloudflare D1 /api/rooms handler', () => {
+  it('enforces auth, creator-only approval, subject inheritance, mute, trust, stack resolution, and update/delete diffs', async () => {
+    const db = createMockRoomsD1();
+    await ensureUsersTable(db);
+    db.seedUser('u1', 'alice', 'Alice');
+    db.seedUser('u2', 'bob', 'Bob');
+    db.seedUser('u3', 'carol', 'Carol');
+
+    db.setAttendance(
+      'u1',
+      makeSnapshot('sub-alice-dbms', 'DBMS', [
+        { id: 'a-s1', date: '2026-12-14', start_time: '10:30', end_time: '11:30' },
+      ])
+    );
+    db.setAttendance(
+      'u3',
+      makeSnapshot('sub-carol-dbms', 'DBMS', [
+        { id: 'c-s1', date: '2026-12-14', start_time: '10:30', end_time: '11:30' },
+      ])
+    );
+
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+    const cookieAlice = await makeCookie(db, 'u1', 'alice', 'Alice');
+    const cookieBob = await makeCookie(db, 'u2', 'bob', 'Bob');
+    const cookieCarol = await makeCookie(db, 'u3', 'carol', 'Carol');
+
+    // Unauthenticated rejected
+    const unauth = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms`),
+      env
+    );
+    expect(unauth.status).toBe(401);
+
+    // Alice creates room
+    const createRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Sem 6 CSE-A' }),
+      }),
+      env
+    );
+    expect(createRes.status).toBe(201);
+    const { room } = (await createRes.json()) as {
+      room: { id: string; code: string };
+    };
+    expect(room.code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+
+    // Bob and Carol request to join with normalized code
+    const joinBob = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/join`, {
+        method: 'POST',
+        headers: { Cookie: cookieBob, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: room.code.toLowerCase().replace('-', ' ') }),
+      }),
+      env
+    );
+    expect(joinBob.status).toBe(201);
+
+    const joinCarol = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/join`, {
+        method: 'POST',
+        headers: { Cookie: cookieCarol, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: room.code }),
+      }),
+      env
+    );
+    expect(joinCarol.status).toBe(201);
+
+    // Pending Bob cannot read room details yet
+    const bobBlocked = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}`, {
+        headers: { Cookie: cookieBob },
+      }),
+      env
+    );
+    expect(bobBlocked.status).toBe(403);
+
+    // Alice (creator) accepts Bob
+    const acceptBob = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/requests/u2`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'accept' }),
+      }),
+      env
+    );
+    expect(acceptBob.status).toBe(200);
+
+    // Non-creator Bob CANNOT accept Carol's pending request (creator-only!)
+    const bobTriesAcceptCarol = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/requests/u3`, {
+        method: 'POST',
+        headers: { Cookie: cookieBob, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'accept' }),
+      }),
+      env
+    );
+    expect(bobTriesAcceptCarol.status).toBe(403);
+
+    // Non-creator Bob cannot even see pending joinRequests in GET /api/rooms/:id
+    const bobDetailRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}`, {
+        headers: { Cookie: cookieBob },
+      }),
+      env
+    );
+    expect(bobDetailRes.status).toBe(200);
+    const bobDetail = (await bobDetailRes.json()) as {
+      joinRequests: unknown[];
+      room: { onboardingCompleted: boolean };
+    };
+    expect(bobDetail.joinRequests).toHaveLength(0);
+    expect(bobDetail.room.onboardingCompleted).toBe(false);
+
+    // Creator Alice accepts Carol
+    const acceptCarol = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/requests/u3`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'accept' }),
+      }),
+      env
+    );
+    expect(acceptCarol.status).toBe(200);
+
+    // Bob configures inheritance: inherits DBMS from both Alice and Carol -> Bob's local 'loc-dbms'
+    const saveInh = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/inheritances`, {
+        method: 'PUT',
+        headers: { Cookie: cookieBob, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: [
+            {
+              sourceUserId: 'u1',
+              sourceSubjectId: 'sub-alice-dbms',
+              sourceSubjectName: 'DBMS',
+              localSubjectId: 'loc-dbms',
+            },
+            {
+              sourceUserId: 'u3',
+              sourceSubjectId: 'sub-carol-dbms',
+              sourceSubjectName: 'DBMS',
+              localSubjectId: 'loc-dbms',
+            },
+          ],
+        }),
+      }),
+      env
+    );
+    expect(saveInh.status).toBe(200);
+
+    // Bob's feed now has 2 overlapping suggestions (from Alice and Carol)
+    const feed1Res = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/feed`, { headers: { Cookie: cookieBob } }),
+      env
+    );
+    const feed1 = (await feed1Res.json()) as {
+      suggestions: Array<{
+        sourceUser: { id: string };
+        sourceSessionId: string;
+        fingerprint: string;
+        kind: string;
+      }>;
+    };
+    expect(feed1.suggestions).toHaveLength(2);
+
+    // Bob mutes Carol -> Carol's suggestions vanish even though DBMS is inherited from Carol!
+    const muteCarol = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/members/u3/preferences`, {
+        method: 'PUT',
+        headers: { Cookie: cookieBob, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isMuted: true }),
+      }),
+      env
+    );
+    expect(muteCarol.status).toBe(200);
+
+    const feedMutedRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/feed`, { headers: { Cookie: cookieBob } }),
+      env
+    );
+    const feedMuted = (await feedMutedRes.json()) as {
+      suggestions: Array<{ sourceUser: { id: string } }>;
+    };
+    expect(feedMuted.suggestions.map((s) => s.sourceUser.id)).toEqual(['u1']);
+
+    // Unmute Carol -> both return; Bob marks Alice Trusted with slot pattern
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/members/u3/preferences`, {
+        method: 'PUT',
+        headers: { Cookie: cookieBob, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isMuted: false }),
+      }),
+      env
+    );
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/members/u1/preferences`, {
+        method: 'PUT',
+        headers: { Cookie: cookieBob, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          isTrusted: true,
+          trustPattern: {
+            enabled: true,
+            anyDaySlotIds: ['slot-1'],
+            weekdaySlots: {},
+          },
+        }),
+      }),
+      env
+    );
+
+    // Bob uniquely accepts Alice's suggestion and discards Carol's competing one
+    const aliceSug = feed1.suggestions.find((s) => s.sourceUser.id === 'u1')!;
+    const carolSug = feed1.suggestions.find((s) => s.sourceUser.id === 'u3')!;
+
+    const resolveRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/suggestions/resolve`, {
+        method: 'POST',
+        headers: { Cookie: cookieBob, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          operations: [
+            {
+              action: 'accept',
+              roomId: room.id,
+              sourceUserId: 'u1',
+              sourceSessionId: aliceSug.sourceSessionId,
+              viewerSessionId: 'bob-sess-1',
+              fingerprint: aliceSug.fingerprint,
+            },
+            {
+              action: 'discard',
+              roomId: room.id,
+              sourceUserId: 'u3',
+              sourceSessionId: carolSug.sourceSessionId,
+              fingerprint: carolSug.fingerprint,
+            },
+          ],
+        }),
+      }),
+      env
+    );
+    expect(resolveRes.status).toBe(200);
+
+    // Feed is now empty
+    const feedAfterAccept = (await (
+      await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/feed`, { headers: { Cookie: cookieBob } }),
+        env
+      )
+    ).json()) as { suggestions: unknown[] };
+    expect(feedAfterAccept.suggestions).toHaveLength(0);
+
+    // Alice merely switches her own status from Present -> Absent (still held): NO noisy update!
+    db.setAttendance(
+      'u1',
+      makeSnapshot('sub-alice-dbms', 'DBMS', [
+        {
+          id: 'a-s1',
+          date: '2026-12-14',
+          start_time: '10:30',
+          end_time: '11:30',
+          status_id: 'st-a',
+        },
+      ])
+    );
+    const feedAfterPersonalStatus = (await (
+      await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/feed`, { headers: { Cookie: cookieBob } }),
+        env
+      )
+    ).json()) as { suggestions: unknown[] };
+    expect(feedAfterPersonalStatus.suggestions).toHaveLength(0);
+
+    // Alice changes time to 11:00–12:00 -> lightweight 'update' prompt appears for Bob!
+    db.setAttendance(
+      'u1',
+      makeSnapshot('sub-alice-dbms', 'DBMS', [
+        {
+          id: 'a-s1',
+          date: '2026-12-14',
+          start_time: '11:00',
+          end_time: '12:00',
+          status_id: 'st-p',
+        },
+      ])
+    );
+    const feedAfterTimeChange = (await (
+      await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/feed`, { headers: { Cookie: cookieBob } }),
+        env
+      )
+    ).json()) as {
+      suggestions: Array<{ kind: string; viewerSessionId: string; start_time: string }>;
+    };
+    expect(feedAfterTimeChange.suggestions).toHaveLength(1);
+    expect(feedAfterTimeChange.suggestions[0]).toMatchObject({
+      kind: 'update',
+      viewerSessionId: 'bob-sess-1',
+      start_time: '11:00',
+    });
+
+    // Alice deletes her session -> lightweight 'delete' prompt appears for Bob!
+    db.setAttendance('u1', makeSnapshot('sub-alice-dbms', 'DBMS', []));
+    const feedAfterDelete = (await (
+      await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/feed`, { headers: { Cookie: cookieBob } }),
+        env
+      )
+    ).json()) as { suggestions: Array<{ kind: string; viewerSessionId: string }> };
+    expect(feedAfterDelete.suggestions).toHaveLength(1);
+    expect(feedAfterDelete.suggestions[0]).toMatchObject({
+      kind: 'delete',
+      viewerSessionId: 'bob-sess-1',
+      autoAccepted: false,
+    });
+
+    // If Alice deletes her account while Bob & Carol are accepted, room ownership promotes cleanly
+    await cleanupUserRoomsOnAccountDelete(db, 'u1');
+    expect(db.getRoomsCount()).toBe(1);
+    const bobList = (await (
+      await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms`, { headers: { Cookie: cookieBob } }),
+        env
+      )
+    ).json()) as { rooms: Array<{ role: string }> };
+    expect(bobList.rooms[0].role).toBe('creator');
+  });
+
+  it('rate-limits invalid room code brute-force attempts', async () => {
+    const db = createMockRoomsD1();
+    await ensureUsersTable(db);
+    db.seedUser('u1', 'alice', 'Alice');
+    const cookie = await makeCookie(db, 'u1', 'alice', 'Alice');
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+    for (let i = 0; i < 10; i += 1) {
+      const res = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/join`, {
+          method: 'POST',
+          headers: { Cookie: cookie, Origin: ORIGIN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: 'WRNG-CODE' }),
+        }),
+        env
+      );
+      expect(res.status).toBe(404);
+    }
+
+    const blocked = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/join`, {
+        method: 'POST',
+        headers: { Cookie: cookie, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: 'WRNG-CODE' }),
+      }),
+      env
+    );
+    expect(blocked.status).toBe(429);
+  });
+
+  it('enforces mutual exclusivity between Mute and Trust preferences', async () => {
+    const db = createMockRoomsD1();
+    await ensureUsersTable(db);
+    db.seedUser('u1', 'alice', 'Alice');
+    db.seedUser('u2', 'bob', 'Bob');
+    const cookieAlice = await makeCookie(db, 'u1', 'alice', 'Alice');
+    const cookieBob = await makeCookie(db, 'u2', 'bob', 'Bob');
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+    const createRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Room X' }),
+      }),
+      env
+    );
+    const { room } = (await createRes.json()) as { room: { id: string; code: string } };
+
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/join`, {
+        method: 'POST',
+        headers: { Cookie: cookieBob, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: room.code }),
+      }),
+      env
+    );
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/requests/u2`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'accept' }),
+      }),
+      env
+    );
+
+    // Reject setting both isMuted: true and isTrusted: true
+    const bothRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/members/u2/preferences`, {
+        method: 'PUT',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isMuted: true, isTrusted: true }),
+      }),
+      env
+    );
+    expect(bothRes.status).toBe(400);
+
+    // Trust Bob -> isTrusted true, isMuted false
+    const trustRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/members/u2/preferences`, {
+        method: 'PUT',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isTrusted: true }),
+      }),
+      env
+    );
+    expect(trustRes.status).toBe(200);
+    const trustBody = (await trustRes.json()) as {
+      preference: { isMuted: boolean; isTrusted: boolean };
+    };
+    expect(trustBody.preference).toMatchObject({ isMuted: false, isTrusted: true });
+
+    // Muting a Trusted member automatically clears Trust
+    const muteRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/members/u2/preferences`, {
+        method: 'PUT',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isMuted: true }),
+      }),
+      env
+    );
+    expect(muteRes.status).toBe(200);
+    const muteBody = (await muteRes.json()) as {
+      preference: { isMuted: boolean; isTrusted: boolean };
+    };
+    expect(muteBody.preference).toMatchObject({ isMuted: true, isTrusted: false });
+
+    // Trusting a Muted member automatically clears Mute
+    const reTrustRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/members/u2/preferences`, {
+        method: 'PUT',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isTrusted: true }),
+      }),
+      env
+    );
+    expect(reTrustRes.status).toBe(200);
+    const reTrustBody = (await reTrustRes.json()) as {
+      preference: { isMuted: boolean; isTrusted: boolean };
+    };
+    expect(reTrustBody.preference).toMatchObject({ isMuted: false, isTrusted: true });
+
+    // Room detail reflects unmuted + trusted state cleanly
+    const detailRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}`, { headers: { Cookie: cookieAlice } }),
+      env
+    );
+    const detailBody = (await detailRes.json()) as {
+      members: Array<{
+        user: { id: string };
+        preference: { isMuted: boolean; isTrusted: boolean } | null;
+      }>;
+    };
+    const bobEntry = detailBody.members.find((m) => m.user.id === 'u2');
+    expect(bobEntry?.preference).toMatchObject({ isMuted: false, isTrusted: true });
+
+    // Inherit Bob's DBMS subject and test unaccepted delete vs autoAccepted delete flag.
+    // Sessions created BEFORE Trust was turned on stay ignored; new sessions after Trust appear.
+    const futureMs = Date.now() + 10_000;
+    db.setAttendance(
+      'u2',
+      makeSnapshot('sub-bob-dbms', 'DBMS', [
+        { id: 'b-old-pretrust', date: '2026-12-13', start_time: '08:15', end_time: '09:15', created_at: 1000, updated_at: 1000 },
+        { id: 'b-unaccepted', date: '2026-12-14', start_time: '08:15', end_time: '09:15', created_at: futureMs, updated_at: futureMs },
+        { id: 'b-auto', date: '2026-12-14', start_time: '10:30', end_time: '11:30', created_at: futureMs + 1, updated_at: futureMs + 1 },
+      ])
+    );
+    const saveInhRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/inheritances`, {
+        method: 'PUT',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: [
+            {
+              sourceUserId: 'u2',
+              sourceSubjectId: 'sub-bob-dbms',
+              sourceSubjectName: 'DBMS',
+              localSubjectId: 'loc-dbms',
+            },
+          ],
+        }),
+      }),
+      env
+    );
+    expect(saveInhRes.status).toBe(200);
+    const initialFeedRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/feed`, { headers: { Cookie: cookieAlice } }),
+      env
+    );
+    const initialFeed = (await initialFeedRes.json()) as {
+      suggestions: Array<{
+        sourceSessionId: string;
+        fingerprint: string;
+      }>;
+    };
+    expect(initialFeed.suggestions).toHaveLength(2);
+    const autoSug = initialFeed.suggestions.find((s) => s.sourceSessionId === 'b-auto')!;
+
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/suggestions/resolve`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          operations: [
+            {
+              action: 'auto_accept',
+              roomId: room.id,
+              sourceUserId: 'u2',
+              sourceSessionId: 'b-auto',
+              viewerSessionId: 'alice-auto-1',
+              fingerprint: autoSug.fingerprint,
+            },
+          ],
+        }),
+      }),
+      env
+    );
+
+    // Bob deletes both sessions: unaccepted vanishes silently; auto_accepted emits delete with autoAccepted: true
+    db.setAttendance('u2', makeSnapshot('sub-bob-dbms', 'DBMS', []));
+    const aliceFeedRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/feed`, { headers: { Cookie: cookieAlice } }),
+      env
+    );
+    const aliceFeed = (await aliceFeedRes.json()) as {
+      suggestions: Array<{
+        kind: string;
+        sourceSessionId: string;
+        viewerSessionId: string;
+        autoAccepted?: boolean;
+      }>;
+    };
+    expect(aliceFeed.suggestions).toHaveLength(1);
+    expect(aliceFeed.suggestions[0]).toMatchObject({
+      kind: 'delete',
+      sourceSessionId: 'b-auto',
+      viewerSessionId: 'alice-auto-1',
+      autoAccepted: true,
+    });
+  });
+
+  it('ignores older sessions created before enabling Trust, unmuting, or following a subject post-onboarding', async () => {
+    const db = createMockRoomsD1();
+    await ensureUsersTable(db);
+    db.seedUser('u1', 'alex', 'Alex');
+    db.seedUser('u2', 'bob', 'Bob');
+    const cookieAlex = await makeCookie(db, 'u1', 'alex', 'Alex');
+    const cookieBob = await makeCookie(db, 'u2', 'bob', 'Bob');
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+    const createRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlex, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Cutoff Room' }),
+      }),
+      env
+    );
+    const { room } = (await createRes.json()) as { room: { id: string; code: string } };
+
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/join`, {
+        method: 'POST',
+        headers: { Cookie: cookieBob, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: room.code }),
+      }),
+      env
+    );
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/requests/u2`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlex, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'accept' }),
+      }),
+      env
+    );
+
+    // Alex inherits Bob's DBMS subject and initially mutes Bob
+    const baseMs = Date.now();
+    db.setAttendance(
+      'u2',
+      makeSnapshot('sub-bob-dbms', 'DBMS', [
+        {
+          id: 'b-before',
+          date: '2026-12-14',
+          start_time: '08:15',
+          end_time: '09:15',
+          created_at: baseMs - 60_000,
+          updated_at: baseMs - 60_000,
+        },
+      ])
+    );
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/inheritances`, {
+        method: 'PUT',
+        headers: { Cookie: cookieAlex, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: [
+            {
+              sourceUserId: 'u2',
+              sourceSubjectId: 'sub-bob-dbms',
+              sourceSubjectName: 'DBMS',
+              localSubjectId: 'loc-dbms',
+            },
+          ],
+        }),
+      }),
+      env
+    );
+
+    // Alex enables Trust (which also unmutes if muted) -> sets sessionsSinceMs cutoff
+    const trustRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/members/u2/preferences`, {
+        method: 'PUT',
+        headers: { Cookie: cookieAlex, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isTrusted: true }),
+      }),
+      env
+    );
+    const trustJson = (await trustRes.json()) as {
+      preference: { sessionsSinceMs: number | null };
+    };
+    expect(typeof trustJson.preference.sessionsSinceMs).toBe('number');
+    const cutoff = trustJson.preference.sessionsSinceMs!;
+
+    // Pre-Trust session stays hidden (even if Bob later touches its updated_at)
+    db.setAttendance(
+      'u2',
+      makeSnapshot('sub-bob-dbms', 'DBMS', [
+        {
+          id: 'b-before',
+          date: '2026-12-14',
+          start_time: '08:15',
+          end_time: '09:15',
+          created_at: cutoff - 5_000,
+          updated_at: cutoff + 5_000,
+        },
+      ])
+    );
+    const feedOldOnly = (await (
+      await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/feed`, { headers: { Cookie: cookieAlex } }),
+        env
+      )
+    ).json()) as { suggestions: Array<{ sourceSessionId: string }> };
+    expect(feedOldOnly.suggestions).toHaveLength(0);
+
+    // Session created AFTER Trust was turned on IS included
+    db.setAttendance(
+      'u2',
+      makeSnapshot('sub-bob-dbms', 'DBMS', [
+        {
+          id: 'b-before',
+          date: '2026-12-14',
+          start_time: '08:15',
+          end_time: '09:15',
+          created_at: cutoff - 5_000,
+          updated_at: cutoff + 5_000,
+        },
+        {
+          id: 'b-after',
+          date: '2026-12-15',
+          start_time: '10:30',
+          end_time: '11:30',
+          created_at: cutoff + 1_000,
+          updated_at: cutoff + 1_000,
+        },
+      ])
+    );
+    const feedWithNew = (await (
+      await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/feed`, { headers: { Cookie: cookieAlex } }),
+        env
+      )
+    ).json()) as { suggestions: Array<{ sourceSessionId: string }> };
+    expect(feedWithNew.suggestions.map((s) => s.sourceSessionId)).toEqual(['b-after']);
+
+    // Editing TrustPattern while already Trusted preserves sessionsSinceMs
+    const patternRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/members/u2/preferences`, {
+        method: 'PUT',
+        headers: { Cookie: cookieAlex, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          trustPattern: { enabled: true, anyDaySlotIds: ['slot-1'], weekdaySlots: {} },
+        }),
+      }),
+      env
+    );
+    const patternJson = (await patternRes.json()) as {
+      preference: { sessionsSinceMs: number | null };
+    };
+    expect(patternJson.preference.sessionsSinceMs).toBe(cutoff);
+
+    const feedAfterPattern = (await (
+      await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/feed`, { headers: { Cookie: cookieAlex } }),
+        env
+      )
+    ).json()) as { suggestions: Array<{ sourceSessionId: string }> };
+    expect(feedAfterPattern.suggestions.map((s) => s.sourceSessionId)).toEqual(['b-after']);
+  });
+
+  it('supports inheriting member statuses, resolves localStatusId, and emits updates when inherited status changes', async () => {
+    const db = createMockRoomsD1();
+    await ensureUsersTable(db);
+    db.seedUser('u1', 'alex', 'Alex');
+    db.seedUser('u2', 'bob', 'Bob');
+    const cookieAlex = await makeCookie(db, 'u1', 'alex', 'Alex');
+    const cookieBob = await makeCookie(db, 'u2', 'bob', 'Bob');
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+    const createRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlex, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Status Room' }),
+      }),
+      env
+    );
+    const { room } = (await createRes.json()) as { room: { id: string; code: string } };
+
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/join`, {
+        method: 'POST',
+        headers: { Cookie: cookieBob, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: room.code }),
+      }),
+      env
+    );
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/requests/u2`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlex, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'accept' }),
+      }),
+      env
+    );
+
+    const ts = Date.now() + 1_000;
+    db.setAttendance(
+      'u2',
+      makeSnapshot('sub-bob-dbms', 'DBMS', [
+        {
+          id: 'b-s1',
+          date: '2026-12-18',
+          start_time: '10:30',
+          end_time: '11:30',
+          status_id: 'st-p',
+          created_at: ts,
+          updated_at: ts,
+        },
+      ])
+    );
+
+    // Room detail exposes Bob's statuses so Alex can pick which to inherit
+    const detailRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}`, { headers: { Cookie: cookieAlex } }),
+      env
+    );
+    const detail = (await detailRes.json()) as {
+      members: Array<{
+        user: { id: string };
+        statuses?: Array<{ id: string; label: string }>;
+      }>;
+    };
+    const bobMember = detail.members.find((m) => m.user.id === 'u2');
+    expect(bobMember?.statuses?.map((s) => s.label)).toEqual(['Absent', 'Off', 'Present']);
+
+    // Alex inherits DBMS + maps Bob's Present ('st-p') -> 'alex-present' and Absent ('st-a') -> 'alex-absent'
+    const saveRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/inheritances`, {
+        method: 'PUT',
+        headers: { Cookie: cookieAlex, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: [
+            {
+              sourceUserId: 'u2',
+              sourceSubjectId: 'sub-bob-dbms',
+              sourceSubjectName: 'DBMS',
+              localSubjectId: 'loc-dbms',
+            },
+          ],
+          statusItems: [
+            {
+              sourceUserId: 'u2',
+              sourceStatusId: 'st-p',
+              sourceStatusLabel: 'Present',
+              localStatusId: 'alex-present',
+            },
+            {
+              sourceUserId: 'u2',
+              sourceStatusId: 'st-a',
+              sourceStatusLabel: 'Absent',
+              localStatusId: 'alex-absent',
+            },
+          ],
+        }),
+      }),
+      env
+    );
+    expect(saveRes.status).toBe(200);
+
+    // Feed resolves localStatusId: 'alex-present'
+    const feed1 = (await (
+      await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/feed`, { headers: { Cookie: cookieAlex } }),
+        env
+      )
+    ).json()) as {
+      suggestions: Array<{
+        kind: string;
+        localStatusId?: string | null;
+        fingerprint: string;
+      }>;
+    };
+    expect(feed1.suggestions).toHaveLength(1);
+    expect(feed1.suggestions[0]).toMatchObject({
+      kind: 'new',
+      localStatusId: 'alex-present',
+    });
+
+    // Alex accepts the suggestion
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/suggestions/resolve`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlex, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          operations: [
+            {
+              action: 'accept',
+              roomId: room.id,
+              sourceUserId: 'u2',
+              sourceSessionId: 'b-s1',
+              viewerSessionId: 'alex-s1',
+              fingerprint: feed1.suggestions[0].fingerprint,
+            },
+          ],
+        }),
+      }),
+      env
+    );
+
+    // Bob changes status from Present ('st-p') -> Absent ('st-a') -> emits 'update' with localStatusId: 'alex-absent'
+    db.setAttendance(
+      'u2',
+      makeSnapshot('sub-bob-dbms', 'DBMS', [
+        {
+          id: 'b-s1',
+          date: '2026-12-18',
+          start_time: '10:30',
+          end_time: '11:30',
+          status_id: 'st-a',
+          created_at: ts,
+          updated_at: ts + 500,
+        },
+      ])
+    );
+
+    const feed2 = (await (
+      await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/feed`, { headers: { Cookie: cookieAlex } }),
+        env
+      )
+    ).json()) as {
+      suggestions: Array<{
+        kind: string;
+        localStatusId?: string | null;
+        viewerSessionId?: string | null;
+      }>;
+    };
+    expect(feed2.suggestions).toHaveLength(1);
+    expect(feed2.suggestions[0]).toMatchObject({
+      kind: 'update',
+      viewerSessionId: 'alex-s1',
+      localStatusId: 'alex-absent',
+    });
+  });
+});
+

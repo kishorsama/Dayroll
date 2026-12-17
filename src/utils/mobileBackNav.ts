@@ -11,10 +11,13 @@ export type BackLayer =
   | 'pwa-install'
   | 'backup'
   | 'cloud-sync'
+  | 'rooms'
   | 'manage'
   | 'go-to-date'
   | 'shortcuts'
   | 'month-overflow'
+  | 'suggestion-popover'
+  | 'suggestion-overlap'
   | 'popover';
 
 export interface ActiveBackLayersInput {
@@ -25,10 +28,13 @@ export interface ActiveBackLayersInput {
   pwaInstallOpen?: boolean;
   backupOpen: boolean;
   cloudSyncOpen: boolean;
+  roomsOpen?: boolean;
   manageOpen: boolean;
   goToDateOpen: boolean;
   shortcutsOpen: boolean;
   monthOverflowOpen: boolean;
+  suggestionPopoverOpen?: boolean;
+  suggestionOverlapOpen?: boolean;
   popoverOpen: boolean;
 }
 
@@ -46,10 +52,13 @@ export function computeActiveBackLayers(input: ActiveBackLayersInput): BackLayer
   if (input.pwaInstallOpen) layers.push('pwa-install');
   if (input.backupOpen) layers.push('backup');
   if (input.cloudSyncOpen) layers.push('cloud-sync');
+  if (input.roomsOpen) layers.push('rooms');
   if (input.manageOpen) layers.push('manage');
   if (input.goToDateOpen) layers.push('go-to-date');
   if (input.shortcutsOpen) layers.push('shortcuts');
   if (input.monthOverflowOpen) layers.push('month-overflow');
+  if (input.suggestionPopoverOpen) layers.push('suggestion-popover');
+  if (input.suggestionOverlapOpen) layers.push('suggestion-overlap');
   if (input.popoverOpen) layers.push('popover');
   return layers;
 }

@@ -16,6 +16,7 @@ import {
   Settings,
   SlidersHorizontal,
   Sun,
+  Users,
 } from 'lucide-react';
 import type { FileSyncState } from '../db/fileSync';
 import type { Semester, Status, Subject } from '../types';
@@ -60,6 +61,8 @@ interface SidebarProps {
   onOpenShortcuts: () => void;
   onOpenTour: () => void;
   onOpenSyncModal: () => void;
+  onOpenRooms: () => void;
+  roomsBadgeCount?: number;
   onApplyStarterSubjects: () => Promise<void>;
   onApplyStarterStatuses: () => Promise<void>;
   canInstallApp?: boolean;
@@ -93,6 +96,8 @@ export function Sidebar({
   onOpenShortcuts,
   onOpenTour,
   onOpenSyncModal,
+  onOpenRooms,
+  roomsBadgeCount = 0,
   onApplyStarterSubjects,
   onApplyStarterStatuses,
   canInstallApp = false,
@@ -520,6 +525,12 @@ export function Sidebar({
         {(
           [
             {
+              label: 'Rooms & Clubs',
+              Icon: Users,
+              onClick: onOpenRooms,
+              badge: roomsBadgeCount,
+            },
+            {
               label: 'Settings & Slots',
               Icon: Settings,
               onClick: onOpenSettings,
@@ -528,10 +539,15 @@ export function Sidebar({
             { label: 'Backup & Templates', Icon: DatabaseBackup, onClick: onOpenBackup },
             { label: 'Quick app tour', Icon: Compass, onClick: onOpenTour },
             { label: 'Gestures & shortcuts', Icon: HelpCircle, onClick: onOpenShortcuts },
-          ] as const
+          ] as Array<{
+            label: string;
+            Icon: typeof Settings;
+            onClick: () => void;
+            dataTour?: string;
+            badge?: number;
+          }>
         ).map((item) => {
-          const { label, Icon, onClick } = item;
-          const dataTour = 'dataTour' in item ? item.dataTour : undefined;
+          const { label, Icon, onClick, dataTour, badge } = item;
           return (
             <button
               key={label}
@@ -541,10 +557,17 @@ export function Sidebar({
                 onCloseMobile();
                 onClick();
               }}
-              className="w-full px-2 py-2 rounded-lg flex items-center gap-2.5 text-left text-[13px] text-gcal-text hover:bg-gcal-hover/70 transition-colors"
+              className="w-full px-2 py-2 rounded-lg flex items-center justify-between gap-2.5 text-left text-[13px] text-gcal-text hover:bg-gcal-hover/70 transition-colors"
             >
-              <Icon className="w-4 h-4 text-gcal-textMuted shrink-0" />
-              <span>{label}</span>
+              <span className="flex items-center gap-2.5 min-w-0">
+                <Icon className="w-4 h-4 text-gcal-textMuted shrink-0" />
+                <span className="truncate">{label}</span>
+              </span>
+              {badge && badge > 0 ? (
+                <span className="px-1.5 py-[1px] rounded-full bg-gcal-blue text-gcal-onBlue text-[10px] font-semibold tabular-nums">
+                  {badge}
+                </span>
+              ) : null}
             </button>
           );
         })}

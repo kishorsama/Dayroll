@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { Plus, Users } from 'lucide-react';
 import { AppTourOverlay, type TourStep } from './components/AppTourOverlay';
 import { BackupModal } from './components/BackupModal';
 import { CloudSyncModal } from './components/CloudSyncModal';
@@ -11,6 +11,7 @@ import {
   type TimelineDraftSelection,
   type TimelineEditRequest,
   type TimelineSessionUpdateRequest,
+  type TimelineSuggestionInspectRequest,
 } from './components/HorizontalTimeline';
 import { ManageModal, type ManageTab } from './components/ManageModal';
 import { MonthView } from './components/MonthView';
@@ -18,13 +19,24 @@ import { OnboardingWelcomeCard } from './components/OnboardingWelcomeCard';
 import { PwaInstallBanner } from './components/PwaInstallBanner';
 import { PwaInstallModal } from './components/PwaInstallModal';
 import { PwaUpdateBanner } from './components/PwaUpdateBanner';
+import { RoomsModal } from './components/RoomsModal';
 import { SessionPopover, type SessionPopoverState } from './components/SessionPopover';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar } from './components/Sidebar';
+import {
+  SuggestionOverlapModal,
+  type OverlapResolutionChoice,
+  type SuggestionOverlapState,
+} from './components/SuggestionOverlapModal';
+import {
+  SuggestionPopover,
+  type SuggestionPopoverState,
+} from './components/SuggestionPopover';
 import { TopBar } from './components/TopBar';
 import { UndoSnackbar, type UndoToastItem } from './components/UndoSnackbar';
 import { createId, db, exportBackupData, importBackupData } from './db/database';
 import { initFileSync, retryFileSync, scheduleFileSync, useFileSyncState } from './db/fileSync';
+import { useRooms } from './hooks/useRooms';
 import {
   addSubject,
   applyStarterTemplate,
@@ -191,11 +203,17 @@ export function App() {
   }, []);
 
   const [popoverState, setPopoverState] = useState<SessionPopoverState | null>(null);
+  const [suggestionPopoverState, setSuggestionPopoverState] =
+    useState<SuggestionPopoverState | null>(null);
+  const [suggestionOverlapState, setSuggestionOverlapState] =
+    useState<SuggestionOverlapState | null>(null);
   const [draftSelection, setDraftSelection] = useState<TimelineDraftSelection | null>(null);
   const [manageState, setManageState] = useState<{ open: boolean; tab: ManageTab }>({
     open: false,
     tab: 'slots',
   });
+  const [roomsOpen, setRoomsOpen] = useState(false);
+  const [roomsInitialRoomId, setRoomsInitialRoomId] = useState<string | null>(null);
   const [backupOpen, setBackupOpen] = useState(false);
   const [cloudSyncOpen, setCloudSyncOpen] = useState(false);
   const [cloudSyncIntent, setCloudSyncIntent] = useState<'default' | 'delete'>('default');
@@ -320,6 +338,9 @@ export function App() {
 
   const hasBlockingOverlay = Boolean(
     popoverState ||
+      suggestionPopoverState ||
+      suggestionOverlapState ||
+      roomsOpen ||
       manageState.open ||
       backupOpen ||
       cloudSyncOpen ||
@@ -634,6 +655,9 @@ export function App() {
 
   const startTour = useCallback(() => {
     setPopoverState(null);
+    setSuggestionPopoverState(null);
+    setRoomsOpen(false);
+    setRoomsInitialRoomId(null);
     setDraftSelection(null);
     setManageState((s) => ({ ...s, open: false }));
     setBackupOpen(false);
@@ -698,6 +722,211 @@ export function App() {
 
   const isTourActive = tourState.open && tourDemoRaw !== null;
 
+  const roomsHook = useRooms({
+    fileSync,
+    subjects,
+    slotTypes,
+    disabled: isTourActive,
+    onAutoAccepted: (count, names) => {
+      showInfoToast(
+        `Auto-accepted ${count} session${count === 1 ? '' : 's'} from ${names.join(', ')}`
+      );
+    },
+    onAutoUpdatedStatuses: (count, names) => {
+      showInfoToast(
+        `Auto-updated ${count} session status${count === 1 ? '' : 'es'} from ${names.join(', ')}`
+      );
+    },
+    onMemberDeletedSessions: (deletedItems) => {
+      if (deletedItems.length === 1) {
+        const item = deletedItems[0];
+        const subjName =
+          subjectMap.get(item.localSubjectId)?.name ?? item.sourceSubjectName;
+        showInfoToast(
+          `${item.sourceUser.displayName} removed ${subjName} (${item.start_time}–${item.end_time}) from their side — your copy was kept`
+        );
+        return;
+      }
+      const names = Array.from(
+        new Set(deletedItems.map((item) => item.sourceUser.displayName))
+      );
+      showInfoToast(
+        `${names.join(', ')} removed ${deletedItems.length} sessions from their side — your copies were kept`
+      );
+    },
+  });
+
+  useEffect(() => {
+    if (!suggestionPopoverState) return;
+    const liveKeys = new Set(roomsHook.suggestions.map((s) => s.key));
+    if (suggestionPopoverState.updateSuggestion) {
+      if (!liveKeys.has(suggestionPopoverState.updateSuggestion.key)) {
+        setSuggestionPopoverState(null);
+      }
+      return;
+    }
+    if (suggestionPopoverState.stack) {
+      const remaining = suggestionPopoverState.stack.items.filter((item) =>
+        liveKeys.has(item.key)
+      );
+      if (remaining.length === 0) {
+        setSuggestionPopoverState(null);
+      } else if (remaining.length !== suggestionPopoverState.stack.items.length) {
+        setSuggestionPopoverState({
+          ...suggestionPopoverState,
+          stack: {
+            ...suggestionPopoverState.stack,
+            items: remaining,
+          },
+        });
+      }
+    }
+  }, [roomsHook.suggestions, suggestionPopoverState]);
+
+  const pendingSuggestionsCountByDate = useMemo(() => {
+    const map = new Map<string, number>();
+    if (isTourActive) return map;
+    for (const s of roomsHook.suggestions) {
+      map.set(s.date, (map.get(s.date) ?? 0) + 1);
+    }
+    return map;
+  }, [isTourActive, roomsHook.suggestions]);
+
+  const handleInspectSuggestion = useCallback((req: TimelineSuggestionInspectRequest) => {
+    setPopoverState(null);
+    setDraftSelection(null);
+    setSuggestionPopoverState({
+      stack: req.stack,
+      updateSuggestion: req.updateSuggestion,
+      initialIndex: req.initialIndex,
+      anchorRect: req.anchorRect,
+    });
+  }, []);
+
+  const executeAcceptSuggestion = useCallback(
+    async (
+      suggestion: Parameters<typeof roomsHook.acceptSuggestion>[0],
+      overlapMode: 'replace' | 'keep_both'
+    ) => {
+      const res = await roomsHook.acceptSuggestion(suggestion, overlapMode);
+      const subjName =
+        subjectMap.get(suggestion.localSubjectId)?.name ??
+        suggestion.sourceSubjectName;
+      const details: string[] = [];
+      if (res.replacedCount > 0) {
+        details.push(
+          `replaced ${res.replacedCount} overlapping session${
+            res.replacedCount === 1 ? '' : 's'
+          }`
+        );
+      }
+      if (res.discardedCount > 0) {
+        details.push(
+          `discarded ${res.discardedCount} competing suggestion${
+            res.discardedCount === 1 ? '' : 's'
+          }`
+        );
+      }
+      const msg =
+        details.length > 0
+          ? `Accepted ${subjName} (${details.join(', ')})`
+          : `Accepted ${subjName} from ${suggestion.sourceUser.displayName}`;
+      showUndo(msg, res.undo);
+    },
+    [roomsHook, showUndo, subjectMap]
+  );
+
+  const handleAcceptSuggestionAction = useCallback(
+    async (suggestion: Parameters<typeof roomsHook.acceptSuggestion>[0]) => {
+      try {
+        const conflict = await roomsHook.inspectAcceptConflicts(suggestion);
+        if (conflict.overlapping.length > 0 && !conflict.allExactTimeMatch) {
+          setSuggestionOverlapState({
+            suggestion,
+            overlapping: conflict.overlapping,
+          });
+          return;
+        }
+        await executeAcceptSuggestion(suggestion, 'replace');
+      } catch (err) {
+        showInfoToast(
+          err instanceof Error ? err.message : 'Failed to accept suggestion.'
+        );
+      }
+    },
+    [executeAcceptSuggestion, roomsHook, showInfoToast]
+  );
+
+  const handleResolveOverlapConflict = useCallback(
+    async (choice: OverlapResolutionChoice) => {
+      if (!suggestionOverlapState) return;
+      const { suggestion } = suggestionOverlapState;
+      if (choice === 'keep_existing') {
+        const res = await roomsHook.rejectSuggestion(suggestion);
+        showUndo(
+          `Dismissed suggestion from ${suggestion.sourceUser.displayName}`,
+          res.undo
+        );
+        return;
+      }
+      await executeAcceptSuggestion(
+        suggestion,
+        choice === 'replace' ? 'replace' : 'keep_both'
+      );
+    },
+    [executeAcceptSuggestion, roomsHook, showUndo, suggestionOverlapState]
+  );
+
+  const handleRejectSuggestionAction = useCallback(
+    async (suggestion: Parameters<typeof roomsHook.rejectSuggestion>[0]) => {
+      try {
+        const res = await roomsHook.rejectSuggestion(suggestion);
+        showUndo(
+          `Dismissed suggestion from ${suggestion.sourceUser.displayName}`,
+          res.undo
+        );
+      } catch (err) {
+        showInfoToast(
+          err instanceof Error ? err.message : 'Failed to dismiss suggestion.'
+        );
+      }
+    },
+    [roomsHook, showInfoToast, showUndo]
+  );
+
+  const handleApplySuggestionUpdateAction = useCallback(
+    async (suggestion: Parameters<typeof roomsHook.applySuggestionUpdate>[0]) => {
+      try {
+        const res = await roomsHook.applySuggestionUpdate(suggestion);
+        showUndo(
+          suggestion.kind === 'delete'
+            ? 'Removed session per room update'
+            : 'Applied schedule update',
+          res.undo
+        );
+      } catch (err) {
+        showInfoToast(err instanceof Error ? err.message : 'Failed to apply update.');
+      }
+    },
+    [roomsHook, showInfoToast, showUndo]
+  );
+
+  const handleDismissSuggestionUpdateAction = useCallback(
+    async (suggestion: Parameters<typeof roomsHook.dismissSuggestionUpdate>[0]) => {
+      try {
+        const res = await roomsHook.dismissSuggestionUpdate(suggestion);
+        if (suggestion.kind === 'delete') {
+          showInfoToast('Dismissed notice');
+        } else {
+          showUndo('Kept your session as-is', res.undo);
+        }
+      } catch (err) {
+        showInfoToast(err instanceof Error ? err.message : 'Failed to dismiss update.');
+      }
+    },
+    [roomsHook, showInfoToast, showUndo]
+  );
+
   const tourDemoData = useMemo(
     () => (tourDemoRaw ? deriveTourDemoData(tourDemoRaw) : null),
     [tourDemoRaw]
@@ -728,17 +957,20 @@ export function App() {
     }));
     setMonthOverflowOpen(false);
     setPopoverState(null);
+    setSuggestionPopoverState(null);
     setDraftSelection(null);
   }, []);
 
   const handleToday = useCallback(() => {
     setPopoverState(null);
+    setSuggestionPopoverState(null);
     setDraftSelection(null);
     setAnchorDate(new Date());
   }, []);
 
   const handlePrevPeriod = useCallback(() => {
     setPopoverState(null);
+    setSuggestionPopoverState(null);
     setDraftSelection(null);
     setAnchorDate((d) => (viewMode === 'month' ? shiftMonths(d, -1) : addDays(d, -7)));
     if (isTourActive) {
@@ -752,6 +984,7 @@ export function App() {
 
   const handleNextPeriod = useCallback(() => {
     setPopoverState(null);
+    setSuggestionPopoverState(null);
     setDraftSelection(null);
     setAnchorDate((d) => (viewMode === 'month' ? shiftMonths(d, 1) : addDays(d, 7)));
     if (isTourActive) {
@@ -953,6 +1186,18 @@ export function App() {
   const handleSaveStatusAction = useCallback(
     async (input: Omit<Status, 'id' | 'created_at'> & { id?: string }): Promise<Status> => {
       if (!isTourActive || !tourDemoRaw) return saveStatus(input);
+      const cleanLabel = input.label.trim();
+      if (!cleanLabel) {
+        throw new Error('Status label is required.');
+      }
+      const dup = tourDemoRaw.statuses.find(
+        (st) =>
+          st.id !== input.id &&
+          st.label.trim().toLowerCase() === cleanLabel.toLowerCase()
+      );
+      if (dup) {
+        throw new Error(`A status named "${dup.label}" already exists.`);
+      }
       if (input.id) {
         let updatedStatus: Status | undefined;
         setTourDemoRaw((prev) =>
@@ -963,7 +1208,7 @@ export function App() {
                   if (st.id !== input.id) return st;
                   updatedStatus = {
                     ...st,
-                    label: input.label.trim(),
+                    label: cleanLabel,
                     category: input.category,
                     color: input.color,
                   };
@@ -976,7 +1221,7 @@ export function App() {
       }
       const created: Status = {
         id: createId(),
-        label: input.label.trim(),
+        label: cleanLabel,
         category: input.category,
         color: input.color,
         created_at: Date.now(),
@@ -1176,6 +1421,7 @@ export function App() {
   }, []);
 
   const handleRequestCreate = useCallback((req: TimelineCreateRequest) => {
+    setSuggestionPopoverState(null);
     setDraftSelection({
       date: req.date,
       start_time: req.start_time,
@@ -1192,6 +1438,7 @@ export function App() {
   }, []);
 
   const handleRequestEdit = useCallback((req: TimelineEditRequest) => {
+    setSuggestionPopoverState(null);
     setDraftSelection(null);
     setPopoverState({
       mode: 'edit',
@@ -1327,6 +1574,12 @@ export function App() {
             setPopoverState(null);
             setDraftSelection(null);
             break;
+          case 'suggestion-overlap':
+            setSuggestionOverlapState(null);
+            break;
+          case 'suggestion-popover':
+            setSuggestionPopoverState(null);
+            break;
           case 'month-overflow':
             setMonthOverflowOpen(false);
             setCloseMonthOverflowSignal((n) => n + 1);
@@ -1339,6 +1592,10 @@ export function App() {
             break;
           case 'manage':
             setManageState((s) => ({ ...s, open: false }));
+            break;
+          case 'rooms':
+            setRoomsOpen(false);
+            setRoomsInitialRoomId(null);
             break;
           case 'cloud-sync':
             setCloudSyncOpen(false);
@@ -1443,10 +1700,13 @@ export function App() {
         pwaInstallOpen: installModalOpen,
         backupOpen,
         cloudSyncOpen,
+        roomsOpen,
         manageOpen: manageState.open,
         goToDateOpen,
         shortcutsOpen,
         monthOverflowOpen: viewMode === 'month' && monthOverflowOpen,
+        suggestionPopoverOpen: Boolean(suggestionPopoverState),
+        suggestionOverlapOpen: Boolean(suggestionOverlapState),
         popoverOpen: Boolean(popoverState),
       }),
     [
@@ -1459,8 +1719,11 @@ export function App() {
       monthOverflowOpen,
       navView.backStack,
       popoverState,
+      roomsOpen,
       shortcutsOpen,
       sidebarOpen,
+      suggestionOverlapState,
+      suggestionPopoverState,
       tourState.open,
       viewMode,
       welcomeOpen,
@@ -1488,6 +1751,9 @@ export function App() {
 
       const hasOpenModalOrPopover = Boolean(
         popoverState ||
+          suggestionPopoverState ||
+          suggestionOverlapState ||
+          roomsOpen ||
           manageState.open ||
           backupOpen ||
           cloudSyncOpen ||
@@ -1513,6 +1779,16 @@ export function App() {
             e.preventDefault();
             setPopoverState(null);
             setDraftSelection(null);
+          } else if (suggestionOverlapState) {
+            e.preventDefault();
+            setSuggestionOverlapState(null);
+          } else if (suggestionPopoverState) {
+            e.preventDefault();
+            setSuggestionPopoverState(null);
+          } else if (roomsOpen) {
+            e.preventDefault();
+            setRoomsOpen(false);
+            setRoomsInitialRoomId(null);
           } else if (manageState.open) {
             e.preventDefault();
             setManageState((s) => ({ ...s, open: false }));
@@ -1711,6 +1987,11 @@ export function App() {
           setCloudSyncIntent('default');
           setCloudSyncOpen(true);
         }}
+        onOpenRooms={() => {
+          setRoomsInitialRoomId(null);
+          setRoomsOpen(true);
+        }}
+        roomsBadgeCount={isTourActive ? 0 : roomsHook.roomsBadgeCount}
         showInstallAction={
           pwaInstall.hasNativePrompt &&
           !pwaInstall.isStandalone &&
@@ -1766,6 +2047,11 @@ export function App() {
             setCloudSyncIntent('default');
             setCloudSyncOpen(true);
           }}
+          onOpenRooms={() => {
+            setRoomsInitialRoomId(null);
+            setRoomsOpen(true);
+          }}
+          roomsBadgeCount={isTourActive ? 0 : roomsHook.roomsBadgeCount}
           onApplyStarterSubjects={async () => {
             await handleApplyStarterSubjects();
           }}
@@ -1777,7 +2063,38 @@ export function App() {
           onInstallApp={handleInstallAppClick}
         />
 
-        <main className="flex-1 min-w-0 min-h-0 flex flex-col">
+        <main className="flex-1 min-w-0 min-h-0 flex flex-col gap-2">
+          {!isTourActive &&
+            (roomsHook.unconfiguredRooms.length > 0 ||
+              roomsHook.pendingApprovalCount > 0) && (
+              <div className="px-3.5 py-2 rounded-2xl bg-gcal-blueTint/55 border border-gcal-blue/25 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 text-[12px] text-gcal-text min-w-0">
+                  <Users className="w-4 h-4 text-gcal-blue shrink-0" />
+                  <span className="truncate">
+                    {roomsHook.unconfiguredRooms.length > 0
+                      ? `Accepted into "${roomsHook.unconfiguredRooms[0].name}" — choose which subjects to inherit.`
+                      : `${roomsHook.pendingApprovalCount} pending room join request${
+                          roomsHook.pendingApprovalCount === 1 ? '' : 's'
+                        } waiting for your approval.`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRoomsInitialRoomId(
+                      roomsHook.unconfiguredRooms[0]?.id ?? null
+                    );
+                    setRoomsOpen(true);
+                  }}
+                  className="h-7 px-3 rounded-full bg-gcal-blue text-gcal-onBlue text-[11px] font-medium hover:bg-gcal-blueBright shrink-0"
+                >
+                  {roomsHook.unconfiguredRooms.length > 0
+                    ? 'Configure subjects'
+                    : 'Review requests'}
+                </button>
+              </div>
+            )}
+
           {viewMode === 'grid' ? (
             <HorizontalTimeline
               weekDates={weekDates}
@@ -1785,6 +2102,12 @@ export function App() {
               timelineStartHour={displaySettings.timeline_start_hour}
               timelineEndHour={displaySettings.timeline_end_hour}
               sessionsByDate={displaySessionsByDate}
+              suggestionStacksByDate={
+                isTourActive ? undefined : roomsHook.suggestionStacksByDate
+              }
+              updateSuggestionsByDate={
+                isTourActive ? undefined : roomsHook.updateSuggestionsByDate
+              }
               subjectMap={displaySubjectMap}
               statusMap={displayStatusMap}
               slotTypes={displaySlotTypes}
@@ -1795,11 +2118,17 @@ export function App() {
               }
               onRequestCreate={handleRequestCreate}
               onRequestEdit={handleRequestEdit}
+              onUpdateSessionTime={handleSessionDragUpdate}
+              onInspectSuggestion={handleInspectSuggestion}
+              onAcceptSuggestion={handleAcceptSuggestionAction}
+              onRejectSuggestion={handleRejectSuggestionAction}
+              onApplySuggestionUpdate={handleApplySuggestionUpdateAction}
+              onDismissSuggestionUpdate={handleDismissSuggestionUpdateAction}
               onDragStartDismiss={() => {
                 setPopoverState(null);
+                setSuggestionPopoverState(null);
                 setDraftSelection(null);
               }}
-              onUpdateSessionTime={handleSessionDragUpdate}
               onPrevPeriod={handlePrevPeriod}
               onNextPeriod={handleNextPeriod}
             />
@@ -1819,6 +2148,9 @@ export function App() {
                 popoverState?.mode === 'edit' ? popoverState.session?.id ?? null : null
               }
               popoverOpen={Boolean(popoverState)}
+              pendingSuggestionsByDate={
+                isTourActive ? undefined : pendingSuggestionsCountByDate
+              }
               onRequestCreate={handleRequestCreate}
               onRequestEdit={handleRequestEdit}
               onUpdateSessionDate={handleSessionDragUpdate}
@@ -2221,6 +2553,66 @@ export function App() {
           await handleApplyStarterStatuses();
         }}
         onOpenInstallGuide={() => setInstallModalOpen(true)}
+      />
+
+      {/* Rooms & Clubs Modal */}
+      <RoomsModal
+        open={roomsOpen}
+        isCloudReady={roomsHook.isCloudReady}
+        currentUserId={fileSync.user?.id ?? null}
+        initialRoomId={roomsInitialRoomId}
+        rooms={roomsHook.rooms}
+        pendingRooms={roomsHook.pendingRooms}
+        localSubjects={subjects}
+        localStatuses={statuses}
+        slotTypes={slotTypes}
+        weekStartsOn={settings.week_starts_on}
+        loading={roomsHook.loading}
+        error={roomsHook.error}
+        onClose={() => {
+          setRoomsOpen(false);
+          setRoomsInitialRoomId(null);
+        }}
+        onOpenCloudSignIn={() => {
+          setCloudSyncIntent('default');
+          setCloudSyncOpen(true);
+        }}
+        onOpenSlotTypesSettings={() => setManageState({ open: true, tab: 'slots' })}
+        onRefresh={roomsHook.refreshRooms}
+        onCreateRoom={roomsHook.createRoom}
+        onJoinRoom={roomsHook.joinRoom}
+        onFetchRoomDetail={roomsHook.fetchRoomDetail}
+        onReviewJoinRequest={roomsHook.reviewJoinRequest}
+        onRegenerateCode={roomsHook.regenerateRoomCode}
+        onRemoveOrLeave={roomsHook.removeOrLeaveRoom}
+        onDeleteRoom={roomsHook.deleteRoom}
+        onCreateLocalSubject={(name, color) =>
+          addSubject(name, color, activeSemester?.id ?? null)
+        }
+        onCreateLocalStatus={(input) => saveStatus(input)}
+        onSaveInheritances={roomsHook.saveRoomInheritances}
+        onUpdateMemberPreference={roomsHook.updateMemberPreference}
+      />
+
+      {/* Timeline Room Suggestion / Stack Popover */}
+      <SuggestionPopover
+        state={suggestionPopoverState}
+        subjectMap={displaySubjectMap}
+        statusMap={displayStatusMap}
+        onClose={() => setSuggestionPopoverState(null)}
+        onAccept={handleAcceptSuggestionAction}
+        onReject={handleRejectSuggestionAction}
+        onApplyUpdate={handleApplySuggestionUpdateAction}
+        onDismissUpdate={handleDismissSuggestionUpdateAction}
+      />
+
+      {/* Overlapping Room Suggestion Resolution Modal */}
+      <SuggestionOverlapModal
+        state={suggestionOverlapState}
+        subjectMap={displaySubjectMap}
+        statusMap={displayStatusMap}
+        onClose={() => setSuggestionOverlapState(null)}
+        onResolve={handleResolveOverlapConflict}
       />
 
       {/* JSON & CSV Backup Modal */}

@@ -154,6 +154,25 @@ function sanitizeSlotType(raw, seenIds) {
   };
 }
 
+function sanitizeRoomSource(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  if (!isPlainObject(raw)) return 'INVALID';
+  if (
+    !isNonEmptyString(raw.userId, 128) ||
+    !isNonEmptyString(raw.username, 128) ||
+    !isNonEmptyString(raw.displayName, 200) ||
+    !isNonEmptyString(raw.roomName, 120)
+  ) {
+    return 'INVALID';
+  }
+  return {
+    userId: raw.userId.trim(),
+    username: raw.username.trim(),
+    displayName: raw.displayName.trim(),
+    roomName: raw.roomName.trim(),
+  };
+}
+
 function sanitizeSession(raw, seenIds) {
   if (!isPlainObject(raw)) return null;
   if (!isNonEmptyString(raw.id, 128) || seenIds.has(raw.id)) return null;
@@ -167,6 +186,8 @@ function sanitizeSession(raw, seenIds) {
   if (raw.note !== undefined && (typeof raw.note !== 'string' || raw.note.length > 2000)) {
     return null;
   }
+  const roomSource = sanitizeRoomSource(raw.room_source);
+  if (roomSource === 'INVALID') return null;
   if (!isOptionalStringOrNull(raw.recurrence_id, 128)) return null;
   const rule = sanitizeRecurrenceRule(raw.recurrence_rule);
   if (rule === 'INVALID') return null;
@@ -191,6 +212,7 @@ function sanitizeSession(raw, seenIds) {
   };
   if (raw.slot_type_id !== undefined) clean.slot_type_id = raw.slot_type_id;
   if (raw.note !== undefined && raw.note.trim()) clean.note = raw.note.trim();
+  if (roomSource !== undefined) clean.room_source = roomSource;
   if (raw.recurrence_id !== undefined) clean.recurrence_id = raw.recurrence_id;
   if (rule !== undefined) clean.recurrence_rule = rule;
   return clean;

@@ -48,6 +48,7 @@ interface MonthViewProps {
   activeSemester?: Semester | null;
   editingSessionId?: string | null;
   popoverOpen?: boolean;
+  pendingSuggestionsByDate?: Map<string, number>;
   onRequestCreate: (req: TimelineCreateRequest) => void;
   onRequestEdit: (req: TimelineEditRequest) => void;
   onUpdateSessionDate: (req: TimelineSessionUpdateRequest) => void | Promise<void>;
@@ -86,6 +87,7 @@ export function MonthView({
   activeSemester,
   editingSessionId,
   popoverOpen,
+  pendingSuggestionsByDate,
   onRequestCreate,
   onRequestEdit,
   onUpdateSessionDate,
@@ -510,6 +512,22 @@ export function MonthView({
                       </button>
 
                       <div className="flex items-center gap-1 min-w-0">
+                        {(pendingSuggestionsByDate?.get(cell.dateStr) ?? 0) > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOverflowDay(null);
+                              onOpenWeekForDate(cell.date);
+                            }}
+                            title={`${pendingSuggestionsByDate!.get(cell.dateStr)} room suggestion${
+                              pendingSuggestionsByDate!.get(cell.dateStr) === 1 ? '' : 's'
+                            } — Open week timeline to review`}
+                            className="px-1.5 py-[2px] rounded-full text-[10px] font-medium tabular-nums leading-none border border-dashed border-gcal-blue/60 bg-gcal-blueTint/50 text-gcal-blue hover:bg-gcal-blueTint shrink-0"
+                          >
+                            +{pendingSuggestionsByDate!.get(cell.dateStr)} sug
+                          </button>
+                        )}
                         {pct !== null ? (
                           <span
                             title={`${formatPoints(dayStat!.attendedPoints)} / ${formatPoints(

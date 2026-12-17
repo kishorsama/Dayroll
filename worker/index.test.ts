@@ -78,6 +78,26 @@ describe('Cloudflare Worker entrypoint', () => {
     });
   });
 
+  it('routes /api/rooms and /api/rooms/feed through the Worker with security headers', async () => {
+    const res = await worker.fetch(
+      new Request('https://example.workers.dev/api/rooms/feed'),
+      { AUTH_SECRET: TEST_SECRET }
+    );
+    expect(res.status).toBe(503);
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+
+    const crossOriginRoom = await worker.fetch(
+      new Request('https://example.workers.dev/api/rooms', {
+        method: 'POST',
+        headers: { Origin: 'https://evil.example' },
+        body: '{}',
+      }),
+      { AUTH_SECRET: TEST_SECRET }
+    );
+    expect(crossOriginRoom.status).toBe(403);
+  });
+
   it('delegates non-API requests to ASSETS and attaches CSP, HSTS, and framing headers on HTML', async () => {
     const assetsFetch = vi.fn(
       async () =>

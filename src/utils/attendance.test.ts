@@ -8,6 +8,7 @@ import {
   calculateSemesterSummaries,
   filterSessionsBySemester,
   filterSubjectsBySemester,
+  findDuplicateStatusLabel,
   findOverlappingSemester,
   getAttendanceGrade,
   getAttendanceGradeThresholds,
@@ -16,6 +17,8 @@ import {
   isDateInSemester,
   isSessionExcludedBySubject,
   isSubjectInSemester,
+  pickAutoExcludedStatusLabel,
+  pickUniqueStatusLabel,
   resolveSubjectIdOnDateChange,
   sortSubjectsAlphabetically,
 } from './attendance';
@@ -612,6 +615,25 @@ describe('attendance calculation engine', () => {
         sessions: [],
       })
     ).toBeNull();
+  });
+
+  it('prevents duplicate status labels and picks non-conflicting fallback labels', () => {
+    const existing: Status[] = [
+      { id: 's1', label: 'Present', category: 'ATTENDED', color: '#0b8043', created_at: 1 },
+      { id: 's2', label: 'Off', category: 'HELD_NOT_ATTENDED', color: '#1a73e8', created_at: 2 },
+    ];
+
+    expect(findDuplicateStatusLabel('  off ', existing)?.id).toBe('s2');
+    expect(findDuplicateStatusLabel('off', existing, 's2')).toBeUndefined();
+    expect(findDuplicateStatusLabel('Cancelled', existing)).toBeUndefined();
+
+    // Since "Off" is already used as Missed, excluded fallback skips "Off" and chooses "Class Off"
+    expect(pickAutoExcludedStatusLabel('off', existing)).toBe('Class Off');
+    expect(pickAutoExcludedStatusLabel('pending', existing)).toBe('Pending');
+
+    // Unique inherited creation label disambiguates when name is already taken
+    expect(pickUniqueStatusLabel('Off', existing, 'EXCLUDED')).toBe('Off (Excluded)');
+    expect(pickUniqueStatusLabel('Holiday', existing, 'EXCLUDED')).toBe('Holiday');
   });
 });
 

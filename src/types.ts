@@ -48,6 +48,13 @@ export interface SlotType {
   created_at: number;
 }
 
+export interface SessionRoomSource {
+  userId: string;
+  username: string;
+  displayName: string;
+  roomName: string;
+}
+
 export interface Session {
   id: string;
   date: string; // YYYY-MM-DD
@@ -58,6 +65,7 @@ export interface Session {
   status_id: string;
   points: number;
   note?: string;
+  room_source?: SessionRoomSource | null;
   recurrence_id?: string | null;
   recurrence_rule?: RecurrenceRule | null;
   created_at: number;
@@ -93,4 +101,141 @@ export interface BackupPayloadV1 {
   semesters?: Semester[];
   settings?: AppSettings;
 }
+
+export type WeekdayIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+
+export interface TrustPattern {
+  enabled: boolean;
+  anyDaySlotIds: string[];
+  weekdaySlots: Partial<Record<WeekdayIndex, string[]>>;
+}
+
+export type RoomRole = 'creator' | 'member';
+
+export type RoomMemberStatus = 'pending' | 'accepted' | 'rejected';
+
+export interface RoomUserProfile {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl?: string | null;
+}
+
+export interface RoomSummary {
+  id: string;
+  name: string;
+  description: string | null;
+  code: string | null;
+  creatorId: string;
+  role: RoomRole;
+  membershipStatus: RoomMemberStatus;
+  onboardingCompleted: boolean;
+  memberCount: number;
+  pendingRequestCount: number;
+  inheritedCount: number;
+  joinedAt: string;
+  createdAt: string;
+}
+
+export interface RoomSharedSubject {
+  id: string;
+  name: string;
+  color: string;
+  disabled_mode: DisabledMode;
+}
+
+export interface RoomSharedStatus {
+  id: string;
+  label: string;
+  category: StatusCategory;
+  color: string;
+}
+
+export interface RoomMemberPreference {
+  targetUserId: string;
+  isMuted: boolean;
+  isTrusted: boolean;
+  trustPattern: TrustPattern;
+  sessionsSinceMs?: number | null;
+}
+
+export interface RoomSubjectInheritance {
+  id: string;
+  sourceUserId: string;
+  sourceSubjectId: string;
+  sourceSubjectName: string;
+  localSubjectId: string;
+}
+
+export interface RoomStatusInheritance {
+  id: string;
+  sourceUserId: string;
+  sourceStatusId: string;
+  sourceStatusLabel: string;
+  localStatusId: string;
+}
+
+export interface RoomMemberDetail {
+  user: RoomUserProfile;
+  role: RoomRole;
+  joinedAt: string;
+  acceptedAt: string | null;
+  subjects: RoomSharedSubject[];
+  statuses?: RoomSharedStatus[];
+  preference: RoomMemberPreference | null;
+}
+
+export interface RoomJoinRequest {
+  user: RoomUserProfile;
+  requestedAt: string;
+}
+
+export interface RoomDetail {
+  room: RoomSummary;
+  members: RoomMemberDetail[];
+  joinRequests: RoomJoinRequest[];
+  inheritances: RoomSubjectInheritance[];
+  statusInheritances?: RoomStatusInheritance[];
+}
+
+export type RoomSuggestionKind = 'new' | 'update' | 'delete';
+
+export interface RoomSuggestion {
+  key: string;
+  kind: RoomSuggestionKind;
+  roomId: string;
+  roomName: string;
+  sourceUser: RoomUserProfile;
+  sourceSessionId: string;
+  viewerSessionId?: string | null;
+  date: string;
+  start_time: string;
+  end_time: string;
+  points: number;
+  note?: string;
+  sourceSubjectId: string;
+  sourceSubjectName: string;
+  localSubjectId: string;
+  sourceStatusId?: string;
+  sourceStatusLabel: string;
+  sourceStatusCategory: StatusCategory;
+  sourceStatusColor?: string;
+  localStatusId?: string | null;
+  isExcluded: boolean;
+  fingerprint: string;
+  previousFingerprint?: string;
+  autoAccepted?: boolean;
+  isTrusted: boolean;
+  trustPattern: TrustPattern | null;
+  sourceUpdatedAt: number;
+}
+
+export interface SuggestionStack {
+  id: string;
+  date: string;
+  startMinutes: number;
+  endMinutes: number;
+  items: RoomSuggestion[];
+}
+
 

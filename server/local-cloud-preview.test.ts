@@ -1,0 +1,205 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createLocalCloudPreviewServer } from './local-cloud-preview.mjs';
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe('local-cloud-preview Node 18 Worker & D1 shim', () => {
+  it('compiles worker/index.ts, serves dist/, signs up two users, syncs attendance, and runs Rooms end-to-end', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'dayroll-cloud-preview-'));
+    tempDirs.push(tmpDir);
+    const dbFile = path.join(tmpDir, 'local-cloud-db.json');
+
+    const { server } = await createLocalCloudPreviewServer({
+      dbFilePath: dbFile,
+      authSecret: 'local-test-secret-with-more-than-32-chars',
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      // Static HTML / SPA fallback served with security headers
+      const htmlRes = await fetch(`${baseUrl}/`);
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get('x-frame-options')).toBe('DENY');
+
+      // Signup Alice & Bob
+      const signupAlice = await fetch(`${baseUrl}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+        body: JSON.stringify({
+          username: 'alice',
+          password: 'password123',
+          displayName: 'Alice',
+        }),
+      });
+      const signupAliceText = await signupAlice.text();
+      expect(signupAlice.status, signupAliceText).toBe(201);
+      const aliceCookie = (signupAlice.headers.get('set-cookie') || '').split(';')[0];
+      expect(aliceCookie).toContain('att_session=');
+
+      const signupBob = await fetch(`${baseUrl}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+        body: JSON.stringify({
+          username: 'bob',
+          password: 'password123',
+          displayName: 'Bob',
+        }),
+      });
+      expect(signupBob.status).toBe(201);
+      const bobCookie = (signupBob.headers.get('set-cookie') || '').split(';')[0];
+      const bobAuthJson = (await signupBob.json()) as { user: { id: string } };
+
+      // Alice saves a subject + session via /api/data
+      const putAliceData = await fetch(`${baseUrl}/api/data`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: baseUrl,
+          Cookie: aliceCookie,
+        },
+        body: JSON.stringify({
+          version: 1,
+          exported_at: '2026-12-17T18:00:00.000Z',
+          subjects: [
+            {
+              id: 'sub-dbms',
+              name: 'DBMS',
+              color: '#4285f4',
+              disabled_mode: 'none',
+              disabled_from: null,
+              created_at: 1,
+            },
+          ],
+          statuses: [
+            {
+              id: 'st-p',
+              label: 'Present',
+              category: 'ATTENDED',
+              color: '#0b8043',
+              created_at: 1,
+            },
+          ],
+          slotTypes: [],
+          sessions: [
+            {
+              id: 'sess-1',
+              date: '2026-12-14',
+              start_time: '10:30',
+              end_time: '11:30',
+              subject_id: 'sub-dbms',
+              status_id: 'st-p',
+              points: 1,
+              created_at: 1,
+              updated_at: 100,
+            },
+          ],
+        }),
+      });
+      expect(putAliceData.status).toBe(200);
+
+      // Alice creates a room
+      const createRoom = await fetch(`${baseUrl}/api/rooms`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: baseUrl,
+          Cookie: aliceCookie,
+        },
+        body: JSON.stringify({ name: 'Sem 6 Preview' }),
+      });
+      expect(createRoom.status).toBe(201);
+      const { room } = (await createRoom.json()) as {
+        room: { id: string; code: string };
+      };
+
+      // Bob joins with code
+      const joinBob = await fetch(`${baseUrl}/api/rooms/join`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: baseUrl,
+          Cookie: bobCookie,
+        },
+        body: JSON.stringify({ code: room.code }),
+      });
+      expect(joinBob.status).toBe(201);
+
+      // Alice approves Bob
+      const acceptBob = await fetch(
+        `${baseUrl}/api/rooms/${room.id}/requests/${bobAuthJson.user.id}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: baseUrl,
+            Cookie: aliceCookie,
+          },
+          body: JSON.stringify({ action: 'accept' }),
+        }
+      );
+      expect(acceptBob.status).toBe(200);
+
+      // Bob fetches room details, inherits DBMS, and gets suggestion in feed
+      const detailRes = await fetch(`${baseUrl}/api/rooms/${room.id}`, {
+        headers: { Cookie: bobCookie },
+      });
+      expect(detailRes.status).toBe(200);
+      const detail = (await detailRes.json()) as {
+        members: Array<{ user: { id: string }; subjects: Array<{ id: string; name: string }> }>;
+      };
+      const aliceMember = detail.members.find((m) => m.subjects.length > 0)!;
+      expect(aliceMember.subjects[0].name).toBe('DBMS');
+
+      const saveInh = await fetch(`${baseUrl}/api/rooms/${room.id}/inheritances`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: baseUrl,
+          Cookie: bobCookie,
+        },
+        body: JSON.stringify({
+          items: [
+            {
+              sourceUserId: aliceMember.user.id,
+              sourceSubjectId: 'sub-dbms',
+              sourceSubjectName: 'DBMS',
+              localSubjectId: 'bob-local-dbms',
+            },
+          ],
+        }),
+      });
+      expect(saveInh.status).toBe(200);
+
+      const feedRes = await fetch(`${baseUrl}/api/rooms/feed`, {
+        headers: { Cookie: bobCookie },
+      });
+      expect(feedRes.status).toBe(200);
+      const feed = (await feedRes.json()) as {
+        suggestions: Array<{ sourceSubjectName: string; start_time: string }>;
+      };
+      expect(feed.suggestions).toHaveLength(1);
+      expect(feed.suggestions[0]).toMatchObject({
+        sourceSubjectName: 'DBMS',
+        start_time: '10:30',
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});

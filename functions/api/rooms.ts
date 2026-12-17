@@ -1,0 +1,1921 @@
+import type {
+  RoomDetail,
+  RoomJoinRequest,
+  RoomMemberDetail,
+  RoomMemberPreference,
+  RoomSharedStatus,
+  RoomSharedSubject,
+  RoomStatusInheritance,
+  RoomSubjectInheritance,
+  RoomSuggestion,
+  RoomSummary,
+  RoomUserProfile,
+  StatusCategory,
+  TrustPattern,
+} from '../../src/types';
+import {
+  createEmptyTrustPattern,
+  formatRoomCode,
+  normalizeRoomCode,
+  normalizeTrustPattern,
+} from '../../src/utils/rooms';
+import {
+  authenticateSession,
+  buildAvatarUrl,
+  buildRateLimitKeys,
+  checkRateLimits,
+  clearRateLimit,
+  ensureAttendanceTable,
+  ensureUsersTable,
+  getClientIp,
+  getSigningSecret,
+  isGoogleConfigured,
+  isJsonContentType,
+  isUniqueConstraintError,
+  jsonResponse,
+  rateLimitResponse,
+  readTextWithLimit,
+  recordRateLimitFailure,
+  type AuthUser,
+  type CloudEnv,
+  type D1DatabaseLike,
+  type D1PreparedStatementLike,
+} from './auth';
+import { ensureRoomsTables, queryAll, runBatch } from './roomsSchema';
+import { isHttpsUrl, isSameOriginStateChange, withSecurityHeaders } from './security';
+
+const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const ROOM_CODE_LENGTH = 8;
+const MAX_ROOM_BODY_BYTES = 64 * 1024;
+const MAX_INHERITANCES_PER_ROOM = 200;
+const MAX_RESOLVE_OPERATIONS = 200;
+
+interface RoomRow {
+  id: string;
+  name: string;
+  description: string | null;
+  code: string;
+  creator_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface RoomMemberListRow extends RoomRow {
+  role: string;
+  membership_status: string;
+  onboarding_completed: number;
+  joined_at: string;
+}
+
+interface RoomMemberJoinedUserRow {
+  user_id: string;
+  role: string;
+  status: string;
+  onboarding_completed: number;
+  joined_at: string;
+  accepted_at: string | null;
+  username: string;
+  display_name: string;
+  avatar_updated_at: string | null;
+  attendance_payload: string | null;
+}
+
+interface RoomPreferenceRow {
+  room_id: string;
+  viewer_user_id: string;
+  target_user_id: string;
+  is_muted: number;
+  is_trusted: number;
+  trust_pattern_json: string | null;
+  sessions_since_ms?: number | null;
+  updated_at: string;
+}
+
+interface RoomInheritanceRow {
+  id: string;
+  room_id: string;
+  viewer_user_id: string;
+  source_user_id: string;
+  source_subject_id: string;
+  source_subject_name: string;
+  local_subject_id: string;
+  sessions_since_ms?: number | null;
+  created_at: string;
+}
+
+interface RoomStatusInheritanceRow {
+  id: string;
+  room_id: string;
+  viewer_user_id: string;
+  source_user_id: string;
+  source_status_id: string;
+  source_status_label: string;
+  local_status_id: string;
+  created_at: string;
+}
+
+interface RoomSuggestionStateRow {
+  room_id: string;
+  viewer_user_id: string;
+  source_user_id: string;
+  source_session_id: string;
+  status: string;
+  viewer_session_id: string | null;
+  accepted_fingerprint: string | null;
+  updated_at: string;
+}
+
+interface ParsedAttendanceSnapshot {
+  subjects: Array<{
+    id: string;
+    name: string;
+    color: string;
+    disabled_mode: 'none' | 'all' | 'from_date';
+    disabled_from: string | null;
+  }>;
+  statuses: Array<{
+    id: string;
+    label: string;
+    category: StatusCategory;
+    color: string;
+  }>;
+  sessions: Array<{
+    id: string;
+    date: string;
+    start_time: string;
+    end_time: string;
+    subject_id: string;
+    status_id: string;
+    points: number;
+    note?: string;
+    created_at: number;
+    updated_at: number;
+  }>;
+}
+
+function generateRoomCode(): string {
+  const bytes = new Uint8Array(ROOM_CODE_LENGTH);
+  globalThis.crypto.getRandomValues(bytes);
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += ROOM_CODE_ALPHABET[bytes[i] & 31];
+  }
+  return out;
+}
+
+async function readRoomJsonBody(request: Request): Promise<{
+  data: Record<string, unknown> | null;
+  unsupportedMedia?: boolean;
+  tooLarge?: boolean;
+}> {
+  if (!isJsonContentType(request)) {
+    return { data: null, unsupportedMedia: true };
+  }
+  const body = await readTextWithLimit(request, MAX_ROOM_BODY_BYTES);
+  if ('tooLarge' in body) {
+    return { data: null, tooLarge: true };
+  }
+  if ('readError' in body) {
+    return { data: null };
+  }
+  try {
+    const parsed = JSON.parse(body.text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? { data: parsed as Record<string, unknown> }
+      : { data: null };
+  } catch {
+    return { data: null };
+  }
+}
+
+function parseAttendanceSnapshot(rawText: string | null): ParsedAttendanceSnapshot {
+  if (!rawText) return { subjects: [], statuses: [], sessions: [] };
+  try {
+    const raw = JSON.parse(rawText) as Record<string, unknown>;
+    if (!raw || typeof raw !== 'object') {
+      return { subjects: [], statuses: [], sessions: [] };
+    }
+
+    const subjects: ParsedAttendanceSnapshot['subjects'] = [];
+    if (Array.isArray(raw.subjects)) {
+      for (const item of raw.subjects) {
+        if (!item || typeof item !== 'object') continue;
+        const s = item as Record<string, unknown>;
+        if (typeof s.id !== 'string' || typeof s.name !== 'string') continue;
+        const disabledMode =
+          s.disabled_mode === 'all' || s.disabled_mode === 'from_date'
+            ? s.disabled_mode
+            : 'none';
+        subjects.push({
+          id: s.id,
+          name: s.name.trim(),
+          color: typeof s.color === 'string' ? s.color : '#4285f4',
+          disabled_mode: disabledMode,
+          disabled_from: typeof s.disabled_from === 'string' ? s.disabled_from : null,
+        });
+      }
+    }
+
+    const statuses: ParsedAttendanceSnapshot['statuses'] = [];
+    if (Array.isArray(raw.statuses)) {
+      for (const item of raw.statuses) {
+        if (!item || typeof item !== 'object') continue;
+        const st = item as Record<string, unknown>;
+        if (typeof st.id !== 'string' || typeof st.label !== 'string') continue;
+        const cat: StatusCategory =
+          st.category === 'HELD_NOT_ATTENDED' || st.category === 'EXCLUDED'
+            ? st.category
+            : 'ATTENDED';
+        statuses.push({
+          id: st.id,
+          label: st.label.trim(),
+          category: cat,
+          color: typeof st.color === 'string' && st.color.trim() ? st.color.trim() : '#5f6368',
+        });
+      }
+    }
+
+    const sessions: ParsedAttendanceSnapshot['sessions'] = [];
+    if (Array.isArray(raw.sessions)) {
+      for (const item of raw.sessions) {
+        if (!item || typeof item !== 'object') continue;
+        const sess = item as Record<string, unknown>;
+        if (
+          typeof sess.id !== 'string' ||
+          typeof sess.date !== 'string' ||
+          typeof sess.start_time !== 'string' ||
+          typeof sess.end_time !== 'string' ||
+          typeof sess.subject_id !== 'string' ||
+          typeof sess.status_id !== 'string'
+        ) {
+          continue;
+        }
+        const pts = Number(sess.points);
+        const updatedAt = Number.isFinite(Number(sess.updated_at)) ? Number(sess.updated_at) : 0;
+        const rawCreated = Number(sess.created_at);
+        const createdAt =
+          Number.isFinite(rawCreated) && rawCreated >= 0 ? rawCreated : updatedAt;
+        sessions.push({
+          id: sess.id,
+          date: sess.date,
+          start_time: sess.start_time,
+          end_time: sess.end_time,
+          subject_id: sess.subject_id,
+          status_id: sess.status_id,
+          points: Number.isFinite(pts) && pts >= 0 ? pts : 1,
+          note: typeof sess.note === 'string' && sess.note.trim() ? sess.note.trim() : undefined,
+          created_at: createdAt,
+          updated_at: updatedAt,
+        });
+      }
+    }
+
+    return { subjects, statuses, sessions };
+  } catch {
+    return { subjects: [], statuses: [], sessions: [] };
+  }
+}
+
+function toSharedSubjects(snapshot: ParsedAttendanceSnapshot): RoomSharedSubject[] {
+  return [...snapshot.subjects]
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+    .map((s) => ({
+      id: s.id,
+      name: s.name,
+      color: s.color,
+      disabled_mode: s.disabled_mode,
+    }));
+}
+
+function toSharedStatuses(snapshot: ParsedAttendanceSnapshot): RoomSharedStatus[] {
+  return [...snapshot.statuses]
+    .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }))
+    .map((st) => ({
+      id: st.id,
+      label: st.label,
+      category: st.category,
+      color: st.color,
+    }));
+}
+
+function computeSessionFingerprint(
+  date: string,
+  startTime: string,
+  endTime: string,
+  subjectId: string,
+  isExcluded: boolean,
+  mappedLocalStatusId?: string | null
+): string {
+  const base: Array<string | number> = [date, startTime, endTime, subjectId, isExcluded ? 1 : 0];
+  if (mappedLocalStatusId) {
+    base.push(mappedLocalStatusId);
+  }
+  return JSON.stringify(base);
+}
+
+function parseSessionFingerprint(
+  raw: string | null
+): {
+  date: string;
+  startTime: string;
+  endTime: string;
+  subjectId: string;
+  isExcluded: boolean;
+} | null {
+  if (!raw) return null;
+  try {
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr) || arr.length < 5) return null;
+    const [date, startTime, endTime, subjectId, isExcl] = arr;
+    if (
+      typeof date !== 'string' ||
+      typeof startTime !== 'string' ||
+      typeof endTime !== 'string' ||
+      typeof subjectId !== 'string'
+    ) {
+      return null;
+    }
+    return {
+      date,
+      startTime,
+      endTime,
+      subjectId,
+      isExcluded: Boolean(isExcl),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function parseStoredTrustPattern(raw: string | null): TrustPattern {
+  if (!raw) return createEmptyTrustPattern();
+  try {
+    return normalizeTrustPattern(JSON.parse(raw));
+  } catch {
+    return createEmptyTrustPattern();
+  }
+}
+
+function isSubjectExcludedOnDate(
+  date: string,
+  subj?: { disabled_mode: 'none' | 'all' | 'from_date'; disabled_from: string | null }
+): boolean {
+  if (!subj) return false;
+  if (subj.disabled_mode === 'all') return true;
+  if (subj.disabled_mode === 'from_date' && subj.disabled_from) {
+    return date >= subj.disabled_from;
+  }
+  return false;
+}
+
+async function handleListRooms(db: D1DatabaseLike, user: AuthUser): Promise<Response> {
+  const memberRows = await queryAll<RoomMemberListRow>(
+    db
+      .prepare(
+        `SELECT r.id, r.name, r.description, r.code, r.creator_id, r.created_at, r.updated_at,
+                m.role, m.status AS membership_status, m.onboarding_completed, m.joined_at
+         FROM room_members m
+         JOIN rooms r ON r.id = m.room_id
+         WHERE m.user_id = ? AND m.status IN ('accepted', 'pending')
+         ORDER BY r.created_at DESC`
+      )
+      .bind(user.id)
+  );
+
+  const acceptedRooms: RoomSummary[] = [];
+  const pendingRooms: RoomSummary[] = [];
+  let unconfiguredCount = 0;
+  let pendingApprovalCount = 0;
+
+  for (const row of memberRows) {
+    const isAccepted = row.membership_status === 'accepted';
+    const isCreator = row.creator_id === user.id;
+
+    let memberCount = 0;
+    let pendingRequestCount = 0;
+    let inheritedCount = 0;
+
+    if (isAccepted) {
+      const countRow = await db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM room_members WHERE room_id = ? AND status = 'accepted'`
+        )
+        .bind(row.id)
+        .first<{ cnt: number }>();
+      memberCount = Number(countRow?.cnt ?? 0);
+
+      if (isCreator) {
+        const reqCountRow = await db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM room_members WHERE room_id = ? AND status = 'pending'`
+          )
+          .bind(row.id)
+          .first<{ cnt: number }>();
+        pendingRequestCount = Number(reqCountRow?.cnt ?? 0);
+        pendingApprovalCount += pendingRequestCount;
+      }
+
+      const inhCountRow = await db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM room_subject_inheritances
+           WHERE room_id = ? AND viewer_user_id = ?`
+        )
+        .bind(row.id, user.id)
+        .first<{ cnt: number }>();
+      inheritedCount = Number(inhCountRow?.cnt ?? 0);
+
+      if (!row.onboarding_completed) {
+        unconfiguredCount += 1;
+      }
+    }
+
+    const summary: RoomSummary = {
+      id: row.id,
+      name: row.name,
+      description: row.description ?? null,
+      code: isAccepted ? formatRoomCode(row.code) : null,
+      creatorId: row.creator_id,
+      role: row.role === 'creator' ? 'creator' : 'member',
+      membershipStatus: isAccepted ? 'accepted' : 'pending',
+      onboardingCompleted: Boolean(row.onboarding_completed),
+      memberCount,
+      pendingRequestCount,
+      inheritedCount,
+      joinedAt: row.joined_at,
+      createdAt: row.created_at,
+    };
+
+    if (isAccepted) {
+      acceptedRooms.push(summary);
+    } else {
+      pendingRooms.push(summary);
+    }
+  }
+
+  return jsonResponse({
+    rooms: acceptedRooms,
+    pendingRooms,
+    unconfiguredCount,
+    pendingApprovalCount,
+  });
+}
+
+async function handleCreateRoom(
+  request: Request,
+  db: D1DatabaseLike,
+  user: AuthUser
+): Promise<Response> {
+  const bodyRes = await readRoomJsonBody(request);
+  if (bodyRes.unsupportedMedia) {
+    return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
+  }
+  if (bodyRes.tooLarge) {
+    return jsonResponse({ error: 'Request body too large.' }, 413);
+  }
+  const body = bodyRes.data;
+  if (!body) {
+    return jsonResponse({ error: 'Invalid JSON request body.' }, 400);
+  }
+
+  const rawName = typeof body.name === 'string' ? body.name.trim() : '';
+  if (rawName.length < 2 || rawName.length > 80) {
+    return jsonResponse({ error: 'Room name must be between 2 and 80 characters.' }, 400);
+  }
+  const rawDesc = typeof body.description === 'string' ? body.description.trim() : '';
+  const description = rawDesc ? rawDesc.slice(0, 200) : null;
+
+  const roomId = globalThis.crypto.randomUUID();
+  const nowIso = new Date().toISOString();
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const code = generateRoomCode();
+    try {
+      await runBatch(db, [
+        db
+          .prepare(
+            `INSERT INTO rooms (id, name, description, code, creator_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(roomId, rawName, description, code, user.id, nowIso, nowIso),
+        db
+          .prepare(
+            `INSERT INTO room_members (room_id, user_id, role, status, onboarding_completed, joined_at, accepted_at)
+             VALUES (?, ?, 'creator', 'accepted', 1, ?, ?)`
+          )
+          .bind(roomId, user.id, nowIso, nowIso),
+      ]);
+
+      const room: RoomSummary = {
+        id: roomId,
+        name: rawName,
+        description,
+        code: formatRoomCode(code),
+        creatorId: user.id,
+        role: 'creator',
+        membershipStatus: 'accepted',
+        onboardingCompleted: true,
+        memberCount: 1,
+        pendingRequestCount: 0,
+        inheritedCount: 0,
+        joinedAt: nowIso,
+        createdAt: nowIso,
+      };
+      return jsonResponse({ room }, 201);
+    } catch (err) {
+      if (isUniqueConstraintError(err) && attempt < 4) {
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  return jsonResponse({ error: 'Failed to allocate unique room code.' }, 500);
+}
+
+async function handleJoinRoom(
+  request: Request,
+  db: D1DatabaseLike,
+  user: AuthUser
+): Promise<Response> {
+  const clientIp = getClientIp(request);
+  const rateKeys = buildRateLimitKeys('room_join', clientIp, user.id);
+  const blocked = await checkRateLimits(db, rateKeys);
+  if (blocked !== null) {
+    return rateLimitResponse(blocked);
+  }
+
+  const bodyRes = await readRoomJsonBody(request);
+  if (bodyRes.unsupportedMedia) {
+    return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
+  }
+  if (bodyRes.tooLarge) {
+    return jsonResponse({ error: 'Request body too large.' }, 413);
+  }
+  const body = bodyRes.data;
+  if (!body) {
+    return jsonResponse({ error: 'Invalid JSON request body.' }, 400);
+  }
+
+  const normalizedCode =
+    typeof body.code === 'string' ? normalizeRoomCode(body.code) : '';
+  if (normalizedCode.length < 6 || normalizedCode.length > 16) {
+    return jsonResponse({ error: 'Enter a valid room invite code.' }, 400);
+  }
+
+  const room = await db
+    .prepare(
+      `SELECT id, name, description, code, creator_id, created_at, updated_at
+       FROM rooms WHERE code = ?`
+    )
+    .bind(normalizedCode)
+    .first<RoomRow>();
+
+  if (!room) {
+    if (clientIp) {
+      await recordRateLimitFailure(db, `room_join:ip:${clientIp}`, 20, 900, 900);
+    }
+    await recordRateLimitFailure(db, `room_join:u:${user.id}`, 10, 900, 900);
+    return jsonResponse({ error: 'No room matches that invite code.' }, 404);
+  }
+
+  await clearRateLimit(db, `room_join:u:${user.id}`);
+
+  const existing = await db
+    .prepare('SELECT status FROM room_members WHERE room_id = ? AND user_id = ?')
+    .bind(room.id, user.id)
+    .first<{ status: string }>();
+
+  const nowIso = new Date().toISOString();
+
+  if (existing?.status === 'accepted') {
+    return jsonResponse({ error: 'You are already a member of this room.' }, 409);
+  }
+  if (existing?.status === 'pending') {
+    return jsonResponse(
+      {
+        ok: true,
+        status: 'pending',
+        roomId: room.id,
+        roomName: room.name,
+        message: 'Join request already sent — waiting for the room creator to accept.',
+      },
+      200
+    );
+  }
+  if (existing?.status === 'rejected') {
+    await db
+      .prepare(
+        `UPDATE room_members
+         SET status = 'pending', role = 'member', onboarding_completed = 0, joined_at = ?, accepted_at = NULL
+         WHERE room_id = ? AND user_id = ?`
+      )
+      .bind(nowIso, room.id, user.id)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `INSERT INTO room_members (room_id, user_id, role, status, onboarding_completed, joined_at, accepted_at)
+         VALUES (?, ?, 'member', 'pending', 0, ?, NULL)`
+      )
+      .bind(room.id, user.id, nowIso)
+      .run();
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      status: 'pending',
+      roomId: room.id,
+      roomName: room.name,
+    },
+    201
+  );
+}
+
+async function getAcceptedRoomOrError(
+  db: D1DatabaseLike,
+  roomId: string,
+  userId: string
+): Promise<{ room: RoomRow; membership: { role: string; status: string; onboarding_completed: number; joined_at: string } } | Response> {
+  const room = await db
+    .prepare(
+      'SELECT id, name, description, code, creator_id, created_at, updated_at FROM rooms WHERE id = ?'
+    )
+    .bind(roomId)
+    .first<RoomRow>();
+
+  if (!room) {
+    return jsonResponse({ error: 'Room not found.' }, 404);
+  }
+
+  const membership = await db
+    .prepare(
+      'SELECT role, status, onboarding_completed, joined_at FROM room_members WHERE room_id = ? AND user_id = ?'
+    )
+    .bind(roomId, userId)
+    .first<{ role: string; status: string; onboarding_completed: number; joined_at: string }>();
+
+  if (!membership || membership.status !== 'accepted') {
+    return jsonResponse(
+      {
+        error:
+          membership?.status === 'pending'
+            ? 'Waiting for the room creator to accept your join request.'
+            : 'You do not have access to this room.',
+      },
+      403
+    );
+  }
+
+  return { room, membership };
+}
+
+async function handleGetRoomDetail(
+  db: D1DatabaseLike,
+  roomId: string,
+  user: AuthUser
+): Promise<Response> {
+  const access = await getAcceptedRoomOrError(db, roomId, user.id);
+  if (access instanceof Response) return access;
+  const { room, membership } = access;
+
+  const isCreator = room.creator_id === user.id;
+
+  const memberRows = await queryAll<RoomMemberJoinedUserRow>(
+    db
+      .prepare(
+        `SELECT m.user_id, m.role, m.status, m.onboarding_completed, m.joined_at, m.accepted_at,
+                u.username, u.display_name, a.updated_at AS avatar_updated_at,
+                att.payload AS attendance_payload
+         FROM room_members m
+         JOIN users u ON u.id = m.user_id
+         LEFT JOIN user_avatars a ON a.user_id = u.id
+         LEFT JOIN user_attendance att ON att.user_id = u.id
+         WHERE m.room_id = ? AND m.status IN ('accepted', 'pending')
+         ORDER BY CASE WHEN m.role = 'creator' THEN 0 ELSE 1 END, m.joined_at ASC`
+      )
+      .bind(roomId)
+  );
+
+  const prefRows = await queryAll<RoomPreferenceRow>(
+    db
+      .prepare(
+        `SELECT room_id, viewer_user_id, target_user_id, is_muted, is_trusted, trust_pattern_json, sessions_since_ms, updated_at
+         FROM room_member_preferences
+         WHERE room_id = ? AND viewer_user_id = ?`
+      )
+      .bind(roomId, user.id)
+  );
+  const prefMap = new Map<string, RoomMemberPreference>();
+  for (const p of prefRows) {
+    const isMuted = Boolean(p.is_muted);
+    prefMap.set(p.target_user_id, {
+      targetUserId: p.target_user_id,
+      isMuted,
+      isTrusted: isMuted ? false : Boolean(p.is_trusted),
+      trustPattern: parseStoredTrustPattern(p.trust_pattern_json),
+      sessionsSinceMs:
+        typeof p.sessions_since_ms === 'number' && Number.isFinite(p.sessions_since_ms)
+          ? p.sessions_since_ms
+          : null,
+    });
+  }
+
+  const inheritanceRows = await queryAll<RoomInheritanceRow>(
+    db
+      .prepare(
+        `SELECT id, room_id, viewer_user_id, source_user_id, source_subject_id, source_subject_name, local_subject_id, created_at
+         FROM room_subject_inheritances
+         WHERE room_id = ? AND viewer_user_id = ?`
+      )
+      .bind(roomId, user.id)
+  );
+
+  const inheritances: RoomSubjectInheritance[] = inheritanceRows.map((row) => ({
+    id: row.id,
+    sourceUserId: row.source_user_id,
+    sourceSubjectId: row.source_subject_id,
+    sourceSubjectName: row.source_subject_name,
+    localSubjectId: row.local_subject_id,
+  }));
+
+  const statusInheritanceRows = await queryAll<RoomStatusInheritanceRow>(
+    db
+      .prepare(
+        `SELECT id, room_id, viewer_user_id, source_user_id, source_status_id, source_status_label, local_status_id, created_at
+         FROM room_status_inheritances
+         WHERE room_id = ? AND viewer_user_id = ?`
+      )
+      .bind(roomId, user.id)
+  );
+  const statusInheritances: RoomStatusInheritance[] = statusInheritanceRows.map((row) => ({
+    id: row.id,
+    sourceUserId: row.source_user_id,
+    sourceStatusId: row.source_status_id,
+    sourceStatusLabel: row.source_status_label,
+    localStatusId: row.local_status_id,
+  }));
+
+  const members: RoomMemberDetail[] = [];
+  const joinRequests: RoomJoinRequest[] = [];
+
+  for (const m of memberRows) {
+    const profile: RoomUserProfile = {
+      id: m.user_id,
+      username: m.username,
+      displayName: m.display_name || m.username,
+      avatarUrl: buildAvatarUrl(m.avatar_updated_at),
+    };
+
+    if (m.status === 'accepted') {
+      const snapshot = parseAttendanceSnapshot(m.attendance_payload);
+      members.push({
+        user: profile,
+        role: m.role === 'creator' ? 'creator' : 'member',
+        joinedAt: m.joined_at,
+        acceptedAt: m.accepted_at,
+        subjects: toSharedSubjects(snapshot),
+        statuses: toSharedStatuses(snapshot),
+        preference:
+          m.user_id === user.id
+            ? null
+            : prefMap.get(m.user_id) ?? {
+                targetUserId: m.user_id,
+                isMuted: false,
+                isTrusted: false,
+                trustPattern: createEmptyTrustPattern(),
+              },
+      });
+    } else if (m.status === 'pending' && isCreator) {
+      joinRequests.push({
+        user: profile,
+        requestedAt: m.joined_at,
+      });
+    }
+  }
+
+  const detail: RoomDetail = {
+    room: {
+      id: room.id,
+      name: room.name,
+      description: room.description ?? null,
+      code: formatRoomCode(room.code),
+      creatorId: room.creator_id,
+      role: membership.role === 'creator' ? 'creator' : 'member',
+      membershipStatus: 'accepted',
+      onboardingCompleted: Boolean(membership.onboarding_completed),
+      memberCount: members.length,
+      pendingRequestCount: joinRequests.length,
+      inheritedCount: inheritances.length,
+      joinedAt: membership.joined_at,
+      createdAt: room.created_at,
+    },
+    members,
+    joinRequests,
+    inheritances,
+    statusInheritances,
+  };
+
+  return jsonResponse(detail);
+}
+
+async function handleReviewJoinRequest(
+  request: Request,
+  db: D1DatabaseLike,
+  roomId: string,
+  targetUserId: string,
+  user: AuthUser
+): Promise<Response> {
+  const access = await getAcceptedRoomOrError(db, roomId, user.id);
+  if (access instanceof Response) return access;
+  if (access.room.creator_id !== user.id) {
+    return jsonResponse(
+      { error: 'Only the room creator can accept or reject join requests.' },
+      403
+    );
+  }
+
+  const bodyRes = await readRoomJsonBody(request);
+  if (bodyRes.unsupportedMedia) {
+    return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
+  }
+  if (bodyRes.tooLarge) {
+    return jsonResponse({ error: 'Request body too large.' }, 413);
+  }
+  const action = bodyRes.data?.action;
+  if (action !== 'accept' && action !== 'reject') {
+    return jsonResponse({ error: 'Action must be "accept" or "reject".' }, 400);
+  }
+
+  const targetRow = await db
+    .prepare('SELECT status FROM room_members WHERE room_id = ? AND user_id = ?')
+    .bind(roomId, targetUserId)
+    .first<{ status: string }>();
+
+  if (!targetRow || targetRow.status !== 'pending') {
+    return jsonResponse({ error: 'Pending join request not found.' }, 404);
+  }
+
+  const nowIso = new Date().toISOString();
+  if (action === 'accept') {
+    await db
+      .prepare(
+        `UPDATE room_members
+         SET status = 'accepted', accepted_at = ?, onboarding_completed = 0
+         WHERE room_id = ? AND user_id = ?`
+      )
+      .bind(nowIso, roomId, targetUserId)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `UPDATE room_members
+         SET status = 'rejected', accepted_at = NULL
+         WHERE room_id = ? AND user_id = ?`
+      )
+      .bind(roomId, targetUserId)
+      .run();
+  }
+
+  return jsonResponse({ ok: true, action });
+}
+
+async function handleRegenerateRoomCode(
+  db: D1DatabaseLike,
+  roomId: string,
+  user: AuthUser
+): Promise<Response> {
+  const access = await getAcceptedRoomOrError(db, roomId, user.id);
+  if (access instanceof Response) return access;
+  if (access.room.creator_id !== user.id) {
+    return jsonResponse({ error: 'Only the room creator can regenerate the room code.' }, 403);
+  }
+
+  const nowIso = new Date().toISOString();
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const nextCode = generateRoomCode();
+    try {
+      await db
+        .prepare('UPDATE rooms SET code = ?, updated_at = ? WHERE id = ?')
+        .bind(nextCode, nowIso, roomId)
+        .run();
+      return jsonResponse({ ok: true, code: formatRoomCode(nextCode) });
+    } catch (err) {
+      if (isUniqueConstraintError(err) && attempt < 4) continue;
+      throw err;
+    }
+  }
+  return jsonResponse({ error: 'Failed to regenerate room code.' }, 500);
+}
+
+async function handleRemoveMember(
+  db: D1DatabaseLike,
+  roomId: string,
+  targetUserId: string,
+  user: AuthUser
+): Promise<Response> {
+  const room = await db
+    .prepare('SELECT id, creator_id FROM rooms WHERE id = ?')
+    .bind(roomId)
+    .first<{ id: string; creator_id: string }>();
+
+  if (!room) {
+    return jsonResponse({ error: 'Room not found.' }, 404);
+  }
+
+  const isSelf = targetUserId === user.id;
+  const isCreator = room.creator_id === user.id;
+
+  if (!isSelf && !isCreator) {
+    return jsonResponse({ error: 'Only the room creator can remove other members.' }, 403);
+  }
+  if (targetUserId === room.creator_id) {
+    return jsonResponse(
+      { error: 'Room creator cannot leave directly; delete the room instead.' },
+      400
+    );
+  }
+
+  await runBatch(db, [
+    db
+      .prepare('DELETE FROM room_suggestion_states WHERE room_id = ? AND (viewer_user_id = ? OR source_user_id = ?)')
+      .bind(roomId, targetUserId, targetUserId),
+    db
+      .prepare('DELETE FROM room_status_inheritances WHERE room_id = ? AND (viewer_user_id = ? OR source_user_id = ?)')
+      .bind(roomId, targetUserId, targetUserId),
+    db
+      .prepare('DELETE FROM room_subject_inheritances WHERE room_id = ? AND (viewer_user_id = ? OR source_user_id = ?)')
+      .bind(roomId, targetUserId, targetUserId),
+    db
+      .prepare('DELETE FROM room_member_preferences WHERE room_id = ? AND (viewer_user_id = ? OR target_user_id = ?)')
+      .bind(roomId, targetUserId, targetUserId),
+    db
+      .prepare('DELETE FROM room_members WHERE room_id = ? AND user_id = ?')
+      .bind(roomId, targetUserId),
+  ]);
+
+  return jsonResponse({ ok: true });
+}
+
+async function handleDeleteRoom(
+  db: D1DatabaseLike,
+  roomId: string,
+  user: AuthUser
+): Promise<Response> {
+  const access = await getAcceptedRoomOrError(db, roomId, user.id);
+  if (access instanceof Response) return access;
+  if (access.room.creator_id !== user.id) {
+    return jsonResponse({ error: 'Only the room creator can delete this room.' }, 403);
+  }
+
+  await runBatch(db, [
+    db.prepare('DELETE FROM room_suggestion_states WHERE room_id = ?').bind(roomId),
+    db.prepare('DELETE FROM room_status_inheritances WHERE room_id = ?').bind(roomId),
+    db.prepare('DELETE FROM room_subject_inheritances WHERE room_id = ?').bind(roomId),
+    db.prepare('DELETE FROM room_member_preferences WHERE room_id = ?').bind(roomId),
+    db.prepare('DELETE FROM room_members WHERE room_id = ?').bind(roomId),
+    db.prepare('DELETE FROM rooms WHERE id = ?').bind(roomId),
+  ]);
+
+  return jsonResponse({ ok: true });
+}
+
+async function handleSaveInheritances(
+  request: Request,
+  db: D1DatabaseLike,
+  roomId: string,
+  user: AuthUser
+): Promise<Response> {
+  const access = await getAcceptedRoomOrError(db, roomId, user.id);
+  if (access instanceof Response) return access;
+
+  const bodyRes = await readRoomJsonBody(request);
+  if (bodyRes.unsupportedMedia) {
+    return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
+  }
+  if (bodyRes.tooLarge) {
+    return jsonResponse({ error: 'Request body too large.' }, 413);
+  }
+  const body = bodyRes.data;
+  const hasSubjectItems = Boolean(body && Array.isArray(body.items));
+  const hasStatusItems = Boolean(body && Array.isArray(body.statusItems));
+  if (
+    !body ||
+    (!hasSubjectItems && !hasStatusItems) ||
+    (hasSubjectItems && (body.items as unknown[]).length > MAX_INHERITANCES_PER_ROOM) ||
+    (hasStatusItems && (body.statusItems as unknown[]).length > MAX_INHERITANCES_PER_ROOM)
+  ) {
+    return jsonResponse({ error: 'Invalid inheritances payload.' }, 400);
+  }
+
+  const acceptedMemberRows = await queryAll<{ user_id: string }>(
+    db
+      .prepare("SELECT user_id FROM room_members WHERE room_id = ? AND status = 'accepted'")
+      .bind(roomId)
+  );
+  const validSourceIds = new Set(
+    acceptedMemberRows.map((r) => r.user_id).filter((id) => id !== user.id)
+  );
+
+  const deduped = new Map<
+    string,
+    {
+      sourceUserId: string;
+      sourceSubjectId: string;
+      sourceSubjectName: string;
+      localSubjectId: string;
+    }
+  >();
+
+  if (hasSubjectItems) {
+    for (const rawItem of body.items as unknown[]) {
+      if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+        return jsonResponse({ error: 'Invalid inheritance item.' }, 400);
+      }
+      const item = rawItem as Record<string, unknown>;
+      const sourceUserId = typeof item.sourceUserId === 'string' ? item.sourceUserId.trim() : '';
+      const sourceSubjectId =
+        typeof item.sourceSubjectId === 'string' ? item.sourceSubjectId.trim() : '';
+      const sourceSubjectName =
+        typeof item.sourceSubjectName === 'string' ? item.sourceSubjectName.trim() : '';
+      const localSubjectId =
+        typeof item.localSubjectId === 'string' ? item.localSubjectId.trim() : '';
+
+      if (
+        !sourceUserId ||
+        !sourceSubjectId ||
+        !sourceSubjectName ||
+        !localSubjectId ||
+        sourceUserId.length > 128 ||
+        sourceSubjectId.length > 128 ||
+        sourceSubjectName.length > 200 ||
+        localSubjectId.length > 128
+      ) {
+        return jsonResponse({ error: 'Invalid inheritance fields.' }, 400);
+      }
+      if (!validSourceIds.has(sourceUserId)) {
+        return jsonResponse({ error: 'Referenced member is not in this room.' }, 400);
+      }
+
+      deduped.set(`${sourceUserId}:${sourceSubjectId}`, {
+        sourceUserId,
+        sourceSubjectId,
+        sourceSubjectName,
+        localSubjectId,
+      });
+    }
+  }
+
+  const dedupedStatuses = new Map<
+    string,
+    {
+      sourceUserId: string;
+      sourceStatusId: string;
+      sourceStatusLabel: string;
+      localStatusId: string;
+    }
+  >();
+
+  if (hasStatusItems) {
+    for (const rawItem of body.statusItems as unknown[]) {
+      if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+        return jsonResponse({ error: 'Invalid status inheritance item.' }, 400);
+      }
+      const item = rawItem as Record<string, unknown>;
+      const sourceUserId = typeof item.sourceUserId === 'string' ? item.sourceUserId.trim() : '';
+      const sourceStatusId =
+        typeof item.sourceStatusId === 'string' ? item.sourceStatusId.trim() : '';
+      const sourceStatusLabel =
+        typeof item.sourceStatusLabel === 'string' ? item.sourceStatusLabel.trim() : '';
+      const localStatusId =
+        typeof item.localStatusId === 'string' ? item.localStatusId.trim() : '';
+
+      if (
+        !sourceUserId ||
+        !sourceStatusId ||
+        !sourceStatusLabel ||
+        !localStatusId ||
+        sourceUserId.length > 128 ||
+        sourceStatusId.length > 128 ||
+        sourceStatusLabel.length > 120 ||
+        localStatusId.length > 128
+      ) {
+        return jsonResponse({ error: 'Invalid status inheritance fields.' }, 400);
+      }
+      if (!validSourceIds.has(sourceUserId)) {
+        return jsonResponse({ error: 'Referenced member is not in this room.' }, 400);
+      }
+
+      dedupedStatuses.set(`${sourceUserId}:${sourceStatusId}`, {
+        sourceUserId,
+        sourceStatusId,
+        sourceStatusLabel,
+        localStatusId,
+      });
+    }
+  }
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const completeOnboarding = body.completeOnboarding !== false;
+  const statements: D1PreparedStatementLike[] = [];
+
+  if (hasSubjectItems) {
+    const existingInheritances = await queryAll<{
+      source_user_id: string;
+      source_subject_id: string;
+      sessions_since_ms?: number | null;
+    }>(
+      db
+        .prepare(
+          `SELECT source_user_id, source_subject_id, sessions_since_ms
+           FROM room_subject_inheritances
+           WHERE room_id = ? AND viewer_user_id = ?`
+        )
+        .bind(roomId, user.id)
+    );
+    const prevSinceByPair = new Map<string, number | null>();
+    for (const row of existingInheritances) {
+      prevSinceByPair.set(
+        `${row.source_user_id}:${row.source_subject_id}`,
+        typeof row.sessions_since_ms === 'number' && Number.isFinite(row.sessions_since_ms)
+          ? row.sessions_since_ms
+          : null
+      );
+    }
+
+    const wasOnboarded = Boolean(access.membership.onboarding_completed);
+    statements.push(
+      db
+        .prepare('DELETE FROM room_subject_inheritances WHERE room_id = ? AND viewer_user_id = ?')
+        .bind(roomId, user.id)
+    );
+
+    for (const [pairKey, entry] of deduped.entries()) {
+      const sessionsSinceMs = prevSinceByPair.has(pairKey)
+        ? prevSinceByPair.get(pairKey) ?? null
+        : wasOnboarded
+          ? nowMs
+          : null;
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO room_subject_inheritances
+             (id, room_id, viewer_user_id, source_user_id, source_subject_id, source_subject_name, local_subject_id, sessions_since_ms, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            globalThis.crypto.randomUUID(),
+            roomId,
+            user.id,
+            entry.sourceUserId,
+            entry.sourceSubjectId,
+            entry.sourceSubjectName,
+            entry.localSubjectId,
+            sessionsSinceMs,
+            nowIso
+          )
+      );
+    }
+  }
+
+  if (hasStatusItems) {
+    statements.push(
+      db
+        .prepare('DELETE FROM room_status_inheritances WHERE room_id = ? AND viewer_user_id = ?')
+        .bind(roomId, user.id)
+    );
+    for (const entry of dedupedStatuses.values()) {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO room_status_inheritances
+             (id, room_id, viewer_user_id, source_user_id, source_status_id, source_status_label, local_status_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            globalThis.crypto.randomUUID(),
+            roomId,
+            user.id,
+            entry.sourceUserId,
+            entry.sourceStatusId,
+            entry.sourceStatusLabel,
+            entry.localStatusId,
+            nowIso
+          )
+      );
+    }
+  }
+
+  if (completeOnboarding) {
+    statements.push(
+      db
+        .prepare('UPDATE room_members SET onboarding_completed = 1 WHERE room_id = ? AND user_id = ?')
+        .bind(roomId, user.id)
+    );
+  }
+
+  await runBatch(db, statements);
+  return jsonResponse({ ok: true, count: deduped.size, statusCount: dedupedStatuses.size });
+}
+
+async function handleSaveMemberPreferences(
+  request: Request,
+  db: D1DatabaseLike,
+  roomId: string,
+  targetUserId: string,
+  user: AuthUser
+): Promise<Response> {
+  const access = await getAcceptedRoomOrError(db, roomId, user.id);
+  if (access instanceof Response) return access;
+
+  if (targetUserId === user.id) {
+    return jsonResponse({ error: 'Cannot set member preferences on yourself.' }, 400);
+  }
+
+  const targetMember = await db
+    .prepare("SELECT status FROM room_members WHERE room_id = ? AND user_id = ? AND status = 'accepted'")
+    .bind(roomId, targetUserId)
+    .first<{ status: string }>();
+  if (!targetMember) {
+    return jsonResponse({ error: 'Target member is not accepted in this room.' }, 404);
+  }
+
+  const bodyRes = await readRoomJsonBody(request);
+  if (bodyRes.unsupportedMedia) {
+    return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
+  }
+  if (bodyRes.tooLarge) {
+    return jsonResponse({ error: 'Request body too large.' }, 413);
+  }
+  const body = bodyRes.data;
+  if (!body) {
+    return jsonResponse({ error: 'Invalid JSON request body.' }, 400);
+  }
+
+  const existing = await db
+    .prepare(
+      `SELECT is_muted, is_trusted, trust_pattern_json, sessions_since_ms
+       FROM room_member_preferences
+       WHERE room_id = ? AND viewer_user_id = ? AND target_user_id = ?`
+    )
+    .bind(roomId, user.id, targetUserId)
+    .first<{
+      is_muted: number;
+      is_trusted: number;
+      trust_pattern_json: string | null;
+      sessions_since_ms?: number | null;
+    }>();
+
+  if (body.isMuted === true && body.isTrusted === true) {
+    return jsonResponse(
+      { error: 'A member cannot be both Muted and Trusted at the same time.' },
+      400
+    );
+  }
+
+  const prevMuted = Boolean(existing?.is_muted);
+  const prevTrusted = !prevMuted && Boolean(existing?.is_trusted);
+  let isMuted =
+    typeof body.isMuted === 'boolean' ? body.isMuted : prevMuted;
+  let isTrusted =
+    typeof body.isTrusted === 'boolean' ? body.isTrusted : Boolean(existing?.is_trusted);
+  if (body.isMuted === true) {
+    isTrusted = false;
+  } else if (body.isTrusted === true) {
+    isMuted = false;
+  } else if (isMuted && isTrusted) {
+    isTrusted = false;
+  }
+  const trustPattern =
+    body.trustPattern !== undefined
+      ? normalizeTrustPattern(body.trustPattern)
+      : parseStoredTrustPattern(existing?.trust_pattern_json ?? null);
+
+  let sessionsSinceMs: number | null =
+    typeof existing?.sessions_since_ms === 'number' && Number.isFinite(existing.sessions_since_ms)
+      ? existing.sessions_since_ms
+      : null;
+  const nowMs = Date.now();
+  // When enabling Trust or unmuting a member, only sessions created from that moment forward apply.
+  if ((!prevTrusted && isTrusted) || (prevMuted && !isMuted)) {
+    sessionsSinceMs = nowMs;
+  }
+
+  const nowIso = new Date(nowMs).toISOString();
+  await db
+    .prepare(
+      `INSERT INTO room_member_preferences
+       (room_id, viewer_user_id, target_user_id, is_muted, is_trusted, trust_pattern_json, sessions_since_ms, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(room_id, viewer_user_id, target_user_id) DO UPDATE SET
+         is_muted = excluded.is_muted,
+         is_trusted = excluded.is_trusted,
+         trust_pattern_json = excluded.trust_pattern_json,
+         sessions_since_ms = excluded.sessions_since_ms,
+         updated_at = excluded.updated_at`
+    )
+    .bind(
+      roomId,
+      user.id,
+      targetUserId,
+      isMuted ? 1 : 0,
+      isTrusted ? 1 : 0,
+      JSON.stringify(trustPattern),
+      sessionsSinceMs,
+      nowIso
+    )
+    .run();
+
+  return jsonResponse({
+    ok: true,
+    preference: {
+      targetUserId,
+      isMuted,
+      isTrusted,
+      trustPattern,
+      sessionsSinceMs,
+    },
+  });
+}
+
+async function handleGetFeed(db: D1DatabaseLike, user: AuthUser): Promise<Response> {
+  const roomMemberships = await queryAll<RoomMemberListRow>(
+    db
+      .prepare(
+        `SELECT r.id, r.name, r.description, r.code, r.creator_id, r.created_at, r.updated_at,
+                m.role, m.status AS membership_status, m.onboarding_completed, m.joined_at
+         FROM room_members m
+         JOIN rooms r ON r.id = m.room_id
+         WHERE m.user_id = ? AND m.status = 'accepted'`
+      )
+      .bind(user.id)
+  );
+
+  if (roomMemberships.length === 0) {
+    return jsonResponse({
+      suggestions: [],
+      unconfiguredRooms: [],
+      pendingApprovalCount: 0,
+    });
+  }
+
+  const roomMap = new Map<string, RoomMemberListRow>();
+  const unconfiguredRooms: Array<{ id: string; name: string }> = [];
+  let pendingApprovalCount = 0;
+
+  for (const rm of roomMemberships) {
+    roomMap.set(rm.id, rm);
+    if (!rm.onboarding_completed) {
+      unconfiguredRooms.push({ id: rm.id, name: rm.name });
+    }
+    if (rm.creator_id === user.id) {
+      const cntRow = await db
+        .prepare("SELECT COUNT(*) AS cnt FROM room_members WHERE room_id = ? AND status = 'pending'")
+        .bind(rm.id)
+        .first<{ cnt: number }>();
+      pendingApprovalCount += Number(cntRow?.cnt ?? 0);
+    }
+  }
+
+  const inheritances = await queryAll<RoomInheritanceRow>(
+    db
+      .prepare(
+        `SELECT id, room_id, viewer_user_id, source_user_id, source_subject_id, source_subject_name, local_subject_id, sessions_since_ms, created_at
+         FROM room_subject_inheritances
+         WHERE viewer_user_id = ?`
+      )
+      .bind(user.id)
+  );
+
+  const statusInheritances = await queryAll<RoomStatusInheritanceRow>(
+    db
+      .prepare(
+        `SELECT id, room_id, viewer_user_id, source_user_id, source_status_id, source_status_label, local_status_id, created_at
+         FROM room_status_inheritances
+         WHERE viewer_user_id = ?`
+      )
+      .bind(user.id)
+  );
+  const statusInhMap = new Map<string, RoomStatusInheritanceRow>();
+  for (const sInh of statusInheritances) {
+    statusInhMap.set(`${sInh.room_id}:${sInh.source_user_id}:${sInh.source_status_id}`, sInh);
+  }
+
+  const prefRows = await queryAll<RoomPreferenceRow>(
+    db
+      .prepare(
+        `SELECT room_id, viewer_user_id, target_user_id, is_muted, is_trusted, trust_pattern_json, sessions_since_ms, updated_at
+         FROM room_member_preferences
+         WHERE viewer_user_id = ?`
+      )
+      .bind(user.id)
+  );
+  const prefMap = new Map<string, RoomPreferenceRow>();
+  for (const p of prefRows) {
+    prefMap.set(`${p.room_id}:${p.target_user_id}`, p);
+  }
+
+  const stateRows = await queryAll<RoomSuggestionStateRow>(
+    db
+      .prepare(
+        `SELECT room_id, viewer_user_id, source_user_id, source_session_id, status, viewer_session_id, accepted_fingerprint, updated_at
+         FROM room_suggestion_states
+         WHERE viewer_user_id = ?`
+      )
+      .bind(user.id)
+  );
+  const stateMap = new Map<string, RoomSuggestionStateRow>();
+  for (const st of stateRows) {
+    stateMap.set(`${st.room_id}:${st.source_user_id}:${st.source_session_id}`, st);
+  }
+
+  // Group active (non-muted, still-accepted room) inheritances by room and sourceUser
+  const activeSourceUserIds = new Set<string>();
+  const activeInheritances: RoomInheritanceRow[] = [];
+
+  for (const inh of inheritances) {
+    if (!roomMap.has(inh.room_id)) continue;
+    const pref = prefMap.get(`${inh.room_id}:${inh.source_user_id}`);
+    // Muted members never surface changes, even if subjects are inherited from them.
+    if (pref?.is_muted) continue;
+
+    const sourceAccepted = await db
+      .prepare("SELECT status FROM room_members WHERE room_id = ? AND user_id = ? AND status = 'accepted'")
+      .bind(inh.room_id, inh.source_user_id)
+      .first<{ status: string }>();
+    if (!sourceAccepted) continue;
+
+    activeSourceUserIds.add(inh.source_user_id);
+    activeInheritances.push(inh);
+  }
+
+  const sourceProfiles = new Map<string, RoomUserProfile>();
+  const sourceSnapshots = new Map<string, ParsedAttendanceSnapshot>();
+
+  for (const sourceUserId of activeSourceUserIds) {
+    const uRow = await db
+      .prepare(
+        `SELECT u.id, u.username, u.display_name, a.updated_at AS avatar_updated_at, att.payload AS attendance_payload
+         FROM users u
+         LEFT JOIN user_avatars a ON a.user_id = u.id
+         LEFT JOIN user_attendance att ON att.user_id = u.id
+         WHERE u.id = ?`
+      )
+      .bind(sourceUserId)
+      .first<{
+        id: string;
+        username: string;
+        display_name: string;
+        avatar_updated_at: string | null;
+        attendance_payload: string | null;
+      }>();
+    if (!uRow) continue;
+
+    sourceProfiles.set(sourceUserId, {
+      id: uRow.id,
+      username: uRow.username,
+      displayName: uRow.display_name || uRow.username,
+      avatarUrl: buildAvatarUrl(uRow.avatar_updated_at),
+    });
+    sourceSnapshots.set(sourceUserId, parseAttendanceSnapshot(uRow.attendance_payload));
+  }
+
+  // Track globally resolved (sourceUserId:sourceSessionId) pairs across rooms so an
+  // accepted/rejected/discarded session from a member in one room isn't re-suggested via another room.
+  const resolvedElsewhere = new Set<string>();
+  for (const st of stateRows) {
+    if (
+      st.status === 'accepted' ||
+      st.status === 'auto_accepted' ||
+      st.status === 'rejected' ||
+      st.status === 'discarded'
+    ) {
+      resolvedElsewhere.add(`${st.source_user_id}:${st.source_session_id}`);
+    }
+  }
+
+  const suggestions: RoomSuggestion[] = [];
+  const seenSourceSessionPairs = new Set<string>();
+  const activeInheritanceKeys = new Set<string>();
+
+  for (const inh of activeInheritances) {
+    activeInheritanceKeys.add(`${inh.room_id}:${inh.source_user_id}:${inh.source_subject_id}`);
+    const room = roomMap.get(inh.room_id);
+    const sourceProfile = sourceProfiles.get(inh.source_user_id);
+    const snapshot = sourceSnapshots.get(inh.source_user_id);
+    if (!room || !sourceProfile || !snapshot) continue;
+
+    const pref = prefMap.get(`${inh.room_id}:${inh.source_user_id}`);
+    const isTrusted = Boolean(pref?.is_trusted);
+    const trustPattern = isTrusted
+      ? parseStoredTrustPattern(pref?.trust_pattern_json ?? null)
+      : null;
+
+    const subjectById = new Map(snapshot.subjects.map((s) => [s.id, s]));
+    const statusById = new Map(snapshot.statuses.map((st) => [st.id, st]));
+    const sourceSubj = subjectById.get(inh.source_subject_id);
+
+    for (const sess of snapshot.sessions) {
+      if (sess.subject_id !== inh.source_subject_id) continue;
+      if (isSubjectExcludedOnDate(sess.date, sourceSubj)) continue;
+
+      const pairKey = `${inh.source_user_id}:${sess.id}`;
+      const stateKey = `${inh.room_id}:${inh.source_user_id}:${sess.id}`;
+      const prevState = stateMap.get(stateKey);
+
+      if (!prevState && resolvedElsewhere.has(pairKey)) continue;
+      if (seenSourceSessionPairs.has(pairKey)) continue;
+
+      const effectiveSinceMs = Math.max(
+        typeof pref?.sessions_since_ms === 'number' && Number.isFinite(pref.sessions_since_ms)
+          ? pref.sessions_since_ms
+          : 0,
+        typeof inh.sessions_since_ms === 'number' && Number.isFinite(inh.sessions_since_ms)
+          ? inh.sessions_since_ms
+          : 0
+      );
+      const isAlreadyTrackedResolution =
+        prevState?.status === 'accepted' ||
+        prevState?.status === 'auto_accepted' ||
+        prevState?.status === 'update_dismissed';
+      if (
+        effectiveSinceMs > 0 &&
+        !isAlreadyTrackedResolution &&
+        sess.created_at < effectiveSinceMs
+      ) {
+        continue;
+      }
+
+      seenSourceSessionPairs.add(pairKey);
+
+      const sourceStatus = statusById.get(sess.status_id);
+      const sourceStatusCategory: StatusCategory = sourceStatus?.category ?? 'ATTENDED';
+      const sourceStatusLabel = sourceStatus?.label ?? 'Session';
+      const sourceStatusColor = sourceStatus?.color ?? '#5f6368';
+      const mappedLocalStatusId =
+        statusInhMap.get(`${inh.room_id}:${inh.source_user_id}:${sess.status_id}`)?.local_status_id ??
+        null;
+      const isExcluded = sourceStatusCategory === 'EXCLUDED';
+
+      const fingerprint = computeSessionFingerprint(
+        sess.date,
+        sess.start_time,
+        sess.end_time,
+        sess.subject_id,
+        isExcluded,
+        mappedLocalStatusId
+      );
+
+      let kind: RoomSuggestion['kind'] | null = null;
+      if (!prevState) {
+        kind = 'new';
+      } else if (prevState.status === 'discarded') {
+        kind = null;
+      } else if (prevState.status === 'rejected') {
+        kind = prevState.accepted_fingerprint !== fingerprint ? 'new' : null;
+      } else if (prevState.status === 'update_dismissed') {
+        kind = prevState.accepted_fingerprint !== fingerprint ? 'update' : null;
+      } else if (prevState.status === 'accepted' || prevState.status === 'auto_accepted') {
+        kind = prevState.accepted_fingerprint !== fingerprint ? 'update' : null;
+      }
+
+      if (!kind) continue;
+
+      suggestions.push({
+        key: stateKey,
+        kind,
+        roomId: room.id,
+        roomName: room.name,
+        sourceUser: sourceProfile,
+        sourceSessionId: sess.id,
+        viewerSessionId: prevState?.viewer_session_id ?? null,
+        date: sess.date,
+        start_time: sess.start_time,
+        end_time: sess.end_time,
+        points: sess.points,
+        note: sess.note,
+        sourceSubjectId: inh.source_subject_id,
+        sourceSubjectName: sourceSubj?.name ?? inh.source_subject_name,
+        localSubjectId: inh.local_subject_id,
+        sourceStatusId: sess.status_id,
+        sourceStatusLabel,
+        sourceStatusCategory,
+        sourceStatusColor,
+        localStatusId: mappedLocalStatusId,
+        isExcluded,
+        fingerprint,
+        previousFingerprint: prevState?.accepted_fingerprint ?? undefined,
+        autoAccepted: prevState?.status === 'auto_accepted',
+        isTrusted,
+        trustPattern,
+        sourceUpdatedAt: sess.updated_at,
+      });
+    }
+  }
+
+  // Detect previously accepted sessions deleted by the sharer
+  for (const st of stateRows) {
+    if (st.status !== 'accepted' && st.status !== 'auto_accepted') continue;
+    const pref = prefMap.get(`${st.room_id}:${st.source_user_id}`);
+    if (pref?.is_muted) continue;
+
+    const parsedFp = parseSessionFingerprint(st.accepted_fingerprint);
+    if (!parsedFp) continue;
+
+    const inhKey = `${st.room_id}:${st.source_user_id}:${parsedFp.subjectId}`;
+    if (!activeInheritanceKeys.has(inhKey)) continue;
+
+    const inh = activeInheritances.find(
+      (i) =>
+        i.room_id === st.room_id &&
+        i.source_user_id === st.source_user_id &&
+        i.source_subject_id === parsedFp.subjectId
+    );
+    const room = roomMap.get(st.room_id);
+    const sourceProfile = sourceProfiles.get(st.source_user_id);
+    const snapshot = sourceSnapshots.get(st.source_user_id);
+    if (!inh || !room || !sourceProfile || !snapshot) continue;
+
+    const stillExists = snapshot.sessions.some((s) => s.id === st.source_session_id);
+    if (stillExists) continue;
+
+    suggestions.push({
+      key: `${st.room_id}:${st.source_user_id}:${st.source_session_id}`,
+      kind: 'delete',
+      roomId: room.id,
+      roomName: room.name,
+      sourceUser: sourceProfile,
+      sourceSessionId: st.source_session_id,
+      viewerSessionId: st.viewer_session_id ?? null,
+      date: parsedFp.date,
+      start_time: parsedFp.startTime,
+      end_time: parsedFp.endTime,
+      points: 1,
+      sourceSubjectId: parsedFp.subjectId,
+      sourceSubjectName: inh.source_subject_name,
+      localSubjectId: inh.local_subject_id,
+      sourceStatusLabel: 'Removed',
+      sourceStatusCategory: 'EXCLUDED',
+      isExcluded: true,
+      fingerprint: st.accepted_fingerprint || '',
+      autoAccepted: st.status === 'auto_accepted',
+      isTrusted: Boolean(pref?.is_trusted),
+      trustPattern: null,
+      sourceUpdatedAt: Date.now(),
+    });
+  }
+
+  return jsonResponse({
+    suggestions,
+    unconfiguredRooms,
+    pendingApprovalCount,
+  });
+}
+
+async function handleResolveSuggestions(
+  request: Request,
+  db: D1DatabaseLike,
+  user: AuthUser
+): Promise<Response> {
+  const bodyRes = await readRoomJsonBody(request);
+  if (bodyRes.unsupportedMedia) {
+    return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
+  }
+  if (bodyRes.tooLarge) {
+    return jsonResponse({ error: 'Request body too large.' }, 413);
+  }
+  const body = bodyRes.data;
+  if (
+    !body ||
+    !Array.isArray(body.operations) ||
+    body.operations.length === 0 ||
+    body.operations.length > MAX_RESOLVE_OPERATIONS
+  ) {
+    return jsonResponse({ error: 'Invalid resolve operations payload.' }, 400);
+  }
+
+  const acceptedRoomsRows = await queryAll<{ room_id: string }>(
+    db
+      .prepare("SELECT room_id FROM room_members WHERE user_id = ? AND status = 'accepted'")
+      .bind(user.id)
+  );
+  const allowedRooms = new Set(acceptedRoomsRows.map((r) => r.room_id));
+
+  const validActions = new Set([
+    'accept',
+    'auto_accept',
+    'reject',
+    'discard',
+    'apply_update',
+    'dismiss_update',
+    'undo_pending',
+  ]);
+  const actionToStatus: Record<string, string> = {
+    accept: 'accepted',
+    auto_accept: 'auto_accepted',
+    reject: 'rejected',
+    discard: 'discarded',
+    apply_update: 'accepted',
+    dismiss_update: 'update_dismissed',
+  };
+
+  const nowIso = new Date().toISOString();
+  const statements: D1PreparedStatementLike[] = [];
+
+  for (const rawOp of body.operations) {
+    if (!rawOp || typeof rawOp !== 'object' || Array.isArray(rawOp)) {
+      return jsonResponse({ error: 'Invalid suggestion operation.' }, 400);
+    }
+    const op = rawOp as Record<string, unknown>;
+    const action = typeof op.action === 'string' ? op.action : '';
+    const roomId = typeof op.roomId === 'string' ? op.roomId.trim() : '';
+    const sourceUserId = typeof op.sourceUserId === 'string' ? op.sourceUserId.trim() : '';
+    const sourceSessionId =
+      typeof op.sourceSessionId === 'string' ? op.sourceSessionId.trim() : '';
+    const viewerSessionId =
+      typeof op.viewerSessionId === 'string' && op.viewerSessionId.trim()
+        ? op.viewerSessionId.trim().slice(0, 128)
+        : null;
+    const fingerprint = typeof op.fingerprint === 'string' ? op.fingerprint.slice(0, 512) : '';
+
+    if (
+      !validActions.has(action) ||
+      !roomId ||
+      !sourceUserId ||
+      !sourceSessionId ||
+      !allowedRooms.has(roomId)
+    ) {
+      return jsonResponse({ error: 'Forbidden or invalid room suggestion operation.' }, 403);
+    }
+
+    if (action === 'undo_pending') {
+      statements.push(
+        db
+          .prepare(
+            `DELETE FROM room_suggestion_states
+             WHERE room_id = ? AND viewer_user_id = ? AND source_user_id = ? AND source_session_id = ?`
+          )
+          .bind(roomId, user.id, sourceUserId, sourceSessionId)
+      );
+      continue;
+    }
+
+    const nextStatus = actionToStatus[action];
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO room_suggestion_states
+           (room_id, viewer_user_id, source_user_id, source_session_id, status, viewer_session_id, accepted_fingerprint, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(room_id, viewer_user_id, source_user_id, source_session_id) DO UPDATE SET
+             status = excluded.status,
+             viewer_session_id = COALESCE(excluded.viewer_session_id, room_suggestion_states.viewer_session_id),
+             accepted_fingerprint = excluded.accepted_fingerprint,
+             updated_at = excluded.updated_at`
+        )
+        .bind(
+          roomId,
+          user.id,
+          sourceUserId,
+          sourceSessionId,
+          nextStatus,
+          viewerSessionId,
+          fingerprint,
+          nowIso
+        )
+    );
+  }
+
+  await runBatch(db, statements);
+  return jsonResponse({ ok: true, count: statements.length });
+}
+
+export async function handleRoomsRequest(
+  request: Request,
+  env: CloudEnv
+): Promise<Response> {
+  const isHttps = isHttpsUrl(request.url);
+  const finish = (res: Response) => withSecurityHeaders(res, { isApi: true, isHttps });
+
+  if (!isSameOriginStateChange(request)) {
+    return finish(jsonResponse({ error: 'Forbidden cross-origin request.' }, 403));
+  }
+
+  if (!env?.DB) {
+    return finish(
+      jsonResponse({ error: 'Cloudflare D1 binding "DB" is not configured.' }, 503)
+    );
+  }
+
+  if (!getSigningSecret(env)) {
+    return finish(
+      jsonResponse(
+        { error: 'AUTH_SECRET environment variable must be at least 32 characters.' },
+        503
+      )
+    );
+  }
+
+  const googleEnabled = isGoogleConfigured(env);
+  const user = await authenticateSession(request, env);
+  if (!user) {
+    return finish(
+      jsonResponse(
+        {
+          error: 'Sign in required to access Rooms & Clubs.',
+          authRequired: true,
+          googleEnabled,
+        },
+        401
+      )
+    );
+  }
+
+  try {
+    await ensureUsersTable(env.DB);
+    await ensureAttendanceTable(env.DB);
+    await ensureRoomsTables(env.DB);
+  } catch {
+    return finish(jsonResponse({ error: 'Failed to initialize rooms database tables.' }, 500));
+  }
+
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const method = request.method.toUpperCase();
+
+  if (path === '/api/rooms' && method === 'GET') {
+    return finish(await handleListRooms(env.DB, user));
+  }
+  if (path === '/api/rooms' && method === 'POST') {
+    return finish(await handleCreateRoom(request, env.DB, user));
+  }
+  if (path === '/api/rooms/join' && method === 'POST') {
+    return finish(await handleJoinRoom(request, env.DB, user));
+  }
+  if (path === '/api/rooms/feed' && method === 'GET') {
+    return finish(await handleGetFeed(env.DB, user));
+  }
+  if (path === '/api/rooms/suggestions/resolve' && method === 'POST') {
+    return finish(await handleResolveSuggestions(request, env.DB, user));
+  }
+
+  const safeDecode = (seg: string): string | null => {
+    try {
+      const decoded = decodeURIComponent(seg).trim();
+      return decoded && decoded.length <= 128 ? decoded : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const segments = path.replace(/^\/api\/rooms\/?/, '').split('/').filter(Boolean);
+  if (segments.length === 1) {
+    const roomId = safeDecode(segments[0]);
+    if (!roomId) return finish(jsonResponse({ error: 'Invalid room ID.' }, 400));
+    if (method === 'GET') {
+      return finish(await handleGetRoomDetail(env.DB, roomId, user));
+    }
+    if (method === 'DELETE') {
+      return finish(await handleDeleteRoom(env.DB, roomId, user));
+    }
+  } else if (segments.length === 2) {
+    const roomId = safeDecode(segments[0]);
+    if (!roomId) return finish(jsonResponse({ error: 'Invalid room ID.' }, 400));
+    const action = segments[1];
+    if (action === 'code' && method === 'POST') {
+      return finish(await handleRegenerateRoomCode(env.DB, roomId, user));
+    }
+    if (action === 'inheritances' && method === 'PUT') {
+      return finish(await handleSaveInheritances(request, env.DB, roomId, user));
+    }
+  } else if (segments.length === 3) {
+    const roomId = safeDecode(segments[0]);
+    const subResource = segments[1];
+    const targetUserId = safeDecode(segments[2]);
+    if (!roomId || !targetUserId) {
+      return finish(jsonResponse({ error: 'Invalid identifier.' }, 400));
+    }
+    if (subResource === 'requests' && method === 'POST') {
+      return finish(await handleReviewJoinRequest(request, env.DB, roomId, targetUserId, user));
+    }
+    if (subResource === 'members' && method === 'DELETE') {
+      return finish(await handleRemoveMember(env.DB, roomId, targetUserId, user));
+    }
+  } else if (segments.length === 4) {
+    const roomId = safeDecode(segments[0]);
+    const subResource = segments[1];
+    const targetUserId = safeDecode(segments[2]);
+    const leaf = segments[3];
+    if (!roomId || !targetUserId) {
+      return finish(jsonResponse({ error: 'Invalid identifier.' }, 400));
+    }
+    if (subResource === 'members' && leaf === 'preferences' && method === 'PUT') {
+      return finish(
+        await handleSaveMemberPreferences(request, env.DB, roomId, targetUserId, user)
+      );
+    }
+  }
+
+  return finish(jsonResponse({ error: 'Not found' }, 404));
+}

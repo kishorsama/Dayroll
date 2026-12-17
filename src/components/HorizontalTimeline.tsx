@@ -1,7 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Repeat } from 'lucide-react';
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Info,
+  Layers,
+  Plus,
+  RefreshCw,
+  Repeat,
+  X,
+} from 'lucide-react';
 import { usePeriodTransition } from '../hooks/usePeriodTransition';
-import type { Semester, Session, SlotType, Status, StatusCategory, Subject } from '../types';
+import type {
+  RoomSuggestion,
+  Semester,
+  Session,
+  SlotType,
+  Status,
+  StatusCategory,
+  Subject,
+  SuggestionStack,
+} from '../types';
 import {
   formatPoints,
   isDateInSemester,
@@ -22,7 +41,7 @@ import {
   formatWeekdayShort,
   getISOWeekNumber,
   minutesToTime,
-  packDaySessions,
+  packTimeIntervals,
   parseTimeToMinutes,
   snapMinutes,
 } from '../utils/time';
@@ -51,6 +70,8 @@ function PillBody({
   statusColor,
   statusCategory = 'ATTENDED',
   subtitle,
+  sourceLabel,
+  sourceCompactLabel,
   compact,
   isRecurring,
   isDark = false,
@@ -60,6 +81,8 @@ function PillBody({
   statusColor: string;
   statusCategory?: StatusCategory;
   subtitle: string;
+  sourceLabel?: string;
+  sourceCompactLabel?: string;
   compact?: boolean;
   isRecurring?: boolean;
   isDark?: boolean;
@@ -92,6 +115,11 @@ function PillBody({
             {statusLabel}
           </span>
         )}
+        {compact && sourceCompactLabel && (
+          <span className="text-[9px] font-medium text-gcal-textSubtle truncate shrink-[3] min-w-0 leading-tight">
+            {sourceCompactLabel}
+          </span>
+        )}
       </div>
       {!compact && (
         <div className="flex items-center gap-1 text-[10px] text-gcal-textMuted leading-tight mt-0.5 tabular-nums min-w-0">
@@ -102,6 +130,11 @@ function PillBody({
               aria-label="Repeating session"
             />
           )}
+        </div>
+      )}
+      {!compact && sourceLabel && (
+        <div className="text-[10px] text-gcal-textSubtle leading-tight truncate mt-0.5">
+          {sourceLabel}
         </div>
       )}
     </>
@@ -129,12 +162,21 @@ export interface TimelineSessionUpdateRequest {
   mode: 'move' | 'resize' | 'duplicate';
 }
 
+export interface TimelineSuggestionInspectRequest {
+  stack?: SuggestionStack;
+  updateSuggestion?: RoomSuggestion;
+  initialIndex?: number;
+  anchorRect: { left: number; top: number; width: number; height: number };
+}
+
 interface HorizontalTimelineProps {
   weekDates: Date[];
   todayStr: string;
   timelineStartHour: number;
   timelineEndHour: number;
   sessionsByDate: Map<string, Session[]>;
+  suggestionStacksByDate?: Map<string, SuggestionStack[]>;
+  updateSuggestionsByDate?: Map<string, RoomSuggestion[]>;
   subjectMap: Map<string, Subject>;
   statusMap: Map<string, Status>;
   slotTypes: SlotType[];
@@ -144,6 +186,11 @@ interface HorizontalTimelineProps {
   onRequestCreate: (req: TimelineCreateRequest) => void;
   onRequestEdit: (req: TimelineEditRequest) => void;
   onUpdateSessionTime: (req: TimelineSessionUpdateRequest) => void | Promise<void>;
+  onInspectSuggestion?: (req: TimelineSuggestionInspectRequest) => void;
+  onAcceptSuggestion?: (suggestion: RoomSuggestion) => void | Promise<void>;
+  onRejectSuggestion?: (suggestion: RoomSuggestion) => void | Promise<void>;
+  onApplySuggestionUpdate?: (suggestion: RoomSuggestion) => void | Promise<void>;
+  onDismissSuggestionUpdate?: (suggestion: RoomSuggestion) => void | Promise<void>;
   onDragStartDismiss?: () => void;
   onPrevPeriod?: () => void;
   onNextPeriod?: () => void;
@@ -155,6 +202,8 @@ export function HorizontalTimeline({
   timelineStartHour,
   timelineEndHour,
   sessionsByDate,
+  suggestionStacksByDate,
+  updateSuggestionsByDate,
   subjectMap,
   statusMap,
   slotTypes,
@@ -164,6 +213,11 @@ export function HorizontalTimeline({
   onRequestCreate,
   onRequestEdit,
   onUpdateSessionTime,
+  onInspectSuggestion,
+  onAcceptSuggestion,
+  onRejectSuggestion,
+  onApplySuggestionUpdate,
+  onDismissSuggestionUpdate,
   onDragStartDismiss,
   onPrevPeriod,
   onNextPeriod,
@@ -179,6 +233,7 @@ export function HorizontalTimeline({
   });
   const { isDark } = useTheme();
   const [now, setNow] = useState(() => new Date());
+  const [stackIndexById, setStackIndexById] = useState<Record<string, number>>({});
   const [dragPreview, setDragPreview] = useState<{
     dateStr: string;
     startMin: number;
@@ -218,16 +273,31 @@ export function HorizontalTimeline({
     };
   }, []);
 
-  // Automatically widen visible window if any session or slotType in the current week extends outside settings
+  // Automatically widen visible window if any session, suggestion, or slotType in the current week extends outside settings
   const { startHour, endHour } = useMemo(() => {
     let minH = timelineStartHour;
     let maxH = timelineEndHour;
 
     for (const d of weekDates) {
-      const list = sessionsByDate.get(formatLocalDate(d)) ?? [];
+      const dateStr = formatLocalDate(d);
+      const list = sessionsByDate.get(dateStr) ?? [];
       for (const s of list) {
         const sH = Math.floor(parseTimeToMinutes(s.start_time) / 60);
         const eH = Math.ceil(parseTimeToMinutes(s.end_time) / 60);
+        if (sH < minH) minH = sH;
+        if (eH > maxH) maxH = eH;
+      }
+      const stacks = suggestionStacksByDate?.get(dateStr) ?? [];
+      for (const st of stacks) {
+        const sH = Math.floor(st.startMinutes / 60);
+        const eH = Math.ceil(st.endMinutes / 60);
+        if (sH < minH) minH = sH;
+        if (eH > maxH) maxH = eH;
+      }
+      const updates = updateSuggestionsByDate?.get(dateStr) ?? [];
+      for (const u of updates) {
+        const sH = Math.floor(parseTimeToMinutes(u.start_time) / 60);
+        const eH = Math.ceil(parseTimeToMinutes(u.end_time) / 60);
         if (sH < minH) minH = sH;
         if (eH > maxH) maxH = eH;
       }
@@ -242,7 +312,15 @@ export function HorizontalTimeline({
     minH = Math.max(0, Math.min(22, minH));
     maxH = Math.max(minH + 2, Math.min(24, maxH));
     return { startHour: minH, endHour: maxH };
-  }, [timelineStartHour, timelineEndHour, weekDates, sessionsByDate, slotTypes]);
+  }, [
+    timelineStartHour,
+    timelineEndHour,
+    weekDates,
+    sessionsByDate,
+    suggestionStacksByDate,
+    updateSuggestionsByDate,
+    slotTypes,
+  ]);
 
   const startTotalMin = startHour * 60;
   const endTotalMin = endHour * 60;
@@ -716,8 +794,33 @@ export function HorizontalTimeline({
               const isTourRow = isToday || (!hasTodayInWeek && rowIndex === 0);
               const inSemester = isDateInSemester(dateStr, activeSemester);
               const daySessions = sessionsByDate.get(dateStr) ?? [];
-              const packed = packDaySessions(daySessions);
-              const maxLanes = packed.reduce((m, p) => Math.max(m, p.laneCount), 1);
+              const dayStacks = suggestionStacksByDate?.get(dateStr) ?? [];
+              const dayUpdates = updateSuggestionsByDate?.get(dateStr) ?? [];
+              const combinedEntries = [
+                ...daySessions.map((session) => ({
+                  kind: 'session' as const,
+                  session,
+                  start_time: session.start_time,
+                  end_time: session.end_time,
+                })),
+                ...dayStacks.map((stack) => ({
+                  kind: 'stack' as const,
+                  stack,
+                  start_time: minutesToTime(stack.startMinutes),
+                  end_time: minutesToTime(stack.endMinutes),
+                })),
+                ...dayUpdates.map((suggestion) => ({
+                  kind: 'update' as const,
+                  suggestion,
+                  start_time: suggestion.start_time,
+                  end_time: suggestion.end_time,
+                })),
+              ];
+              const packedEntries = packTimeIntervals(combinedEntries, (e) => e);
+              const maxLanes = packedEntries.reduce(
+                (m, p) => Math.max(m, p.laneCount),
+                1
+              );
               const rowHeightPx = Math.max(82, maxLanes * 44 + 14);
 
               return (
@@ -952,26 +1055,340 @@ export function HorizontalTimeline({
                       </div>
                     )}
 
-                    {/* Logged Session Event Pills */}
-                    {packed.map((item) => {
-                      const { session, lane, laneCount, startMinutes, endMinutes } = item;
+                    {/* Logged Session Event Pills + Room Suggested Session / Stack Widgets */}
+                    {packedEntries.map((packedItem) => {
+                      const { item: entry, lane, laneCount, startMinutes, endMinutes } =
+                        packedItem;
+                      const clampedStart = Math.max(startTotalMin, startMinutes);
+                      const clampedEnd = Math.min(endTotalMin, endMinutes);
+                      const leftPct = ((clampedStart - startTotalMin) / totalMinutes) * 100;
+                      const widthPct = Math.max(
+                        ((clampedEnd - clampedStart) / totalMinutes) * 100,
+                        entry.kind === 'session' ? 3.5 : 5
+                      );
+                      const topPct = (lane / laneCount) * 100;
+                      const heightPct = 100 / laneCount;
+
+                      if (entry.kind === 'stack') {
+                        const { stack } = entry;
+                        const activeIdx = Math.min(
+                          stack.items.length - 1,
+                          Math.max(0, stackIndexById[stack.id] ?? 0)
+                        );
+                        const active = stack.items[activeIdx];
+                        if (!active) return null;
+                        const subj = subjectMap.get(active.localSubjectId);
+                        const subjName = subj?.name ?? active.sourceSubjectName;
+                        const subjColor = subj?.color ?? DEFAULT_SUBJECT_COLOR;
+                        const isMulti = stack.items.length > 1;
+                        const compact = laneCount > 1;
+
+                        return (
+                          <div
+                            key={stack.id}
+                            className="absolute z-[7]"
+                            style={{
+                              left: `calc(${leftPct}% + 2px)`,
+                              width: `calc(${widthPct}% - 4px)`,
+                              top: `calc(${topPct}% + 5px)`,
+                              height: `calc(${heightPct}% - 10px)`,
+                            }}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              onInspectSuggestion?.({
+                                stack,
+                                initialIndex: activeIdx,
+                                anchorRect: {
+                                  left: rect.left,
+                                  top: rect.top,
+                                  width: rect.width,
+                                  height: rect.height,
+                                },
+                              });
+                            }}
+                          >
+                            {/* Physical stack deck layers when multiple competing suggestions overlap */}
+                            {isMulti && stack.items.length >= 3 && (
+                              <div
+                                aria-hidden="true"
+                                className="absolute inset-0 translate-x-[5px] translate-y-[4px] rounded-[7px] border border-dashed border-gcal-border bg-gcal-surfaceAlt/80 pointer-events-none"
+                              />
+                            )}
+                            {isMulti && (
+                              <div
+                                aria-hidden="true"
+                                className="absolute inset-0 translate-x-[2.5px] translate-y-[2px] rounded-[7px] border border-dashed border-gcal-blue/40 bg-gcal-surface/90 pointer-events-none"
+                              />
+                            )}
+
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  onInspectSuggestion?.({
+                                    stack,
+                                    initialIndex: activeIdx,
+                                    anchorRect: {
+                                      left: rect.left,
+                                      top: rect.top,
+                                      width: rect.width,
+                                      height: rect.height,
+                                    },
+                                  });
+                                }
+                              }}
+                              title={`${
+                                isMulti
+                                  ? `${stack.items.length} competing suggestions — `
+                                  : 'Suggested: '
+                              }${subjName} (${active.start_time}–${active.end_time}) from ${
+                                active.sourceUser.displayName
+                              } · Click to inspect`}
+                              className="relative h-full w-full rounded-[7px] border-[1.5px] border-dashed bg-gcal-surface/95 dark:bg-gcal-surfaceAlt/95 pl-2.5 pr-1 py-0.5 flex items-center justify-between gap-1 overflow-hidden cursor-pointer hover:bg-gcal-blueTint/25 transition-colors shadow-xs"
+                              style={{
+                                borderColor: isMulti
+                                  ? 'var(--gcal-blue, #1a73e8)'
+                                  : subjColor,
+                              }}
+                            >
+                              <span
+                                className="absolute inset-y-0 left-0 w-[4px] pointer-events-none opacity-85"
+                                style={{ backgroundColor: subjColor }}
+                              />
+
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1 min-w-0">
+                                  {isMulti && (
+                                    <span className="inline-flex items-center gap-0.5 px-1 py-[1px] rounded bg-gcal-blueTint text-gcal-blue text-[9px] font-semibold shrink-0 tabular-nums">
+                                      <Layers className="w-2.5 h-2.5" />
+                                      <span>
+                                        {activeIdx + 1}/{stack.items.length}
+                                      </span>
+                                    </span>
+                                  )}
+                                  <span className="text-[11px] font-medium text-gcal-text truncate">
+                                    {subjName}
+                                  </span>
+                                </div>
+                                {!compact && (
+                                  <div className="text-[10px] text-gcal-textMuted truncate leading-tight">
+                                    @{active.sourceUser.username} · {active.start_time}–
+                                    {active.end_time}
+                                    {(() => {
+                                      const mappedSt = active.localStatusId
+                                        ? statusMap.get(active.localStatusId)
+                                        : undefined;
+                                      if (mappedSt) return ` · → ${mappedSt.label}`;
+                                      return active.isExcluded
+                                        ? ` · ${active.sourceStatusLabel}`
+                                        : '';
+                                    })()}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div
+                                className="flex items-center gap-0.5 shrink-0"
+                                onPointerDown={(e) => e.stopPropagation()}
+                              >
+                                {isMulti && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setStackIndexById((prev) => ({
+                                          ...prev,
+                                          [stack.id]:
+                                            (activeIdx - 1 + stack.items.length) %
+                                            stack.items.length,
+                                        }));
+                                      }}
+                                      title="Previous suggestion in stack"
+                                      aria-label="Previous suggestion in stack"
+                                      className="hidden sm:flex w-5 h-5 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover"
+                                    >
+                                      <ChevronLeft className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setStackIndexById((prev) => ({
+                                          ...prev,
+                                          [stack.id]: (activeIdx + 1) % stack.items.length,
+                                        }));
+                                      }}
+                                      title="Next suggestion in stack"
+                                      aria-label="Next suggestion in stack"
+                                      className="hidden sm:flex w-5 h-5 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover"
+                                    >
+                                      <ChevronRight className="w-3 h-3" />
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void onAcceptSuggestion?.(active);
+                                  }}
+                                  title={
+                                    isMulti
+                                      ? 'Accept this suggestion & discard remaining'
+                                      : 'Accept suggestion'
+                                  }
+                                  aria-label="Accept suggested session"
+                                  className="w-5 h-5 rounded-full flex items-center justify-center bg-gcal-greenBg text-gcal-green hover:brightness-95"
+                                >
+                                  <Check className="w-3 h-3 stroke-[2.5]" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void onRejectSuggestion?.(active);
+                                  }}
+                                  title="Reject suggestion"
+                                  aria-label="Reject suggested session"
+                                  className="w-5 h-5 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-100 hover:text-red-700 dark:hover:bg-red-950/70 dark:hover:text-red-300"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      if (entry.kind === 'update') {
+                        const { suggestion } = entry;
+                        const subj = subjectMap.get(suggestion.localSubjectId);
+                        const subjName = subj?.name ?? suggestion.sourceSubjectName;
+                        const compact = laneCount > 1;
+                        const isDeleteNotice = suggestion.kind === 'delete';
+                        return (
+                          <div
+                            key={`upd:${suggestion.key}`}
+                            role="button"
+                            tabIndex={0}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              onInspectSuggestion?.({
+                                updateSuggestion: suggestion,
+                                anchorRect: {
+                                  left: rect.left,
+                                  top: rect.top,
+                                  width: rect.width,
+                                  height: rect.height,
+                                },
+                              });
+                            }}
+                            title={
+                              isDeleteNotice
+                                ? `${suggestion.sourceUser.displayName} removed ${subjName} (${suggestion.start_time}–${suggestion.end_time}) from their side — your copy stays`
+                                : `Update suggested by ${suggestion.sourceUser.displayName}: ${subjName} (${suggestion.start_time}–${suggestion.end_time})`
+                            }
+                            className={`absolute z-[7] rounded-[7px] pl-2 pr-1 py-0.5 flex items-center justify-between gap-1 overflow-hidden cursor-pointer hover:brightness-95 ${
+                              isDeleteNotice
+                                ? 'border border-gcal-blue/45 bg-gcal-blueTint/75'
+                                : 'border-[1.5px] border-dashed border-amber-500/75 bg-amber-50/90 dark:bg-amber-950/60'
+                            }`}
+                            style={{
+                              left: `calc(${leftPct}% + 2px)`,
+                              width: `calc(${widthPct}% - 4px)`,
+                              top: `calc(${topPct}% + 5px)`,
+                              height: `calc(${heightPct}% - 10px)`,
+                            }}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1 min-w-0">
+                                {isDeleteNotice ? (
+                                  <Info className="w-2.5 h-2.5 text-gcal-blue shrink-0" />
+                                ) : (
+                                  <RefreshCw className="w-2.5 h-2.5 text-amber-700 dark:text-amber-300 shrink-0" />
+                                )}
+                                <span
+                                  className={`text-[11px] font-medium truncate ${
+                                    isDeleteNotice
+                                      ? 'text-gcal-text'
+                                      : 'text-amber-950 dark:text-amber-100'
+                                  }`}
+                                >
+                                  {isDeleteNotice
+                                    ? `${suggestion.sourceUser.displayName} removed ${subjName}`
+                                    : `Update: ${subjName}`}
+                                </span>
+                              </div>
+                              {!compact && (
+                                <div
+                                  className={`text-[10px] truncate ${
+                                    isDeleteNotice
+                                      ? 'text-gcal-textMuted'
+                                      : 'text-amber-800 dark:text-amber-200'
+                                  }`}
+                                >
+                                  {isDeleteNotice
+                                    ? `Removed on @${suggestion.sourceUser.username}'s side · your copy kept`
+                                    : `@${suggestion.sourceUser.username} · ${suggestion.start_time}–${suggestion.end_time}`}
+                                </div>
+                              )}
+                            </div>
+                            <div
+                              className="flex items-center gap-0.5 shrink-0"
+                              onPointerDown={(e) => e.stopPropagation()}
+                            >
+                              {!isDeleteNotice && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void onApplySuggestionUpdate?.(suggestion);
+                                  }}
+                                  title="Apply update"
+                                  aria-label="Apply suggested update"
+                                  className="w-5 h-5 rounded-full flex items-center justify-center bg-amber-200/80 dark:bg-amber-800 text-amber-950 dark:text-amber-100 hover:brightness-95"
+                                >
+                                  <Check className="w-3 h-3 stroke-[2.5]" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void onDismissSuggestionUpdate?.(suggestion);
+                                }}
+                                title={isDeleteNotice ? 'Dismiss notice' : 'Keep mine'}
+                                aria-label={
+                                  isDeleteNotice ? 'Dismiss removal notice' : 'Keep my session'
+                                }
+                                className={`w-5 h-5 rounded-full flex items-center justify-center ${
+                                  isDeleteNotice
+                                    ? 'text-gcal-textMuted hover:bg-gcal-hover'
+                                    : 'text-amber-800 dark:text-amber-200 hover:bg-amber-200/60 dark:hover:bg-amber-900'
+                                }`}
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      const { session } = entry;
                       const subject = subjectMap.get(session.subject_id);
                       const status = statusMap.get(session.status_id);
                       const subjectColor = subject?.color ?? DEFAULT_SUBJECT_COLOR;
                       const statusColor = status?.color ?? '#1e8e3e';
                       const statusCategory = status?.category ?? 'ATTENDED';
                       const excludedBySubj = isSessionExcludedBySubject(session.date, subject);
-
-                      const clampedStart = Math.max(startTotalMin, startMinutes);
-                      const clampedEnd = Math.min(endTotalMin, endMinutes);
-                      const leftPct = ((clampedStart - startTotalMin) / totalMinutes) * 100;
-                      const widthPct = Math.max(
-                        ((clampedEnd - clampedStart) / totalMinutes) * 100,
-                        3.5
-                      );
-
-                      const topPct = (lane / laneCount) * 100;
-                      const heightPct = 100 / laneCount;
 
                       const isEditingThis = editingSessionId === session.id;
                       const isBeingDragged =
@@ -1020,6 +1437,10 @@ export function HorizontalTimeline({
                             });
                           }}
                           title={`${subject?.name ?? 'Unknown'} • ${status?.label ?? 'Status'} (${session.start_time}–${session.end_time}, ${formatPoints(session.points)} pt)${
+                            session.room_source
+                              ? ` • From ${session.room_source.displayName} (@${session.room_source.username}) · ${session.room_source.roomName}`
+                              : ''
+                          }${
                             session.recurrence_id ? ' • Repeating' : ''
                           } — Drag to move · Ctrl+Drag to duplicate · Drag edges to resize${
                             excludedBySubj ? ' [Excluded by disabled subject]' : ''
@@ -1094,6 +1515,16 @@ export function HorizontalTimeline({
                             statusColor={statusColor}
                             statusCategory={statusCategory}
                             subtitle={subtitle}
+                            sourceLabel={
+                              session.room_source
+                                ? `From ${session.room_source.displayName} (@${session.room_source.username})`
+                                : undefined
+                            }
+                            sourceCompactLabel={
+                              session.room_source
+                                ? `@${session.room_source.username}`
+                                : undefined
+                            }
                             compact={laneCount > 1}
                             isRecurring={Boolean(session.recurrence_id)}
                             isDark={isDark}
