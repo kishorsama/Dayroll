@@ -1,6 +1,7 @@
 import { handleAuthRequest, jsonResponse, type CloudEnv } from '../functions/api/auth';
 import { onRequest as onDataRequest } from '../functions/api/data';
 import {
+  enforceHttpsRequest,
   isHttpsUrl,
   isSameOriginStateChange,
   withSecurityHeaders,
@@ -18,6 +19,11 @@ interface CloudSyncEnvAssets {
 
 export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+    const httpsRedirectOrBlock = enforceHttpsRequest(request);
+    if (httpsRedirectOrBlock) {
+      return httpsRedirectOrBlock;
+    }
+
     const isHttps = isHttpsUrl(request.url);
     let isApi = false;
 

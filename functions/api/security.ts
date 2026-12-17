@@ -1,4 +1,5 @@
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 export const CSP_HEADER = [
   "default-src 'self'",
@@ -72,6 +73,52 @@ export function isHttpsUrl(urlString: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Redirects cleartext HTTP GET/HEAD requests on non-loopback hosts to HTTPS and
+ * rejects cleartext non-safe methods so credentials/cookies are never processed over HTTP.
+ */
+export function enforceHttpsRequest(request: Request): Response | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(request.url);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol === 'https:') {
+    return null;
+  }
+  if (LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return null;
+  }
+
+  const method = request.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD') {
+    parsed.protocol = 'https:';
+    return withSecurityHeaders(
+      new Response(null, {
+        status: 308,
+        headers: {
+          Location: parsed.toString(),
+          'Cache-Control': 'no-store',
+        },
+      }),
+      { isApi: false, isHttps: false }
+    );
+  }
+
+  return withSecurityHeaders(
+    new Response(JSON.stringify({ error: 'HTTPS is required.' }), {
+      status: 403,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    }),
+    { isApi: true, isHttps: false }
+  );
 }
 
 export function withSecurityHeaders(

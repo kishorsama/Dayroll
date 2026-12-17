@@ -113,7 +113,7 @@ describe('Cloudflare Worker entrypoint', () => {
         })
     );
 
-    for (const path of ['/privacy', '/terms']) {
+    for (const path of ['/privacy', '/terms', '/anything-else']) {
       const req = new Request(`https://example.workers.dev${path}`);
       const res = await worker.fetch(req, {
         ASSETS: { fetch: assetsFetch },
@@ -124,6 +124,33 @@ describe('Cloudflare Worker entrypoint', () => {
       expect(res.headers.get('strict-transport-security')).toBe('max-age=31536000');
       expect(assetsFetch).toHaveBeenCalledWith(req);
     }
+  });
+
+  it('redirects cleartext HTTP GET to HTTPS and blocks cleartext HTTP mutations on non-loopback hosts', async () => {
+    const httpGet = await worker.fetch(
+      new Request('http://example.workers.dev/login?x=1'),
+      { AUTH_SECRET: TEST_SECRET }
+    );
+    expect(httpGet.status).toBe(308);
+    expect(httpGet.headers.get('location')).toBe('https://example.workers.dev/login?x=1');
+    expect(httpGet.headers.get('x-frame-options')).toBe('DENY');
+
+    const httpPost = await worker.fetch(
+      new Request('http://example.workers.dev/api/auth/login', {
+        method: 'POST',
+        headers: { Origin: 'http://example.workers.dev' },
+        body: '{}',
+      }),
+      { AUTH_SECRET: TEST_SECRET }
+    );
+    expect(httpPost.status).toBe(403);
+
+    // Loopback HTTP still allowed for local wrangler dev
+    const localMe = await worker.fetch(
+      new Request('http://127.0.0.1:8787/api/auth/me'),
+      { AUTH_SECRET: TEST_SECRET }
+    );
+    expect(localMe.status).toBe(200);
   });
 
   it('serves /sw.js and /registerSW.js with no-cache headers so PWA updates propagate fast', async () => {

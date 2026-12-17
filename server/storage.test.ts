@@ -126,6 +126,28 @@ describe('local JSON file storage handler & static server hardening', () => {
     });
     expect(crossOrigin.statusCode).toBe(403);
 
+    // Fail-closed when PUT lacks Origin, Referer, and Sec-Fetch-Site: same-origin
+    const missingProvenancePut = await invokeHandler(handler, 'PUT', '{}', {
+      host: '127.0.0.1:4173',
+      'content-type': 'application/json',
+    });
+    expect(missingProvenancePut.statusCode).toBe(403);
+
+    // Scheme mismatch on same host is rejected
+    const wrongSchemePut = await invokeHandler(handler, 'PUT', '{}', {
+      host: '127.0.0.1:4173',
+      origin: 'https://127.0.0.1:4173',
+      'content-type': 'application/json',
+    });
+    expect(wrongSchemePut.statusCode).toBe(403);
+
+    // Missing Content-Type on PUT is rejected with 415
+    const missingCt = await invokeHandler(handler, 'PUT', '{}', {
+      host: '127.0.0.1:4173',
+      origin: 'http://127.0.0.1:4173',
+    });
+    expect(missingCt.statusCode).toBe(415);
+
     const badCt = await invokeHandler(handler, 'PUT', '{}', {
       host: '127.0.0.1:4173',
       origin: 'http://127.0.0.1:4173',

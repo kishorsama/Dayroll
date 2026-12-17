@@ -34,17 +34,18 @@ export interface AuthUser {
   avatarUrl?: string | null;
 }
 
+type TokenPurpose = 'session' | 'oauth_state';
+
 interface SessionPayload {
+  typ?: TokenPurpose;
   sid?: string;
   sub: string;
-  u: string;
-  e: string | null;
-  n: string;
-  hp?: boolean;
+  u?: string;
   exp: number;
 }
 
 interface OAuthStatePayload {
+  typ?: TokenPurpose;
   state: string;
   exp: number;
 }
@@ -90,7 +91,9 @@ interface RateLimitRow {
 }
 
 const SESSION_COOKIE_NAME = 'att_session';
+const SECURE_SESSION_COOKIE_NAME = '__Host-att_session';
 const OAUTH_STATE_COOKIE_NAME = 'att_oauth_state';
+const SECURE_OAUTH_STATE_COOKIE_NAME = '__Host-att_oauth_state';
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const OAUTH_STATE_TTL_SECONDS = 10 * 60; // 10 minutes
 const PBKDF2_ITERATIONS = 100_000;
@@ -266,19 +269,26 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
   );
 }
 
-async function signPayload(payload: object, secret: string): Promise<string> {
-  const encoded = toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
+async function signPayload(
+  payload: object,
+  purpose: TokenPurpose,
+  secret: string
+): Promise<string> {
+  const encoded = toBase64Url(
+    new TextEncoder().encode(JSON.stringify({ ...payload, typ: purpose }))
+  );
   const key = await importHmacKey(secret);
   const sig = await getCrypto().subtle.sign(
     'HMAC',
     key,
-    new TextEncoder().encode(encoded)
+    new TextEncoder().encode(`${purpose}:${encoded}`)
   );
   return `${encoded}.${toBase64Url(new Uint8Array(sig))}`;
 }
 
 async function verifySignedPayload<T>(
   token: string,
+  expectedPurpose: TokenPurpose,
   secret: string
 ): Promise<T | null> {
   const dotIdx = token.indexOf('.');
@@ -294,13 +304,19 @@ async function verifySignedPayload<T>(
       'HMAC',
       key,
       sigBytes as BufferSource,
-      new TextEncoder().encode(encoded)
+      new TextEncoder().encode(`${expectedPurpose}:${encoded}`)
     );
     if (!ok) return null;
 
     const payloadBytes = fromBase64Url(encoded);
     if (!payloadBytes) return null;
-    return JSON.parse(new TextDecoder().decode(payloadBytes)) as T;
+    const parsed = JSON.parse(new TextDecoder().decode(payloadBytes)) as T & {
+      typ?: unknown;
+    };
+    if (!parsed || typeof parsed !== 'object' || parsed.typ !== expectedPurpose) {
+      return null;
+    }
+    return parsed;
   } catch {
     return null;
   }
@@ -319,6 +335,14 @@ function parseCookies(headerValue: string | null): Map<string, string> {
     }
   }
   return map;
+}
+
+function getSessionCookieName(isHttps: boolean): string {
+  return isHttps ? SECURE_SESSION_COOKIE_NAME : SESSION_COOKIE_NAME;
+}
+
+function getOAuthStateCookieName(isHttps: boolean): string {
+  return isHttps ? SECURE_OAUTH_STATE_COOKIE_NAME : OAUTH_STATE_COOKIE_NAME;
 }
 
 function formatCookieHeader(
@@ -340,6 +364,26 @@ function formatCookieHeader(
   return attrs.join('; ');
 }
 
+function appendClearSessionCookies(headers: Headers, isHttps: boolean): void {
+  headers.append('Set-Cookie', formatCookieHeader(SESSION_COOKIE_NAME, '', 0, isHttps));
+  if (isHttps) {
+    headers.append(
+      'Set-Cookie',
+      formatCookieHeader(SECURE_SESSION_COOKIE_NAME, '', 0, true)
+    );
+  }
+}
+
+function appendClearOAuthStateCookies(headers: Headers, isHttps: boolean): void {
+  headers.append('Set-Cookie', formatCookieHeader(OAUTH_STATE_COOKIE_NAME, '', 0, isHttps));
+  if (isHttps) {
+    headers.append(
+      'Set-Cookie',
+      formatCookieHeader(SECURE_OAUTH_STATE_COOKIE_NAME, '', 0, true)
+    );
+  }
+}
+
 function isHttpsRequest(request: Request): boolean {
   try {
     return new URL(request.url).protocol === 'https:';
@@ -355,11 +399,11 @@ export function isJsonContentType(request: Request): boolean {
   return mediaType === 'application/json';
 }
 
-export async function readTextWithLimit(
-  request: Request,
+async function readBytesWithLimit(
+  source: { headers: Headers; body: ReadableStream<Uint8Array> | null; arrayBuffer(): Promise<ArrayBuffer> },
   maxBytes: number
-): Promise<{ text: string } | { tooLarge: true } | { readError: true }> {
-  const lenHeader = request.headers.get('Content-Length');
+): Promise<{ bytes: Uint8Array } | { tooLarge: true } | { readError: true }> {
+  const lenHeader = source.headers.get('Content-Length');
   if (lenHeader) {
     const declaredLength = Number(lenHeader);
     if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
@@ -367,19 +411,19 @@ export async function readTextWithLimit(
     }
   }
 
-  if (!request.body || typeof request.body.getReader !== 'function') {
+  if (!source.body || typeof source.body.getReader !== 'function') {
     try {
-      const text = await request.text();
-      if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      const buffer = await source.arrayBuffer();
+      if (buffer.byteLength > maxBytes) {
         return { tooLarge: true };
       }
-      return { text };
+      return { bytes: new Uint8Array(buffer) };
     } catch {
       return { readError: true };
     }
   }
 
-  const reader = request.body.getReader();
+  const reader = source.body.getReader();
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;
 
@@ -402,10 +446,21 @@ export async function readTextWithLimit(
       merged.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    return { text: new TextDecoder().decode(merged) };
+    return { bytes: merged };
   } catch {
     return { readError: true };
   }
+}
+
+export async function readTextWithLimit(
+  request: Request,
+  maxBytes: number
+): Promise<{ text: string } | { tooLarge: true } | { readError: true }> {
+  const result = await readBytesWithLimit(request, maxBytes);
+  if ('bytes' in result) {
+    return { text: new TextDecoder().decode(result.bytes) };
+  }
+  return result;
 }
 
 export async function createSessionCookieHeader(
@@ -424,6 +479,13 @@ export async function createSessionCookieHeader(
       .prepare('DELETE FROM auth_sessions WHERE user_id = ? AND expires_at <= ?')
       .bind(user.id, nowSec)
       .run();
+    if (Math.random() < 0.05) {
+      await db
+        .prepare('DELETE FROM auth_sessions WHERE expires_at <= ?')
+        .bind(nowSec)
+        .run()
+        .catch(() => {});
+    }
     await db
       .prepare(
         `INSERT INTO auth_sessions (id, user_id, expires_at, created_at)
@@ -434,24 +496,18 @@ export async function createSessionCookieHeader(
   }
 
   const payload: SessionPayload = {
+    typ: 'session',
     sid: sessionId,
     sub: user.id,
-    u: user.username,
-    e: user.email,
-    n: user.displayName,
-    hp: Boolean(user.hasPassword),
     exp,
   };
-  const token = await signPayload(payload, secret);
-  return formatCookieHeader(SESSION_COOKIE_NAME, token, SESSION_TTL_SECONDS, isHttps);
-}
-
-function clearSessionCookieHeader(isHttps: boolean): string {
-  return formatCookieHeader(SESSION_COOKIE_NAME, '', 0, isHttps);
-}
-
-function clearOAuthStateCookieHeader(isHttps: boolean): string {
-  return formatCookieHeader(OAUTH_STATE_COOKIE_NAME, '', 0, isHttps);
+  const token = await signPayload(payload, 'session', secret);
+  return formatCookieHeader(
+    getSessionCookieName(isHttps),
+    token,
+    SESSION_TTL_SECONDS,
+    isHttps
+  );
 }
 
 export async function authenticateSession(
@@ -461,13 +517,22 @@ export async function authenticateSession(
   const secret = getSigningSecret(env);
   if (!secret || !env?.DB) return null;
 
+  const isHttps = isHttpsRequest(request);
   const cookies = parseCookies(request.headers.get('Cookie'));
-  const rawToken = cookies.get(SESSION_COOKIE_NAME);
+  const rawToken = cookies.get(getSessionCookieName(isHttps));
   if (!rawToken) return null;
 
-  const payload = await verifySignedPayload<SessionPayload>(rawToken, secret);
+  const payload = await verifySignedPayload<SessionPayload>(rawToken, 'session', secret);
   const nowSec = Math.floor(Date.now() / 1000);
-  if (!payload || !payload.sid || !payload.sub || !payload.u) return null;
+  if (
+    !payload ||
+    typeof payload.sid !== 'string' ||
+    !payload.sid ||
+    typeof payload.sub !== 'string' ||
+    !payload.sub
+  ) {
+    return null;
+  }
   if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
     return null;
   }
@@ -762,12 +827,12 @@ async function syncGoogleUserAvatar(
       return getUserAvatarUpdatedAt(db, userId);
     }
 
-    const buffer = await res.arrayBuffer();
-    if (buffer.byteLength === 0 || buffer.byteLength > MAX_AVATAR_BYTES) {
+    const bodyResult = await readBytesWithLimit(res, MAX_AVATAR_BYTES);
+    if (!('bytes' in bodyResult) || bodyResult.bytes.byteLength === 0) {
       return getUserAvatarUpdatedAt(db, userId);
     }
 
-    const bytes = new Uint8Array(buffer);
+    const bytes = bodyResult.bytes;
     const detectedMime = detectRasterImageMime(bytes);
     if (!detectedMime || !ALLOWED_AVATAR_MIMES.has(detectedMime)) {
       return getUserAvatarUpdatedAt(db, userId);
@@ -854,16 +919,32 @@ async function saveRecoveryCodes(
     .run();
 }
 
-function getClientIp(request: Request): string {
+function getClientIp(request: Request): string | null {
   const cfIp = request.headers.get('CF-Connecting-IP')?.trim();
   if (cfIp) return cfIp.slice(0, 64);
-  return 'unknown';
+  return null;
+}
+
+function buildRateLimitKeys(
+  prefix: string,
+  clientIp: string | null,
+  identifier?: string
+): string[] {
+  const keys: string[] = [];
+  if (clientIp) {
+    keys.push(`${prefix}:ip:${clientIp}`);
+  }
+  if (identifier) {
+    keys.push(`${prefix}:u:${identifier}`);
+  }
+  return keys;
 }
 
 async function checkRateLimits(
   db: D1DatabaseLike,
   keys: readonly string[]
 ): Promise<number | null> {
+  if (keys.length === 0) return null;
   const nowSec = Math.floor(Date.now() / 1000);
   let maxRetryAfter: number | null = null;
   for (const key of keys) {
@@ -889,38 +970,52 @@ async function recordRateLimitFailure(
   blockSeconds: number
 ): Promise<void> {
   const nowSec = Math.floor(Date.now() / 1000);
-  const existing = await db
-    .prepare(
-      'SELECT key, attempts, window_start, blocked_until FROM auth_rate_limits WHERE key = ?'
-    )
-    .bind(key)
-    .first<RateLimitRow>();
-
-  let attempts = 1;
-  let windowStart = nowSec;
-  let blockedUntil = 0;
-
-  if (existing && nowSec - existing.window_start < windowSeconds) {
-    attempts = existing.attempts + 1;
-    windowStart = existing.window_start;
-    blockedUntil = existing.blocked_until;
-  }
-
-  if (attempts >= maxAttempts) {
-    blockedUntil = Math.max(blockedUntil, nowSec + blockSeconds);
-  }
+  const blockUntilOnTrigger = nowSec + blockSeconds;
+  const immediateBlock = maxAttempts <= 1 ? blockUntilOnTrigger : 0;
 
   await db
     .prepare(
       `INSERT INTO auth_rate_limits (key, attempts, window_start, blocked_until)
-       VALUES (?, ?, ?, ?)
+       VALUES (?, 1, ?, ?)
        ON CONFLICT(key) DO UPDATE SET
-         attempts = excluded.attempts,
-         window_start = excluded.window_start,
-         blocked_until = excluded.blocked_until`
+         attempts = CASE
+           WHEN ? - auth_rate_limits.window_start >= ? THEN 1
+           ELSE auth_rate_limits.attempts + 1
+         END,
+         window_start = CASE
+           WHEN ? - auth_rate_limits.window_start >= ? THEN ?
+           ELSE auth_rate_limits.window_start
+         END,
+         blocked_until = CASE
+           WHEN ? - auth_rate_limits.window_start >= ? THEN ?
+           WHEN auth_rate_limits.attempts + 1 >= ? THEN MAX(auth_rate_limits.blocked_until, ?)
+           ELSE auth_rate_limits.blocked_until
+         END`
     )
-    .bind(key, attempts, windowStart, blockedUntil)
+    .bind(
+      key,
+      nowSec,
+      immediateBlock,
+      nowSec,
+      windowSeconds,
+      nowSec,
+      windowSeconds,
+      nowSec,
+      nowSec,
+      windowSeconds,
+      immediateBlock,
+      maxAttempts,
+      blockUntilOnTrigger
+    )
     .run();
+
+  if (Math.random() < 0.05) {
+    await db
+      .prepare('DELETE FROM auth_rate_limits WHERE blocked_until <= ? AND window_start <= ?')
+      .bind(nowSec, nowSec - 3600)
+      .run()
+      .catch(() => {});
+  }
 }
 
 async function clearRateLimit(db: D1DatabaseLike, key: string): Promise<void> {
@@ -947,10 +1042,13 @@ async function handleSignup(
   db: D1DatabaseLike,
   secret: string
 ): Promise<Response> {
-  const ipKey = `signup:ip:${getClientIp(request)}`;
-  const retryAfter = await checkRateLimits(db, [ipKey]);
-  if (retryAfter !== null) {
-    return rateLimitResponse(retryAfter);
+  const clientIp = getClientIp(request);
+  const ipKey = clientIp ? `signup:ip:${clientIp}` : null;
+  if (ipKey) {
+    const retryAfter = await checkRateLimits(db, [ipKey]);
+    if (retryAfter !== null) {
+      return rateLimitResponse(retryAfter);
+    }
   }
 
   const bodyRes = await readJsonBody(request);
@@ -986,6 +1084,10 @@ async function handleSignup(
   }
   const password = body.password;
 
+  if (ipKey) {
+    await recordRateLimitFailure(db, ipKey, 10, 3600, 3600);
+  }
+
   const rawDisplay =
     typeof body.displayName === 'string' ? body.displayName.trim() : '';
   const displayName = rawDisplay
@@ -1000,6 +1102,7 @@ async function handleSignup(
     .first<{ id: string }>();
 
   if (existing) {
+    await verifyPassword(password, DUMMY_PASSWORD_HASH);
     return jsonResponse({ error: 'That username or email is already registered.' }, 409);
   }
 
@@ -1013,8 +1116,6 @@ async function handleSignup(
   const passwordHash = await hashPassword(password);
   const createdAt = new Date().toISOString();
   const recovery = await generateRecoveryCodesBundle();
-
-  await recordRateLimitFailure(db, ipKey, 10, 3600, 3600);
 
   const insertUserStmt = db
     .prepare(
@@ -1069,10 +1170,13 @@ async function handleResetPassword(
   db: D1DatabaseLike,
   secret: string
 ): Promise<Response> {
-  const ipKey = `reset:ip:${getClientIp(request)}`;
-  const ipBlocked = await checkRateLimits(db, [ipKey]);
-  if (ipBlocked !== null) {
-    return rateLimitResponse(ipBlocked);
+  const clientIp = getClientIp(request);
+  const ipKey = clientIp ? `reset:ip:${clientIp}` : null;
+  if (ipKey) {
+    const ipBlocked = await checkRateLimits(db, [ipKey]);
+    if (ipBlocked !== null) {
+      return rateLimitResponse(ipBlocked);
+    }
   }
 
   const bodyRes = await readJsonBody(request);
@@ -1108,7 +1212,7 @@ async function handleResetPassword(
   const newPassword = body.newPassword;
 
   const userKey = `reset:u:${normalized.identifier}`;
-  const blocked = await checkRateLimits(db, [ipKey, userKey]);
+  const blocked = await checkRateLimits(db, buildRateLimitKeys('reset', clientIp, normalized.identifier));
   if (blocked !== null) {
     return rateLimitResponse(blocked);
   }
@@ -1127,7 +1231,7 @@ async function handleResetPassword(
 
   if (!row || !row.password_hash) {
     await verifyPassword(newPassword, DUMMY_PASSWORD_HASH);
-    await recordRateLimitFailure(db, ipKey, 15, 900, 900);
+    if (ipKey) await recordRateLimitFailure(db, ipKey, 15, 900, 900);
     await recordRateLimitFailure(db, userKey, 5, 900, 900);
     return jsonResponse({ error: 'Invalid username/email or recovery code.' }, 401);
   }
@@ -1143,7 +1247,7 @@ async function handleResetPassword(
 
   if (!recoveryRow) {
     await verifyPassword(newPassword, DUMMY_PASSWORD_HASH);
-    await recordRateLimitFailure(db, ipKey, 15, 900, 900);
+    if (ipKey) await recordRateLimitFailure(db, ipKey, 15, 900, 900);
     await recordRateLimitFailure(db, userKey, 5, 900, 900);
     return jsonResponse({ error: 'Invalid username/email or recovery code.' }, 401);
   }
@@ -1168,7 +1272,8 @@ async function handleResetPassword(
   }
 
   if (matchedIndex === -1) {
-    await recordRateLimitFailure(db, ipKey, 15, 900, 900);
+    await verifyPassword(newPassword, DUMMY_PASSWORD_HASH);
+    if (ipKey) await recordRateLimitFailure(db, ipKey, 15, 900, 900);
     await recordRateLimitFailure(db, userKey, 5, 900, 900);
     return jsonResponse({ error: 'Invalid username/email or recovery code.' }, 401);
   }
@@ -1188,7 +1293,7 @@ async function handleResetPassword(
     .run()) as D1RunResultLike | undefined;
 
   if (casResult?.meta?.changes === 0) {
-    await recordRateLimitFailure(db, ipKey, 15, 900, 900);
+    if (ipKey) await recordRateLimitFailure(db, ipKey, 15, 900, 900);
     await recordRateLimitFailure(db, userKey, 5, 900, 900);
     return jsonResponse({ error: 'Invalid username/email or recovery code.' }, 401);
   }
@@ -1284,6 +1389,10 @@ async function handleRegenerateRecoveryCodes(
       { error: 'Enter your current password to regenerate recovery codes.' },
       400
     );
+  }
+  if (currentPassword.length > MAX_PASSWORD_LENGTH) {
+    await recordRateLimitFailure(db, rateKey, 5, 900, 900);
+    return jsonResponse({ error: 'Incorrect current password.' }, 401);
   }
 
   const userRow = await db
@@ -1382,6 +1491,10 @@ async function handleDeleteAccount(
         400
       );
     }
+    if (candidatePassword.length > MAX_PASSWORD_LENGTH) {
+      await recordRateLimitFailure(db, rateKey, 5, 900, 900);
+      return jsonResponse({ error: 'Incorrect password.' }, 401);
+    }
     const valid = await verifyPassword(candidatePassword, userRow.password_hash);
     if (!valid) {
       await recordRateLimitFailure(db, rateKey, 5, 900, 900);
@@ -1431,8 +1544,8 @@ async function handleDeleteAccount(
 
   const isHttps = isHttpsRequest(request);
   const headers = new Headers();
-  headers.append('Set-Cookie', clearSessionCookieHeader(isHttps));
-  headers.append('Set-Cookie', clearOAuthStateCookieHeader(isHttps));
+  appendClearSessionCookies(headers, isHttps);
+  appendClearOAuthStateCookies(headers, isHttps);
 
   return jsonResponse({ ok: true }, 200, headers);
 }
@@ -1442,10 +1555,13 @@ async function handleLogin(
   db: D1DatabaseLike,
   secret: string
 ): Promise<Response> {
-  const ipKey = `login:ip:${getClientIp(request)}`;
-  const ipBlocked = await checkRateLimits(db, [ipKey]);
-  if (ipBlocked !== null) {
-    return rateLimitResponse(ipBlocked);
+  const clientIp = getClientIp(request);
+  const ipKey = clientIp ? `login:ip:${clientIp}` : null;
+  if (ipKey) {
+    const ipBlocked = await checkRateLimits(db, [ipKey]);
+    if (ipBlocked !== null) {
+      return rateLimitResponse(ipBlocked);
+    }
   }
 
   const bodyRes = await readJsonBody(request);
@@ -1467,9 +1583,16 @@ async function handleLogin(
   }
 
   const userKey = `login:u:${normalized.identifier}`;
-  const blocked = await checkRateLimits(db, [ipKey, userKey]);
+  const blocked = await checkRateLimits(db, buildRateLimitKeys('login', clientIp, normalized.identifier));
   if (blocked !== null) {
     return rateLimitResponse(blocked);
+  }
+
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    await verifyPassword('invalid', DUMMY_PASSWORD_HASH);
+    if (ipKey) await recordRateLimitFailure(db, ipKey, 25, 900, 900);
+    await recordRateLimitFailure(db, userKey, 10, 900, 900);
+    return jsonResponse({ error: 'Invalid username/email or password.' }, 401);
   }
 
   const row = await db
@@ -1487,14 +1610,14 @@ async function handleLogin(
   if (!row || !row.password_hash) {
     // Burn comparable PBKDF2 time to avoid leaking account existence or auth method
     await verifyPassword(password, DUMMY_PASSWORD_HASH);
-    await recordRateLimitFailure(db, ipKey, 25, 900, 900);
+    if (ipKey) await recordRateLimitFailure(db, ipKey, 25, 900, 900);
     await recordRateLimitFailure(db, userKey, 10, 900, 900);
     return jsonResponse({ error: 'Invalid username/email or password.' }, 401);
   }
 
   const valid = await verifyPassword(password, row.password_hash);
   if (!valid) {
-    await recordRateLimitFailure(db, ipKey, 25, 900, 900);
+    if (ipKey) await recordRateLimitFailure(db, ipKey, 25, 900, 900);
     await recordRateLimitFailure(db, userKey, 10, 900, 900);
     return jsonResponse({ error: 'Invalid username/email or password.' }, 401);
   }
@@ -1546,12 +1669,15 @@ async function handleGoogleStart(
   }
 
   const url = new URL(request.url);
+  const isHttps = isHttpsRequest(request);
   const state = randomBase64Url(16);
   const stateToken = await signPayload(
     {
+      typ: 'oauth_state',
       state,
       exp: Math.floor(Date.now() / 1000) + OAUTH_STATE_TTL_SECONDS,
     } satisfies OAuthStatePayload,
+    'oauth_state',
     secret
   );
 
@@ -1564,10 +1690,10 @@ async function handleGoogleStart(
   googleAuthUrl.searchParams.set('prompt', 'select_account');
 
   const stateCookie = formatCookieHeader(
-    OAUTH_STATE_COOKIE_NAME,
+    getOAuthStateCookieName(isHttps),
     stateToken,
     OAUTH_STATE_TTL_SECONDS,
-    isHttpsRequest(request)
+    isHttps
   );
 
   return new Response(null, {
@@ -1594,37 +1720,50 @@ async function handleGoogleCallback(
 
   const url = new URL(request.url);
   const isHttps = isHttpsRequest(request);
-  const clearStateCookie = formatCookieHeader(OAUTH_STATE_COOKIE_NAME, '', 0, isHttps);
+  const cookies = parseCookies(request.headers.get('Cookie'));
+  const rawStateCookie = cookies.get(getOAuthStateCookieName(isHttps));
+  const returnedState = url.searchParams.get('state');
+  const clearHeaders = new Headers();
+  appendClearOAuthStateCookies(clearHeaders, isHttps);
 
   const errorParam = url.searchParams.get('error');
   if (errorParam) {
+    const verifiedOnError =
+      rawStateCookie && returnedState
+        ? await verifySignedPayload<OAuthStatePayload>(rawStateCookie, 'oauth_state', secret)
+        : null;
+    const stateMatchesOnError = Boolean(
+      verifiedOnError &&
+        verifiedOnError.state === returnedState &&
+        verifiedOnError.exp > Math.floor(Date.now() / 1000)
+    );
     const safeErr =
-      errorParam.slice(0, 48).replace(/[^a-zA-Z0-9_.-]/g, '') || 'oauth_error';
-    return new Response(null, {
-      status: 302,
-      headers: {
-        Location: `${url.origin}/?auth_error=${encodeURIComponent(safeErr)}`,
-        'Set-Cookie': clearStateCookie,
-        'Cache-Control': 'no-store',
-      },
+      stateMatchesOnError
+        ? errorParam.slice(0, 48).replace(/[^a-zA-Z0-9_.-]/g, '') || 'oauth_error'
+        : 'oauth_error';
+    const errRedirectHeaders = new Headers({
+      Location: `${url.origin}/?auth_error=${encodeURIComponent(safeErr)}`,
+      'Cache-Control': 'no-store',
     });
+    if (stateMatchesOnError) {
+      appendClearOAuthStateCookies(errRedirectHeaders, isHttps);
+    }
+    return new Response(null, { status: 302, headers: errRedirectHeaders });
   }
 
   const code = url.searchParams.get('code');
-  const returnedState = url.searchParams.get('state');
-  const cookies = parseCookies(request.headers.get('Cookie'));
-  const rawStateCookie = cookies.get(OAUTH_STATE_COOKIE_NAME);
 
   if (!code || !returnedState || !rawStateCookie) {
     return jsonResponse(
       { error: 'Invalid or expired Google login state.' },
       400,
-      { 'Set-Cookie': clearStateCookie }
+      clearHeaders
     );
   }
 
   const verifiedState = await verifySignedPayload<OAuthStatePayload>(
     rawStateCookie,
+    'oauth_state',
     secret
   );
   if (
@@ -1635,7 +1774,7 @@ async function handleGoogleCallback(
     return jsonResponse(
       { error: 'Invalid or expired Google login state.' },
       400,
-      { 'Set-Cookie': clearStateCookie }
+      clearHeaders
     );
   }
 
@@ -1656,7 +1795,7 @@ async function handleGoogleCallback(
     return jsonResponse(
       { error: 'Failed to contact Google login service.' },
       502,
-      { 'Set-Cookie': clearStateCookie }
+      clearHeaders
     );
   }
 
@@ -1664,7 +1803,7 @@ async function handleGoogleCallback(
     return jsonResponse(
       { error: 'Failed to exchange Google login code.' },
       502,
-      { 'Set-Cookie': clearStateCookie }
+      clearHeaders
     );
   }
 
@@ -1675,14 +1814,14 @@ async function handleGoogleCallback(
     return jsonResponse(
       { error: 'Invalid response from Google token service.' },
       502,
-      { 'Set-Cookie': clearStateCookie }
+      clearHeaders
     );
   }
   if (!tokenJson.access_token) {
     return jsonResponse(
       { error: 'Google response missing access token.' },
       502,
-      { 'Set-Cookie': clearStateCookie }
+      clearHeaders
     );
   }
 
@@ -1695,7 +1834,7 @@ async function handleGoogleCallback(
     return jsonResponse(
       { error: 'Failed to fetch Google user profile.' },
       502,
-      { 'Set-Cookie': clearStateCookie }
+      clearHeaders
     );
   }
 
@@ -1703,7 +1842,7 @@ async function handleGoogleCallback(
     return jsonResponse(
       { error: 'Failed to fetch Google user profile.' },
       502,
-      { 'Set-Cookie': clearStateCookie }
+      clearHeaders
     );
   }
 
@@ -1720,7 +1859,7 @@ async function handleGoogleCallback(
     return jsonResponse(
       { error: 'Invalid response from Google profile service.' },
       502,
-      { 'Set-Cookie': clearStateCookie }
+      clearHeaders
     );
   }
 
@@ -1728,7 +1867,7 @@ async function handleGoogleCallback(
     return jsonResponse(
       { error: 'Google account email must be verified.' },
       400,
-      { 'Set-Cookie': clearStateCookie }
+      clearHeaders
     );
   }
 
@@ -1758,7 +1897,7 @@ async function handleGoogleCallback(
           return jsonResponse(
             { error: 'Another account already uses that Google email.' },
             409,
-            { 'Set-Cookie': clearStateCookie }
+            clearHeaders
           );
         }
         throw err;
@@ -1796,7 +1935,7 @@ async function handleGoogleCallback(
         return jsonResponse(
           { error: 'Account creation conflicted. Please try signing in again.' },
           409,
-          { 'Set-Cookie': clearStateCookie }
+          clearHeaders
         );
       }
       throw err;
@@ -1822,7 +1961,7 @@ async function handleGoogleCallback(
     'Set-Cookie',
     await createSessionCookieHeader(toAuthUser(row, avatarUpdatedAt), secret, isHttps, db)
   );
-  headers.append('Set-Cookie', clearStateCookie);
+  appendClearOAuthStateCookies(headers, isHttps);
 
   return new Response(null, { status: 302, headers });
 }
@@ -1833,10 +1972,11 @@ async function revokeSessionFromRequest(
 ): Promise<void> {
   const secret = getSigningSecret(env);
   if (!secret || !env.DB) return;
+  const isHttps = isHttpsRequest(request);
   const cookies = parseCookies(request.headers.get('Cookie'));
-  const rawToken = cookies.get(SESSION_COOKIE_NAME);
+  const rawToken = cookies.get(getSessionCookieName(isHttps));
   if (!rawToken) return;
-  const payload = await verifySignedPayload<SessionPayload>(rawToken, secret);
+  const payload = await verifySignedPayload<SessionPayload>(rawToken, 'session', secret);
   if (!payload?.sid) return;
   await ensureUsersTable(env.DB);
   await env.DB.prepare('DELETE FROM auth_sessions WHERE id = ?').bind(payload.sid).run();
@@ -1871,6 +2011,7 @@ async function handleGetAvatar(
     headers: {
       'Content-Type': avatar.mime_type,
       'Cache-Control': 'private, max-age=86400',
+      Vary: 'Cookie',
     },
   });
 }
@@ -1889,11 +2030,9 @@ export async function handleAuthRequest(
 
   if (path === '/api/auth/logout' && method === 'POST') {
     await revokeSessionFromRequest(request, env);
-    return jsonResponse(
-      { ok: true },
-      200,
-      { 'Set-Cookie': clearSessionCookieHeader(isHttpsRequest(request)) }
-    );
+    const logoutHeaders = new Headers();
+    appendClearSessionCookies(logoutHeaders, isHttpsRequest(request));
+    return jsonResponse({ ok: true }, 200, logoutHeaders);
   }
 
   if (path === '/api/auth/me' && method === 'GET') {

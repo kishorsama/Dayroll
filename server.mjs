@@ -116,9 +116,23 @@ export async function serveStatic(reqPath, res, distDir = DIST_DIR) {
   }
 
   try {
-    const content = await fs.readFile(targetPath);
-    const ext = path.extname(targetPath).toLowerCase();
-    const baseName = path.basename(targetPath);
+    const [realDistDir, realTargetPath] = await Promise.all([
+      fs.realpath(distDir),
+      fs.realpath(targetPath),
+    ]);
+    if (
+      realTargetPath !== realDistDir &&
+      !realTargetPath.startsWith(realDistDir + path.sep)
+    ) {
+      res.statusCode = 403;
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.end('Forbidden');
+      return;
+    }
+    const content = await fs.readFile(realTargetPath);
+    const ext = path.extname(realTargetPath).toLowerCase();
+    const baseName = path.basename(realTargetPath);
     res.statusCode = 200;
     res.setHeader('Content-Type', MIME_TYPES[ext] || 'application/octet-stream');
     applyStaticSecurityHeaders(res, ext, baseName);
@@ -168,6 +182,11 @@ const isEntrypoint =
   process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isEntrypoint) {
+  if (!LOOPBACK_HOSTS.has(HOST.toLowerCase())) {
+    console.warn(
+      `[security] Binding to non-loopback HOST=${HOST} exposes unauthenticated /api/data on the network.`
+    );
+  }
   const server = createAppServer(__dirname, HOST);
   server.listen(PORT, HOST, () => {
     console.log(`Attendance Tracker running at http://${HOST}:${PORT}`);

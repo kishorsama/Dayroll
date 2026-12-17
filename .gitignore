@@ -14,6 +14,7 @@ vite.config.d.ts
 *.log
 .env
 .env.local
+.env.production
 .env.*.local
 *.local
 data/*.json

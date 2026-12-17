@@ -67,6 +67,7 @@ const DIRTY_KEY = 'attendance_sync_dirty';
 const REMOTE_AT_KEY = 'attendance_sync_remote_at';
 const STAY_OFFLINE_KEY = 'attendance_sync_stay_offline';
 const LAST_USER_ID_KEY = 'attendance_sync_last_user_id';
+const DELETED_LOCAL_KEY = 'attendance_sync_deleted_local';
 const REFRESH_COOLDOWN_MS = 4000;
 const CLOUD_WRITE_DEBOUNCE_MS = 800;
 
@@ -111,6 +112,16 @@ function setDirty(dirty: boolean): void {
 
 function hasStayOfflineOptOut(): boolean {
   return readStorage(STAY_OFFLINE_KEY) === '1';
+}
+
+async function clearSyncedCloudCacheOnLock(): Promise<void> {
+  if (!readStorage(LAST_USER_ID_KEY) || isDirty()) {
+    return;
+  }
+  await clearAllLocalData();
+  removeStorage(REMOTE_AT_KEY);
+  removeStorage(LAST_USER_ID_KEY);
+  removeStorage(DELETED_LOCAL_KEY);
 }
 
 let state: FileSyncState = {
@@ -280,6 +291,7 @@ async function putCurrentDataToRemote(
       writeStorage(REMOTE_AT_KEY, savedAtIso);
     }
     setDirty(false);
+    removeStorage(DELETED_LOCAL_KEY);
     pendingRemote = null;
 
     emit({
@@ -363,6 +375,8 @@ export async function refreshFromRemote(): Promise<void> {
       const errJson = await parseJsonSafe<RemoteApiGetResponse>(res);
       if (epoch !== syncEpoch) return;
       apiAvailable = false;
+      await clearSyncedCloudCacheOnLock();
+      if (epoch !== syncEpoch) return;
       emit({
         status: 'locked',
         storage: 'cloud',
@@ -557,6 +571,7 @@ export async function logoutCloudAccount(clearLocal = true): Promise<void> {
     setDirty(false);
     removeStorage(REMOTE_AT_KEY);
     removeStorage(LAST_USER_ID_KEY);
+    removeStorage(DELETED_LOCAL_KEY);
   }
 
   emit({
@@ -612,6 +627,9 @@ export async function deleteCloudAccount(
   if (options.clearLocal) {
     await clearAllLocalData();
     setDirty(false);
+    removeStorage(DELETED_LOCAL_KEY);
+  } else {
+    writeStorage(DELETED_LOCAL_KEY, '1');
   }
   removeStorage(REMOTE_AT_KEY);
   removeStorage(LAST_USER_ID_KEY);
@@ -654,11 +672,12 @@ export async function resolveSyncConflict(
     return;
   }
 
-  let remoteData = pendingRemote?.data;
+  let remoteData: unknown = pendingRemote?.data ?? null;
+  let remoteExists = Boolean(pendingRemote?.data);
   let remoteUpdatedAt = pendingRemote?.updatedAt ?? null;
   let remoteUser = pendingRemote?.user ?? state.user;
 
-  if (!remoteData) {
+  if (!pendingRemote || pendingRemote.data === undefined) {
     const res = await fetch('/api/data', {
       cache: 'no-store',
       credentials: 'same-origin',
@@ -669,20 +688,25 @@ export async function resolveSyncConflict(
     }
     const json = await parseJsonSafe<RemoteApiGetResponse>(res);
     if (epoch !== syncEpoch) return;
-    if (!json?.exists || !json.data) {
-      throw new Error('Cloud copy is empty.');
-    }
-    remoteData = json.data;
-    remoteUpdatedAt = json.updated_at ?? null;
-    remoteUser = json.user ?? remoteUser;
+    remoteExists = Boolean(json?.exists && json.data);
+    remoteData = remoteExists ? json!.data : null;
+    remoteUpdatedAt = json?.updated_at ?? null;
+    remoteUser = json?.user ?? remoteUser;
   }
 
-  await importBackupData(remoteData);
+  if (remoteExists && remoteData) {
+    await importBackupData(remoteData);
+  } else {
+    await clearAllLocalData();
+  }
   if (epoch !== syncEpoch) return;
   setDirty(false);
+  removeStorage(DELETED_LOCAL_KEY);
   pendingRemote = null;
   if (remoteUpdatedAt) {
     writeStorage(REMOTE_AT_KEY, remoteUpdatedAt);
+  } else {
+    removeStorage(REMOTE_AT_KEY);
   }
 
   emit({
@@ -760,6 +784,8 @@ export function initFileSync(): Promise<void> {
       if (res.status === 401 || json?.authRequired) {
         apiAvailable = false;
         hydrated = true;
+        await clearSyncedCloudCacheOnLock();
+        if (epoch !== syncEpoch) return;
         emit({
           status: 'locked',
           storage: 'cloud',
@@ -819,6 +845,7 @@ export function initFileSync(): Promise<void> {
           if (epoch !== syncEpoch) return;
           setDirty(false);
           removeStorage(REMOTE_AT_KEY);
+          removeStorage(DELETED_LOCAL_KEY);
         }
         writeStorage(LAST_USER_ID_KEY, currentUser.id);
       }
@@ -900,6 +927,27 @@ export function initFileSync(): Promise<void> {
           (existingLocal.semesters?.length ?? 0) > 0;
 
         hydrated = true;
+        const hasDeletedOriginLocal = readStorage(DELETED_LOCAL_KEY) === '1';
+        if (hasLocalData && hasDeletedOriginLocal) {
+          pendingRemote = {
+            data: null,
+            updatedAt: null,
+            storage: remoteTarget,
+            user: currentUser,
+            googleEnabled,
+          };
+          emit({
+            status: 'conflict',
+            storage: remoteTarget,
+            error: null,
+            lastSavedAt: state.lastSavedAt,
+            remoteUpdatedAt: null,
+            stayOfflineOptOut: hasStayOfflineOptOut(),
+            user: currentUser,
+            googleEnabled,
+          });
+          return;
+        }
         if (hasLocalData || dirty) {
           emit({
             ...state,
@@ -910,6 +958,7 @@ export function initFileSync(): Promise<void> {
           await putCurrentDataToRemote(remoteTarget, epoch);
         } else {
           setDirty(false);
+          removeStorage(DELETED_LOCAL_KEY);
           emit({
             status: 'synced',
             storage: remoteTarget,

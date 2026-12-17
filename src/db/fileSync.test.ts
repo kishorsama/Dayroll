@@ -408,4 +408,81 @@ describe('multi-user cloud & local file sync client', () => {
     expect(localStorage.getItem('attendance_sync_last_user_id')).toBeNull();
     expect(localStorage.getItem('attendance_sync_stay_offline')).toBe('1');
   });
+
+  it('clears synced cache on 401 expiry when clean, and flags conflict before uploading deleted-account local data to another user', async () => {
+    localStorage.setItem('attendance_sync_last_user_id', 'u-alice');
+    localStorage.setItem('attendance_sync_remote_at', '2026-12-16T12:00:00.000Z');
+
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ authRequired: true, googleEnabled: false }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { initFileSync } = await import('./fileSync');
+    await initFileSync();
+
+    // Clean synced IndexedDB cache is wiped on 401 so next user cannot view it offline
+    expect(mockDb.clearAllLocalData).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('attendance_sync_last_user_id')).toBeNull();
+    expect(localStorage.getItem('attendance_sync_remote_at')).toBeNull();
+
+    // Simulate dirty offline edits present during 401 -> preserved until user signs in
+    vi.resetModules();
+    vi.clearAllMocks();
+    localStorage.setItem('attendance_sync_last_user_id', 'u-alice');
+    localStorage.setItem('attendance_sync_dirty', '1');
+    const modDirty = await import('./fileSync');
+    await modDirty.initFileSync();
+    expect(mockDb.clearAllLocalData).not.toHaveBeenCalled();
+
+    // Simulate deleteCloudAccount({ clearLocal: false }) followed by another user logging into an empty cloud account
+    vi.resetModules();
+    vi.clearAllMocks();
+    localStorage.clear();
+    mockDb.exportBackupData.mockResolvedValue(SAMPLE_BACKUP);
+    const fetchBobEmpty = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/delete-account') {
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (init?.method === 'PUT') {
+        return new Response(JSON.stringify({ ok: true, storage: 'cloud' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          exists: false,
+          storage: 'cloud',
+          user: USER_BOB,
+          googleEnabled: false,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchBobEmpty);
+
+    const modConflict = await import('./fileSync');
+    await modConflict.initFileSync();
+    await modConflict.deleteCloudAccount({ confirmation: 'DELETE', clearLocal: false });
+
+    fetchBobEmpty.mockClear();
+    vi.resetModules();
+    const modBob = await import('./fileSync');
+    await modBob.initFileSync();
+    // Must NOT have auto-PUT Alice's leftover local data to Bob's empty cloud account
+    expect(fetchBobEmpty).not.toHaveBeenCalledWith(
+      '/api/data',
+      expect.objectContaining({ method: 'PUT' })
+    );
+
+    await modBob.resolveSyncConflict('use-remote');
+    expect(mockDb.clearAllLocalData).toHaveBeenCalledTimes(1);
+  });
 });

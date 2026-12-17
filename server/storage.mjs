@@ -25,40 +25,57 @@ function sendJson(res, statusCode, body, onFinish) {
   res.end(json, onFinish);
 }
 
+function isMatchingLocalOrigin(rawUrl, host, expectedProtocol) {
+  if (!host) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.host.toLowerCase() === host.toLowerCase() &&
+      parsed.protocol === expectedProtocol
+    );
+  } catch {
+    return false;
+  }
+}
+
 function isSameOriginLocalRequest(req) {
+  const method = (req?.method || 'GET').toUpperCase();
+  const isSafe = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
   const headers = req?.headers;
-  if (!headers) return true;
+  if (!headers) return isSafe;
 
   const fetchSite = String(headers['sec-fetch-site'] || '').trim().toLowerCase();
   if (fetchSite === 'cross-site') {
     return false;
   }
 
-  const origin = headers.origin ? String(headers.origin).trim() : '';
   const host = headers.host ? String(headers.host).trim() : '';
-  if (origin && host) {
-    try {
-      return new URL(origin).host.toLowerCase() === host.toLowerCase();
-    } catch {
-      return false;
-    }
+  const origin = headers.origin ? String(headers.origin).trim() : '';
+  const expectedProtocol = req?.socket?.encrypted ? 'https:' : 'http:';
+
+  if (origin) {
+    return isMatchingLocalOrigin(origin, host, expectedProtocol);
   }
 
-  const method = (req.method || 'GET').toUpperCase();
-  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
-    if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none' && !origin) {
-      return false;
-    }
-    if (headers.referer && host) {
-      try {
-        return new URL(String(headers.referer)).host.toLowerCase() === host.toLowerCase();
-      } catch {
-        return false;
-      }
-    }
+  if (isSafe) {
+    return true;
   }
 
-  return true;
+  // Unsupported methods without explicit cross-origin headers fall through to 405
+  if (method !== 'PUT') {
+    return true;
+  }
+
+  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+    return false;
+  }
+
+  const referer = headers.referer ? String(headers.referer).trim() : '';
+  if (referer) {
+    return isMatchingLocalOrigin(referer, host, expectedProtocol);
+  }
+
+  return fetchSite === 'same-origin' && Boolean(host);
 }
 
 function readRequestBody(req) {
@@ -152,12 +169,12 @@ export function createAttendanceFileHandler(rootDir) {
 
     if (method === 'PUT') {
       const contentType = req?.headers?.['content-type'];
-      if (contentType !== undefined) {
-        const mediaType = String(contentType).split(';')[0].trim().toLowerCase();
-        if (mediaType !== 'application/json') {
-          sendJson(res, 415, { error: 'Content-Type must be application/json.' });
-          return;
-        }
+      const mediaType = contentType
+        ? String(contentType).split(';')[0].trim().toLowerCase()
+        : '';
+      if (mediaType !== 'application/json') {
+        sendJson(res, 415, { error: 'Content-Type must be application/json.' });
+        return;
       }
 
       let text;

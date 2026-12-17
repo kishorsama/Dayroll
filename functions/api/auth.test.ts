@@ -201,6 +201,13 @@ function createMockAuthD1(): D1DatabaseLike {
         attendanceTable = true;
         return { success: true };
       }
+      if (query.includes('DELETE FROM auth_sessions WHERE expires_at <= ?')) {
+        const [cutoff] = bound as [number];
+        for (const [sid, s] of sessions.entries()) {
+          if (s.expires_at <= cutoff) sessions.delete(sid);
+        }
+        return { success: true };
+      }
       if (query.includes('DELETE FROM auth_sessions WHERE user_id = ? AND expires_at <=')) {
         const [uid, cutoff] = bound as [string, number];
         for (const [sid, s] of sessions.entries()) {
@@ -231,18 +238,64 @@ function createMockAuthD1(): D1DatabaseLike {
         return { success: true };
       }
       if (query.includes('INSERT INTO auth_rate_limits')) {
-        const [key, attempts, windowStart, blockedUntil] = bound as [
+        const [
+          key,
+          nowSec,
+          immediateBlock,
+          ,
+          windowSeconds,
+          ,
+          ,
+          ,
+          ,
+          ,
+          ,
+          maxAttempts,
+          blockUntilOnTrigger,
+        ] = bound as [
           string,
           number,
           number,
           number,
+          number,
+          number,
+          number,
+          number,
+          number,
+          number,
+          number,
+          number,
+          number,
         ];
+        const existing = rateLimits.get(key);
+        let attempts = 1;
+        let windowStart = nowSec;
+        let blockedUntil = immediateBlock;
+        if (existing && nowSec - existing.window_start < windowSeconds) {
+          attempts = existing.attempts + 1;
+          windowStart = existing.window_start;
+          blockedUntil =
+            attempts >= maxAttempts
+              ? Math.max(existing.blocked_until, blockUntilOnTrigger)
+              : existing.blocked_until;
+        }
         rateLimits.set(key, {
           key,
           attempts,
           window_start: windowStart,
           blocked_until: blockedUntil,
         });
+        return { success: true };
+      }
+      if (
+        query.includes('DELETE FROM auth_rate_limits WHERE blocked_until <= ? AND window_start <= ?')
+      ) {
+        const [blockedCutoff, windowCutoff] = bound as [number, number];
+        for (const [k, row] of rateLimits.entries()) {
+          if (row.blocked_until <= blockedCutoff && row.window_start <= windowCutoff) {
+            rateLimits.delete(k);
+          }
+        }
         return { success: true };
       }
       if (query.includes('DELETE FROM auth_rate_limits WHERE key = ?')) {
@@ -410,9 +463,20 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     );
     expect(signupRes.status).toBe(201);
     const setCookie = signupRes.headers.get('set-cookie');
-    expect(setCookie).toContain('att_session=');
+    expect(setCookie).toContain('__Host-att_session=');
     expect(setCookie).toContain('HttpOnly');
     expect(setCookie).toContain('Secure');
+
+    // Session cookie payload must not leak PII (username, email, displayName)
+    const rawSessionVal = extractCookiePair(setCookie).split('=')[1];
+    const encodedPayload = rawSessionVal.split('.')[0];
+    const decodedPayload = JSON.parse(
+      Buffer.from(encodedPayload.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')
+    ) as Record<string, unknown>;
+    expect(decodedPayload).not.toHaveProperty('u');
+    expect(decodedPayload).not.toHaveProperty('e');
+    expect(decodedPayload).not.toHaveProperty('n');
+    expect(decodedPayload.typ).toBe('session');
 
     const signupJson = (await signupRes.json()) as {
       user: { id: string; username: string; displayName: string; hasPassword?: boolean };
@@ -941,6 +1005,7 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     expect(avatarRes.status).toBe(200);
     expect(avatarRes.headers.get('content-type')).toBe('image/png');
     expect(avatarRes.headers.get('cache-control')).toBe('private, max-age=86400');
+    expect(avatarRes.headers.get('vary')).toBe('Cookie');
     const returnedBytes = new Uint8Array(await avatarRes.arrayBuffer());
     expect(Array.from(returnedBytes)).toEqual(Array.from(tinyPng));
   });
@@ -1405,5 +1470,99 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
       env
     );
     expect(avatarAfter.status).toBe(401);
+  });
+
+  it('rate-limits signup 409 enumeration probes, enforces concurrent rate limits, and isolates token purposes', async () => {
+    const db = createMockAuthD1();
+    const env = {
+      DB: db,
+      AUTH_SECRET: TEST_SECRET,
+      GOOGLE_CLIENT_ID: 'client-id',
+      GOOGLE_CLIENT_SECRET: 'client-secret',
+    };
+
+    const first = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, 'CF-Connecting-IP': '198.51.100.77' },
+        body: JSON.stringify({ username: 'existinguser', password: 'password123' }),
+      }),
+      env
+    );
+    expect(first.status).toBe(201);
+
+    // 9 duplicate username probes consume remaining signup quota for this IP
+    for (let i = 0; i < 9; i += 1) {
+      const probe = await handleAuthRequest(
+        new Request('https://example.workers.dev/api/auth/signup', {
+          method: 'POST',
+          headers: { ...SAME_ORIGIN_HEADERS, 'CF-Connecting-IP': '198.51.100.77' },
+          body: JSON.stringify({ username: 'existinguser', password: 'password123' }),
+        }),
+        env
+      );
+      expect(probe.status).toBe(409);
+    }
+
+    const blockedSignup = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, 'CF-Connecting-IP': '198.51.100.77' },
+        body: JSON.stringify({ username: 'brandnewuser', password: 'password123' }),
+      }),
+      env
+    );
+    expect(blockedSignup.status).toBe(429);
+
+    // Concurrent bad logins must still hit the 10-attempt block atomically
+    await Promise.all(
+      Array.from({ length: 10 }, () =>
+        handleAuthRequest(
+          new Request('https://example.workers.dev/api/auth/login', {
+            method: 'POST',
+            headers: { ...SAME_ORIGIN_HEADERS, 'CF-Connecting-IP': '198.51.100.88' },
+            body: JSON.stringify({ username: 'existinguser', password: 'wrong-password' }),
+          }),
+          env
+        )
+      )
+    );
+    const blockedAfterBurst = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/login', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, 'CF-Connecting-IP': '198.51.100.88' },
+        body: JSON.stringify({ username: 'existinguser', password: 'password123' }),
+      }),
+      env
+    );
+    expect(blockedAfterBurst.status).toBe(429);
+
+    // OAuth state token cannot be replayed as a session cookie
+    const oauthStart = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/google'),
+      env
+    );
+    const oauthPair = extractCookiePair(oauthStart.headers.get('set-cookie'));
+    const oauthValue = oauthPair.split('=')[1];
+    const forgedMe = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/me', {
+        headers: { Cookie: `__Host-att_session=${oauthValue}` },
+      }),
+      env
+    );
+    expect(await forgedMe.json()).toMatchObject({ authenticated: false, user: null });
+
+    // Unmatched ?error= callback does not clear an active OAuth state cookie
+    const spuriousErrorCb = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/callback?error=fake_error', {
+        headers: { Cookie: oauthPair },
+      }),
+      env
+    );
+    expect(spuriousErrorCb.status).toBe(302);
+    expect(spuriousErrorCb.headers.get('location')).toBe(
+      'https://example.workers.dev/?auth_error=oauth_error'
+    );
+    expect(spuriousErrorCb.headers.get('set-cookie')).toBeNull();
   });
 });

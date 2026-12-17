@@ -852,12 +852,9 @@ export function CloudSyncModal({
         ) : fileSync.status === 'conflict' ? (
           <div className="space-y-3.5">
             <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-700/60 text-[13px] text-amber-950 dark:text-amber-100 leading-relaxed">
-              This browser has unsynced local changes, and your cloud copy was updated
-              elsewhere
               {fileSync.remoteUpdatedAt
-                ? ` (${formatTimestamp(null, fileSync.remoteUpdatedAt)})`
-                : ''}
-              . Choose which version to keep:
+                ? `This browser has unsynced local changes, and your cloud copy was updated elsewhere (${formatTimestamp(null, fileSync.remoteUpdatedAt)}). Choose which version to keep:`
+                : 'This browser already has local attendance data, while your cloud account is currently empty. Choose whether to upload the local data or start fresh:'}
             </div>
 
             {displayedError && (
@@ -884,7 +881,11 @@ export function CloudSyncModal({
                 className="w-full h-11 px-4 rounded-2xl border border-gcal-border bg-gcal-surface hover:bg-gcal-shell disabled:opacity-60 text-gcal-text text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
               >
                 <RefreshCw className="w-4 h-4" />
-                <span>Use cloud copy (discard offline edits)</span>
+                <span>
+                  {fileSync.remoteUpdatedAt
+                    ? 'Use cloud copy (discard offline edits)'
+                    : 'Use empty cloud workspace (discard local data)'}
+                </span>
               </button>
             </div>
           </div>
