@@ -130,7 +130,7 @@ export function TopBar({
   const { preference, isDark, setThemePreference, toggleTheme } = useTheme();
 
   return (
-    <header className="h-14 sm:h-16 px-2 sm:px-4 flex items-center justify-between gap-2 bg-gcal-shell shrink-0 select-none">
+    <header className="h-14 sm:h-16 px-1.5 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-2 bg-gcal-shell shrink-0 select-none">
       {/* Left cluster: Hamburger + Calendar Logo + Today + Arrows + Month Title */}
       <div className="flex-1 min-w-0 flex items-center gap-1 sm:gap-2.5 overflow-hidden">
         <button
@@ -139,7 +139,7 @@ export function TopBar({
           onClick={onToggleSidebar}
           aria-expanded={sidebarOpen}
           aria-label="Toggle sidebar"
-          className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors shrink-0"
+          className="relative w-8 h-8 sm:w-10 sm:h-10 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors shrink-0"
         >
           <Menu className="w-5 h-5" />
           {roomsBadgeCount > 0 && (
@@ -168,7 +168,7 @@ export function TopBar({
           type="button"
           onClick={onToday}
           title="Today (t)"
-          className="h-8 sm:h-9 px-2.5 sm:px-4 rounded-full border border-gcal-border dark:border-[#5f6368]/70 bg-transparent hover:bg-gcal-hover text-[12px] sm:text-[13px] font-medium text-gcal-text transition-colors shrink-0"
+          className="h-8 sm:h-9 px-2 sm:px-4 rounded-full border border-gcal-border dark:border-[#5f6368]/70 bg-transparent hover:bg-gcal-hover text-[12px] sm:text-[13px] font-medium text-gcal-text transition-colors shrink-0"
         >
           Today
         </button>
@@ -198,10 +198,10 @@ export function TopBar({
             <ChevronRight className="w-5 h-5" />
           </button>
 
-          <div className="flex-1 sm:flex-initial flex items-center justify-center sm:justify-start gap-2 min-w-0 sm:ml-1.5 px-1 sm:px-0">
+          <div className="flex-1 sm:flex-initial flex items-center justify-center sm:justify-start gap-2 min-w-0 sm:ml-1.5 px-0.5 sm:px-0">
             <h1
               key={titleTransition.transitionKey}
-              className={`text-[15px] sm:text-[19px] lg:text-[21px] font-normal text-gcal-text truncate ${
+              className={`text-[14px] sm:text-[19px] lg:text-[21px] font-normal text-gcal-text truncate ${
                 titleTransition.transitionKey > 0 ? 'animate-gcal-title-fade' : ''
               }`}
             >
@@ -235,20 +235,22 @@ export function TopBar({
             type="button"
             onClick={onOpenSyncModal}
             title="Sign in to sync your attendance across devices"
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-gcal-blueTint/60 text-gcal-blue border border-gcal-blue/25 text-[11px] font-medium hover:bg-gcal-blueTint transition-colors"
+            aria-label="Sign in"
+            className="inline-flex items-center justify-center gap-1.5 w-8 h-8 sm:w-auto sm:px-2.5 rounded-full bg-gcal-blueTint/60 text-gcal-blue border border-gcal-blue/25 text-[11px] font-medium hover:bg-gcal-blueTint transition-colors shrink-0"
           >
             <LogIn className="w-3.5 h-3.5 shrink-0" />
-            <span>Sign in</span>
+            <span className="hidden sm:inline">Sign in</span>
           </button>
         ) : fileSync.status === 'conflict' ? (
           <button
             type="button"
             onClick={onOpenSyncModal}
             title="Offline changes conflict with cloud — click to choose which to keep"
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700/60 text-[11px] font-medium hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
+            aria-label="Sync conflict"
+            className="inline-flex items-center justify-center gap-1.5 w-8 h-8 sm:w-auto sm:px-2.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700/60 text-[11px] font-medium hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors shrink-0"
           >
             <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>Sync conflict</span>
+            <span className="hidden sm:inline">Sync conflict</span>
           </button>
         ) : fileSync.status === 'error' ? (
           <button
@@ -439,7 +441,7 @@ export function TopBar({
             aria-selected={viewMode === 'grid'}
             aria-label="Timeline view"
             onClick={() => onChangeView('grid')}
-            className={`h-8 sm:h-9 px-2.5 lg:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors border-r border-gcal-border dark:border-[#5f6368]/70 ${
+            className={`h-8 sm:h-9 px-2 sm:px-2.5 lg:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors border-r border-gcal-border dark:border-[#5f6368]/70 ${
               viewMode === 'grid'
                 ? 'bg-gcal-selectedBg text-gcal-selectedText'
                 : 'text-gcal-textMuted hover:bg-gcal-hover'
@@ -461,7 +463,7 @@ export function TopBar({
             aria-selected={viewMode === 'month'}
             aria-label="Month view"
             onClick={() => onChangeView('month')}
-            className={`h-8 sm:h-9 px-2.5 lg:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors border-r border-gcal-border dark:border-[#5f6368]/70 ${
+            className={`h-8 sm:h-9 px-2 sm:px-2.5 lg:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors border-r border-gcal-border dark:border-[#5f6368]/70 ${
               viewMode === 'month'
                 ? 'bg-gcal-selectedBg text-gcal-selectedText'
                 : 'text-gcal-textMuted hover:bg-gcal-hover'
@@ -484,7 +486,7 @@ export function TopBar({
             aria-selected={viewMode === 'dashboard'}
             aria-label="Summary view"
             onClick={() => onChangeView('dashboard')}
-            className={`h-8 sm:h-9 px-2.5 lg:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors ${
+            className={`h-8 sm:h-9 px-2 sm:px-2.5 lg:px-3.5 flex items-center gap-1.5 text-[13px] font-medium transition-colors ${
               viewMode === 'dashboard'
                 ? 'bg-gcal-selectedBg text-gcal-selectedText'
                 : 'text-gcal-textMuted hover:bg-gcal-hover'

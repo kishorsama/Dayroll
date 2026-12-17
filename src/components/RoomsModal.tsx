@@ -1673,7 +1673,7 @@ export function RoomsModal({
               )}
 
               {/* Join or Create Room Card */}
-              <div className="p-4 rounded-2xl bg-gcal-surfaceAlt/70 border border-gcal-borderLight space-y-3">
+              <div className="p-3.5 sm:p-4 rounded-2xl bg-gcal-surfaceAlt/70 border border-gcal-borderLight space-y-3">
                 <div
                   role="tablist"
                   className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-gcal-shell border border-gcal-borderLight"
@@ -1686,7 +1686,7 @@ export function RoomsModal({
                       setLobbyAction('join');
                       setLocalError(null);
                     }}
-                    className={`h-8 rounded-lg text-[13px] font-medium transition-colors ${
+                    className={`h-9 sm:h-8 rounded-lg text-[13px] font-medium transition-colors ${
                       lobbyAction === 'join'
                         ? 'bg-gcal-surface text-gcal-text shadow-xs'
                         : 'text-gcal-textMuted hover:text-gcal-text'
@@ -1702,7 +1702,7 @@ export function RoomsModal({
                       setLobbyAction('create');
                       setLocalError(null);
                     }}
-                    className={`h-8 rounded-lg text-[13px] font-medium transition-colors ${
+                    className={`h-9 sm:h-8 rounded-lg text-[13px] font-medium transition-colors ${
                       lobbyAction === 'create'
                         ? 'bg-gcal-surface text-gcal-text shadow-xs'
                         : 'text-gcal-textMuted hover:text-gcal-text'
@@ -1714,39 +1714,39 @@ export function RoomsModal({
 
                 {lobbyAction === 'join' ? (
                   <form onSubmit={(e) => void handleJoinSubmit(e)} className="space-y-2.5">
-                    <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-2">
                       <input
                         type="text"
                         value={joinCode}
                         onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
                         placeholder="Enter room code (e.g. ABCD-EFGH)"
                         disabled={actionBusy}
-                        className="flex-1 h-10 px-3 rounded-xl border border-gcal-border bg-gcal-surface font-mono text-[13px] uppercase tracking-wider text-gcal-text focus:outline-none focus:border-gcal-blue"
+                        className="w-full sm:w-auto sm:flex-1 h-11 sm:h-10 px-3.5 sm:px-3 rounded-xl border border-gcal-border bg-gcal-surface font-mono text-[14px] sm:text-[13px] uppercase tracking-wider placeholder:font-sans placeholder:normal-case placeholder:tracking-normal placeholder:text-gcal-textSubtle text-gcal-text focus:outline-none focus:border-gcal-blue"
                       />
                       <button
                         type="submit"
                         disabled={actionBusy}
-                        className="h-10 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60"
+                        className="w-full sm:w-auto h-11 sm:h-10 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60"
                       >
                         <UserCheck className="w-4 h-4" />
                         <span>Request to join</span>
                       </button>
                     </div>
-                    <p className="text-[11px] text-gcal-textSubtle">
+                    <p className="text-[11px] leading-relaxed text-gcal-textSubtle">
                       Only the room creator can approve join requests. Once accepted, your
                       synced subjects and sessions are shared with room members.
                     </p>
                   </form>
                 ) : (
                   <form onSubmit={(e) => void handleCreateSubmit(e)} className="space-y-2.5">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-2">
                       <input
                         type="text"
                         value={createName}
                         onChange={(e) => setCreateName(e.target.value)}
                         placeholder="Room / club name (e.g. Sem 6 CSE-A)"
                         disabled={actionBusy}
-                        className="h-10 px-3 rounded-xl border border-gcal-border bg-gcal-surface text-[13px] text-gcal-text focus:outline-none focus:border-gcal-blue"
+                        className="w-full h-11 sm:h-10 px-3.5 sm:px-3 rounded-xl border border-gcal-border bg-gcal-surface text-[14px] sm:text-[13px] placeholder:text-gcal-textSubtle text-gcal-text focus:outline-none focus:border-gcal-blue"
                       />
                       <input
                         type="text"
@@ -1754,22 +1754,22 @@ export function RoomsModal({
                         onChange={(e) => setCreateDesc(e.target.value)}
                         placeholder="Short description (optional)"
                         disabled={actionBusy}
-                        className="h-10 px-3 rounded-xl border border-gcal-border bg-gcal-surface text-[13px] text-gcal-text focus:outline-none focus:border-gcal-blue"
+                        className="w-full h-11 sm:h-10 px-3.5 sm:px-3 rounded-xl border border-gcal-border bg-gcal-surface text-[14px] sm:text-[13px] placeholder:text-gcal-textSubtle text-gcal-text focus:outline-none focus:border-gcal-blue"
                       />
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-[11px] text-gcal-textSubtle">
-                        Generates an invite code. Accepted members can see each other&apos;s
-                        subjects &amp; timetable sessions.
-                      </p>
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
                       <button
                         type="submit"
                         disabled={actionBusy}
-                        className="h-9 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+                        className="w-full sm:w-auto sm:order-2 h-11 sm:h-9 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60"
                       >
                         <Plus className="w-4 h-4" />
                         <span>Create room</span>
                       </button>
+                      <p className="sm:order-1 text-[11px] leading-relaxed text-gcal-textSubtle">
+                        Generates an invite code. Accepted members can see each other&apos;s
+                        subjects &amp; timetable sessions.
+                      </p>
                     </div>
                   </form>
                 )}

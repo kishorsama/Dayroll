@@ -155,7 +155,7 @@ export function CloudSyncModal({
     setLocalError(null);
 
     if (!username.trim()) {
-      setLocalError('Please enter a username or email.');
+      setLocalError('Please enter a username.');
       return;
     }
 
@@ -693,7 +693,7 @@ export function CloudSyncModal({
                     type="text"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="e.g. Kishor"
+                    placeholder="e.g. James Bond"
                     autoComplete="name"
                     disabled={busy}
                     className="w-full h-10 px-3.5 rounded-xl border border-gcal-border bg-gcal-surface text-[14px] text-gcal-text focus:outline-none focus:border-gcal-blue focus:ring-2 focus:ring-gcal-blue/20"
@@ -706,7 +706,7 @@ export function CloudSyncModal({
                   htmlFor="cloud-sync-username"
                   className="block text-[12px] font-medium text-gcal-text mb-1"
                 >
-                  Username or email
+                  Username
                 </label>
                 <input
                   ref={usernameInputRef}
@@ -714,7 +714,7 @@ export function CloudSyncModal({
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="e.g. kishor or name@college.edu"
+                  placeholder="e.g. 007"
                   autoComplete="username"
                   disabled={busy}
                   className="w-full h-10 px-3.5 rounded-xl border border-gcal-border bg-gcal-surface text-[14px] text-gcal-text focus:outline-none focus:border-gcal-blue focus:ring-2 focus:ring-gcal-blue/20"
