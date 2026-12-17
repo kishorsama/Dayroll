@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  applyThemeToDocument,
+  DARK_THEME_COLOR,
   isValidThemePreference,
+  LIGHT_THEME_COLOR,
   readStoredThemePreference,
   resolveTheme,
   THEME_STORAGE_KEY,
@@ -31,6 +34,72 @@ describe('theme utilities', () => {
     expect(readStoredThemePreference(memStorage('light'))).toBe('light');
     expect(readStoredThemePreference(memStorage('invalid'))).toBe('system');
     expect(readStoredThemePreference(memStorage(null))).toBe('system');
+  });
+
+  it('updates all theme-color meta tags cleanly for system and manual overrides', () => {
+    const createMeta = (attrs: Record<string, string>) => ({
+      attrs: { ...attrs },
+      getAttribute(name: string) {
+        return this.attrs[name] ?? null;
+      },
+      setAttribute(name: string, val: string) {
+        this.attrs[name] = val;
+      },
+    });
+
+    const lightMeta = createMeta({
+      name: 'theme-color',
+      content: LIGHT_THEME_COLOR,
+      media: '(prefers-color-scheme: light)',
+    });
+    const darkMeta = createMeta({
+      name: 'theme-color',
+      content: DARK_THEME_COLOR,
+      media: '(prefers-color-scheme: dark)',
+    });
+    const schemeMeta = createMeta({
+      name: 'color-scheme',
+      content: 'light dark',
+    });
+    const classes = new Set<string>();
+    const fakeDocument = {
+      documentElement: {
+        classList: {
+          toggle(cls: string, force?: boolean) {
+            if (force) classes.add(cls);
+            else classes.delete(cls);
+            return force ?? false;
+          },
+        },
+        style: {
+          colorScheme: '',
+          backgroundColor: '',
+        },
+      },
+      querySelectorAll(selector: string) {
+        return selector === 'meta[name="theme-color"]' ? [lightMeta, darkMeta] : [];
+      },
+      querySelector(selector: string) {
+        return selector === 'meta[name="color-scheme"]' ? schemeMeta : null;
+      },
+    };
+
+    vi.stubGlobal('document', fakeDocument);
+    try {
+      applyThemeToDocument('light', 'light');
+      expect(lightMeta.attrs.content).toBe(LIGHT_THEME_COLOR);
+      expect(darkMeta.attrs.content).toBe(LIGHT_THEME_COLOR);
+      expect(schemeMeta.attrs.content).toBe('light');
+
+      applyThemeToDocument('dark', 'system');
+      expect(lightMeta.attrs.content).toBe(LIGHT_THEME_COLOR);
+      expect(darkMeta.attrs.content).toBe(DARK_THEME_COLOR);
+      expect(fakeDocument.documentElement.style.backgroundColor).toBe(DARK_THEME_COLOR);
+      expect(schemeMeta.attrs.content).toBe('dark');
+      expect(classes.has('dark')).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

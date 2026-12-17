@@ -44,21 +44,33 @@ export function getSystemPrefersDark(): boolean {
   return window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
-export function applyThemeToDocument(resolved: ResolvedTheme): void {
+export function applyThemeToDocument(
+  resolved: ResolvedTheme,
+  preference?: ThemePreference
+): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   root.classList.toggle('dark', resolved === 'dark');
   root.classList.toggle('light', resolved === 'light');
   root.style.colorScheme = resolved;
-  root.style.backgroundColor =
+  const themeColor =
     resolved === 'dark' ? DARK_THEME_COLOR : LIGHT_THEME_COLOR;
-  const themeMeta = document.querySelector('meta[name="theme-color"]');
-  if (themeMeta) {
-    themeMeta.setAttribute(
-      'content',
-      resolved === 'dark' ? DARK_THEME_COLOR : LIGHT_THEME_COLOR
-    );
-  }
+  root.style.backgroundColor = themeColor;
+  const themeMetas = document.querySelectorAll('meta[name="theme-color"]');
+  themeMetas.forEach((meta) => {
+    const media = meta.getAttribute('media');
+    if (preference === 'system' && media) {
+      if (media.includes('dark')) {
+        meta.setAttribute('content', DARK_THEME_COLOR);
+        return;
+      }
+      if (media.includes('light')) {
+        meta.setAttribute('content', LIGHT_THEME_COLOR);
+        return;
+      }
+    }
+    meta.setAttribute('content', themeColor);
+  });
   const schemeMeta = document.querySelector('meta[name="color-scheme"]');
   if (schemeMeta) {
     schemeMeta.setAttribute('content', resolved);
@@ -81,7 +93,7 @@ let listenersAttached = false;
 function refreshSnapshot(): void {
   const preference = readStoredThemePreference();
   const resolvedTheme = resolveTheme(preference, getSystemPrefersDark());
-  applyThemeToDocument(resolvedTheme);
+  applyThemeToDocument(resolvedTheme, preference);
   if (
     currentSnapshot.preference !== preference ||
     currentSnapshot.resolvedTheme !== resolvedTheme
@@ -96,7 +108,7 @@ function refreshSnapshot(): void {
 function ensureGlobalListeners(): void {
   if (listenersAttached || typeof window === 'undefined') return;
   listenersAttached = true;
-  applyThemeToDocument(currentSnapshot.resolvedTheme);
+  applyThemeToDocument(currentSnapshot.resolvedTheme, currentSnapshot.preference);
 
   if (typeof window.matchMedia === 'function') {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -129,7 +141,7 @@ export function setThemePreference(preference: ThemePreference): void {
   }
 
   const resolvedTheme = resolveTheme(preference, getSystemPrefersDark());
-  applyThemeToDocument(resolvedTheme);
+  applyThemeToDocument(resolvedTheme, preference);
   currentSnapshot = { preference, resolvedTheme };
   for (const listener of listeners) {
     listener();

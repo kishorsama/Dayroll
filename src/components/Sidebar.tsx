@@ -112,7 +112,7 @@ export function Sidebar({
   };
 
   const sidebarBody = (
-    <div className="w-[256px] h-full flex flex-col bg-gcal-shell px-3 pb-4 overflow-y-auto gcal-scroll select-none">
+    <div className="w-[256px] h-full flex flex-col bg-gcal-shell px-3 pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto gcal-scroll select-none">
       {/* Google Calendar "+ Create" M3 pill FAB */}
       <div className="pt-1 pb-4">
         <button
@@ -577,7 +577,7 @@ export function Sidebar({
           onClick={onCloseMobile}
           aria-hidden="true"
         />
-        <aside className="relative z-10 h-full bg-gcal-shell shadow-xl pt-2">
+        <aside className="relative z-10 h-full bg-gcal-shell shadow-xl pt-[max(0.5rem,env(safe-area-inset-top))]">
           {sidebarBody}
         </aside>
       </div>

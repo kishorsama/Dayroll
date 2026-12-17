@@ -41,8 +41,8 @@ export default defineConfig({
         name: 'Attendance Tracker',
         short_name: 'Attendance',
         description: 'Flexible horizontal calendar attendance tracker',
-        theme_color: '#f8fafd',
-        background_color: '#ffffff',
+        theme_color: '#131314',
+        background_color: '#131314',
         display: 'standalone',
         icons: [
           {
