@@ -54,6 +54,8 @@ interface MonthViewProps {
   onOpenWeekForDate: (date: Date) => void;
   onPrevPeriod?: () => void;
   onNextPeriod?: () => void;
+  onOverflowOpenChange?: (open: boolean) => void;
+  closeOverflowSignal?: number;
 }
 
 const MONTH_SHORT = [
@@ -90,6 +92,8 @@ export function MonthView({
   onOpenWeekForDate,
   onPrevPeriod,
   onNextPeriod,
+  onOverflowOpenChange,
+  closeOverflowSignal = 0,
 }: MonthViewProps) {
   const year = anchorDate.getFullYear();
   const month = anchorDate.getMonth();
@@ -157,6 +161,16 @@ export function MonthView({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [overflowDay]);
+
+  useEffect(() => {
+    onOverflowOpenChange?.(Boolean(overflowDay));
+  }, [overflowDay, onOverflowOpenChange]);
+
+  useEffect(() => {
+    if (closeOverflowSignal > 0) {
+      setOverflowDay(null);
+    }
+  }, [closeOverflowSignal]);
 
   const weeks = useMemo(
     () => getMonthGridWeeks(year, month, weekStartsOn),

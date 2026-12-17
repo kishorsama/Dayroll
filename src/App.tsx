@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { AppTourOverlay, type TourStep } from './components/AppTourOverlay';
 import { BackupModal } from './components/BackupModal';
@@ -78,6 +78,14 @@ import {
   type TourDemoRawState,
 } from './utils/tourDemo';
 import {
+  computeActiveBackLayers,
+  createBackNavController,
+  EXIT_BACK_GRACE_MS,
+  isStandaloneDisplayMode,
+  pushViewBackStack,
+  type BackLayer,
+} from './utils/mobileBackNav';
+import {
   addDays,
   computePointsAfterSessionUpdate,
   formatLocalDate,
@@ -116,7 +124,16 @@ export function App() {
   }, []);
 
   const [anchorDate, setAnchorDate] = useState<Date>(() => new Date());
-  const [viewMode, setViewMode] = useState<ViewMode>('grid');
+  const [navView, setNavView] = useState<{
+    mode: ViewMode;
+    backStack: Array<Exclude<ViewMode, 'grid'>>;
+  }>({ mode: 'grid', backStack: [] });
+  const viewMode = navView.mode;
+  const setViewMode = useCallback((nextMode: ViewMode) => {
+    setNavView((prev) => ({ ...prev, mode: nextMode }));
+  }, []);
+  const [monthOverflowOpen, setMonthOverflowOpen] = useState(false);
+  const [closeMonthOverflowSignal, setCloseMonthOverflowSignal] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
@@ -596,7 +613,11 @@ export function App() {
   const displaySlotTypeMap = tourDemoData ? tourDemoData.slotTypeMap : slotTypeMap;
 
   const handleChangeView = useCallback((nextView: ViewMode) => {
-    setViewMode(nextView);
+    setNavView((prev) => ({
+      mode: nextView,
+      backStack: pushViewBackStack(prev.backStack, nextView),
+    }));
+    setMonthOverflowOpen(false);
     setPopoverState(null);
     setDraftSelection(null);
   }, []);
@@ -1188,6 +1209,159 @@ export function App() {
     [anchorDate, displaySlotTypes]
   );
 
+  const handleDismissBackLayers = useCallback(
+    (layers: BackLayer[]) => {
+      let viewPopCount = 0;
+      for (const layer of layers) {
+        switch (layer) {
+          case 'popover':
+            setPopoverState(null);
+            setDraftSelection(null);
+            break;
+          case 'month-overflow':
+            setMonthOverflowOpen(false);
+            setCloseMonthOverflowSignal((n) => n + 1);
+            break;
+          case 'shortcuts':
+            setShortcutsOpen(false);
+            break;
+          case 'go-to-date':
+            setGoToDateOpen(false);
+            break;
+          case 'manage':
+            setManageState((s) => ({ ...s, open: false }));
+            break;
+          case 'cloud-sync':
+            setCloudSyncOpen(false);
+            break;
+          case 'backup':
+            setBackupOpen(false);
+            break;
+          case 'welcome':
+            dismissOnboarding();
+            break;
+          case 'tour':
+            closeTour();
+            break;
+          case 'sidebar':
+            setSidebarOpen(false);
+            break;
+          case 'view:month':
+          case 'view:dashboard':
+            viewPopCount += 1;
+            break;
+        }
+      }
+      if (viewPopCount > 0) {
+        setNavView((prev) => {
+          const nextStack = prev.backStack.slice(
+            0,
+            Math.max(0, prev.backStack.length - viewPopCount)
+          );
+          const nextMode: ViewMode =
+            nextStack.length > 0 ? nextStack[nextStack.length - 1] : 'grid';
+          return { mode: nextMode, backStack: nextStack };
+        });
+        setMonthOverflowOpen(false);
+        setPopoverState(null);
+        setDraftSelection(null);
+      }
+    },
+    [closeTour, dismissOnboarding]
+  );
+
+  const dismissBackLayersRef = useRef(handleDismissBackLayers);
+  dismissBackLayersRef.current = handleDismissBackLayers;
+
+  const showExitPromptRef = useRef(() => {
+    setUndoToast({
+      id: Date.now() + Math.random(),
+      message: 'Swipe or press back again to exit',
+      durationMs: EXIT_BACK_GRACE_MS,
+    });
+  });
+
+  const backNavControllerRef = useRef<ReturnType<typeof createBackNavController> | null>(
+    null
+  );
+  if (typeof window !== 'undefined' && !backNavControllerRef.current) {
+    backNavControllerRef.current = createBackNavController({
+      history: window.history,
+      onDismissLayers: (layers) => dismissBackLayersRef.current(layers),
+      onExitPrompt: () => showExitPromptRef.current(),
+    });
+  }
+
+  useEffect(() => {
+    const controller = backNavControllerRef.current;
+    if (!controller || typeof window === 'undefined') return;
+
+    const onPopState = (ev: PopStateEvent) => {
+      controller.handlePopState(ev.state);
+    };
+    const onUserInteract = () => {
+      controller.noteUserInteraction();
+    };
+
+    window.addEventListener('popstate', onPopState);
+    const interactionEvents = ['click', 'touchend', 'pointerup', 'keydown'] as const;
+    for (const eventName of interactionEvents) {
+      window.addEventListener(eventName, onUserInteract, {
+        capture: true,
+        passive: true,
+      });
+    }
+
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      for (const eventName of interactionEvents) {
+        window.removeEventListener(eventName, onUserInteract, { capture: true });
+      }
+    };
+  }, []);
+
+  const activeBackLayers = useMemo(
+    () =>
+      computeActiveBackLayers({
+        viewBackStack: navView.backStack,
+        sidebarDrawerOpen: isDrawerLayout && sidebarOpen && !tourState.open,
+        tourOpen: tourState.open,
+        welcomeOpen,
+        backupOpen,
+        cloudSyncOpen,
+        manageOpen: manageState.open,
+        goToDateOpen,
+        shortcutsOpen,
+        monthOverflowOpen: viewMode === 'month' && monthOverflowOpen,
+        popoverOpen: Boolean(popoverState),
+      }),
+    [
+      backupOpen,
+      cloudSyncOpen,
+      goToDateOpen,
+      isDrawerLayout,
+      manageState.open,
+      monthOverflowOpen,
+      navView.backStack,
+      popoverState,
+      shortcutsOpen,
+      sidebarOpen,
+      tourState.open,
+      viewMode,
+      welcomeOpen,
+    ]
+  );
+
+  const exitGuardEnabled =
+    isDrawerLayout || isCoarsePointer || isStandaloneDisplayMode();
+
+  useLayoutEffect(() => {
+    backNavControllerRef.current?.sync({
+      activeLayers: activeBackLayers,
+      exitGuardEnabled,
+    });
+  }, [activeBackLayers, exitGuardEnabled]);
+
   // Google Calendar-style keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1211,7 +1385,7 @@ export function App() {
       const action = resolveGlobalShortcut(e, {
         isEditableTarget: isEditableEventTarget(e.target),
         hasOpenModalOrPopover,
-        hasActiveUndo: Boolean(undoToast),
+        hasActiveUndo: Boolean(undoToast?.onUndo),
         hasFocusedSession: Boolean(focusedSession),
       });
 
@@ -1258,7 +1432,7 @@ export function App() {
           break;
 
         case 'UNDO':
-          if (undoToast) {
+          if (undoToast?.onUndo) {
             e.preventDefault();
             const undoFn = undoToast.onUndo;
             setUndoToast(null);
@@ -1438,7 +1612,7 @@ export function App() {
             setDraftSelection(null);
             setAnchorDate(d);
             if (viewMode === 'dashboard') {
-              setViewMode('grid');
+              handleChangeView('grid');
             }
           }}
           onQuickCreate={() => openQuickCreate(todayStr)}
@@ -1518,6 +1692,8 @@ export function App() {
               }}
               onPrevPeriod={handlePrevPeriod}
               onNextPeriod={handleNextPeriod}
+              onOverflowOpenChange={setMonthOverflowOpen}
+              closeOverflowSignal={closeMonthOverflowSignal}
             />
           ) : (
             <DashboardView
