@@ -9,6 +9,7 @@ import {
   Cloud,
   Compass,
   DatabaseBackup,
+  Download,
   HardDrive,
   HelpCircle,
   Loader2,
@@ -50,6 +51,8 @@ interface TopBarProps {
   onOpenTour: () => void;
   onRetryFileSync: () => void;
   onOpenSyncModal: () => void;
+  showInstallAction?: boolean;
+  onInstallApp?: () => void;
 }
 
 const MONTH_SHORT = [
@@ -100,6 +103,8 @@ export function TopBar({
   onOpenTour,
   onRetryFileSync,
   onOpenSyncModal,
+  showInstallAction = false,
+  onInstallApp,
 }: TopBarProps) {
   const weekNum = weekDates[3] ? getISOWeekNumber(weekDates[3]) : getISOWeekNumber(todayDate);
   const isMonth = viewMode === 'month';
@@ -340,6 +345,19 @@ export function TopBar({
         >
           {isDark ? <Sun className="w-[18px] h-[18px]" /> : <Moon className="w-[18px] h-[18px]" />}
         </button>
+
+        {showInstallAction && onInstallApp && (
+          <button
+            type="button"
+            onClick={onInstallApp}
+            title="Install Dayroll app"
+            aria-label="Install Dayroll app"
+            className="hidden lg:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-gcal-blueTint/65 hover:bg-gcal-blueTint text-gcal-blue text-[12px] font-medium transition-colors shrink-0"
+          >
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span>Install</span>
+          </button>
+        )}
 
         <button
           type="button"

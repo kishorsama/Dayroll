@@ -7,6 +7,7 @@ import {
   Cloud,
   Compass,
   DatabaseBackup,
+  Download,
   HelpCircle,
   Monitor,
   Moon,
@@ -61,6 +62,9 @@ interface SidebarProps {
   onOpenSyncModal: () => void;
   onApplyStarterSubjects: () => Promise<void>;
   onApplyStarterStatuses: () => Promise<void>;
+  canInstallApp?: boolean;
+  hasNativeInstallPrompt?: boolean;
+  onInstallApp?: () => void;
 }
 
 export function Sidebar({
@@ -91,6 +95,9 @@ export function Sidebar({
   onOpenSyncModal,
   onApplyStarterSubjects,
   onApplyStarterStatuses,
+  canInstallApp = false,
+  hasNativeInstallPrompt = false,
+  onInstallApp,
 }: SidebarProps) {
   const [subjectsExpanded, setSubjectsExpanded] = useState(true);
   const [statusesExpanded, setStatusesExpanded] = useState(true);
@@ -569,29 +576,57 @@ export function Sidebar({
         )}
       </div>
 
-      {/* Subtle legal footer */}
-      <div className="mt-auto pt-4 px-2 flex items-center gap-2 text-[11px] text-gcal-textSubtle">
-        <a
-          href="/privacy"
-          onClick={(e) => {
-            onCloseMobile();
-            handleInternalLinkClick(e, '/privacy');
-          }}
-          className="hover:text-gcal-blue hover:underline transition-colors"
-        >
-          Privacy Policy
-        </a>
-        <span aria-hidden="true">·</span>
-        <a
-          href="/terms"
-          onClick={(e) => {
-            onCloseMobile();
-            handleInternalLinkClick(e, '/terms');
-          }}
-          className="hover:text-gcal-blue hover:underline transition-colors"
-        >
-          Terms
-        </a>
+      {/* Install prompt + subtle legal footer */}
+      <div className="mt-auto pt-4 space-y-2.5">
+        {canInstallApp && onInstallApp && (
+          <button
+            type="button"
+            onClick={() => {
+              onCloseMobile();
+              onInstallApp();
+            }}
+            className="w-full px-3 py-2.5 rounded-xl bg-gcal-blueTint/55 hover:bg-gcal-blueTint border border-gcal-blue/20 flex items-center gap-2.5 text-left transition-colors"
+          >
+            <span className="w-7 h-7 rounded-lg bg-gcal-surface border border-gcal-borderLight p-1 flex items-center justify-center shrink-0">
+              <img src="/icon.svg" alt="" className="w-full h-full" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-[12px] font-medium text-gcal-blue leading-tight">
+                Install Dayroll app
+              </div>
+              <div className="text-[11px] text-gcal-textSubtle leading-tight truncate mt-0.5">
+                {hasNativeInstallPrompt
+                  ? 'Offline & full-screen ready'
+                  : 'Add to home screen'}
+              </div>
+            </div>
+            <Download className="w-3.5 h-3.5 text-gcal-blue shrink-0" />
+          </button>
+        )}
+
+        <div className="px-2 flex items-center gap-2 text-[11px] text-gcal-textSubtle">
+          <a
+            href="/privacy"
+            onClick={(e) => {
+              onCloseMobile();
+              handleInternalLinkClick(e, '/privacy');
+            }}
+            className="hover:text-gcal-blue hover:underline transition-colors"
+          >
+            Privacy Policy
+          </a>
+          <span aria-hidden="true">·</span>
+          <a
+            href="/terms"
+            onClick={(e) => {
+              onCloseMobile();
+              handleInternalLinkClick(e, '/terms');
+            }}
+            className="hover:text-gcal-blue hover:underline transition-colors"
+          >
+            Terms
+          </a>
+        </div>
       </div>
     </div>
   );

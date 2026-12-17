@@ -13,13 +13,21 @@ import {
  * Prompts the user when a new PWA build finishes installing in the background
  * and checks for updates whenever the app returns to the foreground.
  */
-export function PwaUpdateBanner() {
+export function PwaUpdateBanner({
+  onUpdateAvailableChange,
+}: {
+  onUpdateAvailableChange?: (available: boolean) => void;
+} = {}) {
   const registrationRef = useRef<SwRegistrationLike | null>(null);
   const waitingWorkerRef = useRef<SwWorkerLike | null>(null);
   const lastCheckedAtRef = useRef(0);
   const userRequestedUpdateRef = useRef(false);
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [updating, setUpdating] = useState(false);
+
+  useEffect(() => {
+    onUpdateAvailableChange?.(updateAvailable);
+  }, [onUpdateAvailableChange, updateAvailable]);
 
   useEffect(() => {
     if (!import.meta.env.PROD || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {

@@ -8,6 +8,7 @@ export type BackLayer =
   | 'sidebar'
   | 'tour'
   | 'welcome'
+  | 'pwa-install'
   | 'backup'
   | 'cloud-sync'
   | 'manage'
@@ -21,6 +22,7 @@ export interface ActiveBackLayersInput {
   sidebarDrawerOpen: boolean;
   tourOpen: boolean;
   welcomeOpen: boolean;
+  pwaInstallOpen?: boolean;
   backupOpen: boolean;
   cloudSyncOpen: boolean;
   manageOpen: boolean;
@@ -41,6 +43,7 @@ export function computeActiveBackLayers(input: ActiveBackLayersInput): BackLayer
   if (input.sidebarDrawerOpen) layers.push('sidebar');
   if (input.tourOpen) layers.push('tour');
   if (input.welcomeOpen) layers.push('welcome');
+  if (input.pwaInstallOpen) layers.push('pwa-install');
   if (input.backupOpen) layers.push('backup');
   if (input.cloudSyncOpen) layers.push('cloud-sync');
   if (input.manageOpen) layers.push('manage');

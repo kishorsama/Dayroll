@@ -15,6 +15,8 @@ import {
 import { ManageModal, type ManageTab } from './components/ManageModal';
 import { MonthView } from './components/MonthView';
 import { OnboardingWelcomeCard } from './components/OnboardingWelcomeCard';
+import { PwaInstallBanner } from './components/PwaInstallBanner';
+import { PwaInstallModal } from './components/PwaInstallModal';
 import { PwaUpdateBanner } from './components/PwaUpdateBanner';
 import { SessionPopover, type SessionPopoverState } from './components/SessionPopover';
 import { ShortcutsModal } from './components/ShortcutsModal';
@@ -81,6 +83,7 @@ import {
   APP_NAVIGATE_EVENT,
   hasDeleteAccountIntent,
 } from './utils/appRoute';
+import { usePwaInstall } from './utils/pwaInstall';
 import {
   computeActiveBackLayers,
   createBackNavController,
@@ -202,7 +205,11 @@ export function App() {
   });
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [goToDateOpen, setGoToDateOpen] = useState(false);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
+  const [updateBannerVisible, setUpdateBannerVisible] = useState(false);
   const [undoToast, setUndoToast] = useState<UndoToastItem | null>(null);
+  const pwaInstall = usePwaInstall();
+  const prevPwaInstalledRef = useRef(pwaInstall.installedInSession);
   const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() =>
     readOnboardingDismissed()
   );
@@ -266,7 +273,31 @@ export function App() {
     setUndoToast({ id: Date.now() + Math.random(), message, onUndo });
   }, []);
 
+  const showInfoToast = useCallback((message: string) => {
+    setUndoToast({ id: Date.now() + Math.random(), message });
+  }, []);
+
   const dismissUndo = useCallback(() => setUndoToast(null), []);
+
+  useEffect(() => {
+    if (!prevPwaInstalledRef.current && pwaInstall.installedInSession) {
+      setInstallModalOpen(false);
+      showInfoToast('Dayroll installed — launch anytime from your home screen or apps');
+    }
+    prevPwaInstalledRef.current = pwaInstall.installedInSession;
+  }, [pwaInstall.installedInSession, showInfoToast]);
+
+  const handleInstallAppClick = useCallback(() => {
+    if (pwaInstall.hasNativePrompt) {
+      void pwaInstall.triggerNativeInstallPrompt().then((outcome) => {
+        if (outcome === 'unavailable') {
+          setInstallModalOpen(true);
+        }
+      });
+      return;
+    }
+    setInstallModalOpen(true);
+  }, [pwaInstall]);
 
   const dismissOnboarding = useCallback(() => {
     writeOnboardingDismissed(true);
@@ -288,6 +319,7 @@ export function App() {
       cloudSyncOpen ||
       shortcutsOpen ||
       goToDateOpen ||
+      installModalOpen ||
       tourState.open
   );
 
@@ -1283,6 +1315,9 @@ export function App() {
           case 'backup':
             setBackupOpen(false);
             break;
+          case 'pwa-install':
+            setInstallModalOpen(false);
+            break;
           case 'welcome':
             dismissOnboarding();
             break;
@@ -1373,6 +1408,7 @@ export function App() {
         sidebarDrawerOpen: isDrawerLayout && sidebarOpen && !tourState.open,
         tourOpen: tourState.open,
         welcomeOpen,
+        pwaInstallOpen: installModalOpen,
         backupOpen,
         cloudSyncOpen,
         manageOpen: manageState.open,
@@ -1385,6 +1421,7 @@ export function App() {
       backupOpen,
       cloudSyncOpen,
       goToDateOpen,
+      installModalOpen,
       isDrawerLayout,
       manageState.open,
       monthOverflowOpen,
@@ -1424,6 +1461,7 @@ export function App() {
           cloudSyncOpen ||
           shortcutsOpen ||
           goToDateOpen ||
+          installModalOpen ||
           welcomeOpen ||
           tourState.open
       );
@@ -1459,6 +1497,9 @@ export function App() {
           } else if (backupOpen) {
             e.preventDefault();
             setBackupOpen(false);
+          } else if (installModalOpen) {
+            e.preventDefault();
+            setInstallModalOpen(false);
           } else if (tourState.open) {
             e.preventDefault();
             closeTour();
@@ -1591,6 +1632,7 @@ export function App() {
     handleNextPeriod,
     handlePrevPeriod,
     handleToday,
+    installModalOpen,
     isTourActive,
     manageState.open,
     openQuickCreate,
@@ -1637,6 +1679,12 @@ export function App() {
           setCloudSyncIntent('default');
           setCloudSyncOpen(true);
         }}
+        showInstallAction={
+          pwaInstall.hasNativePrompt &&
+          !pwaInstall.isStandalone &&
+          !pwaInstall.installedInSession
+        }
+        onInstallApp={handleInstallAppClick}
       />
 
       <div className="flex-1 min-h-0 flex gap-0 lg:gap-2 px-2 sm:px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
@@ -1692,6 +1740,9 @@ export function App() {
           onApplyStarterStatuses={async () => {
             await handleApplyStarterStatuses();
           }}
+          canInstallApp={pwaInstall.canManualInstall}
+          hasNativeInstallPrompt={pwaInstall.hasNativePrompt}
+          onInstallApp={handleInstallAppClick}
         />
 
         <main className="flex-1 min-w-0 min-h-0 flex flex-col">
@@ -2129,6 +2180,7 @@ export function App() {
         onApplyStarterStatuses={async () => {
           await handleApplyStarterStatuses();
         }}
+        onOpenInstallGuide={() => setInstallModalOpen(true)}
       />
 
       {/* JSON & CSV Backup Modal */}
@@ -2199,11 +2251,35 @@ export function App() {
         onComplete={handleCompleteTour}
       />
 
+      {/* PWA Install Guide Modal (iOS / manual browser steps + 1-click native trigger) */}
+      <PwaInstallModal
+        open={installModalOpen}
+        onClose={() => setInstallModalOpen(false)}
+        onInstalled={() => {
+          setInstallModalOpen(false);
+        }}
+      />
+
       {/* Google Calendar-style bottom Undo snackbar */}
       <UndoSnackbar item={undoToast} onDismiss={dismissUndo} />
 
+      {/* PWA Install Notification Banner (non-blocking, defers to overlays & update banner) */}
+      <PwaInstallBanner
+        suppressed={
+          hasBlockingOverlay ||
+          welcomeOpen ||
+          !isAttendanceLoaded ||
+          fileSync.status === 'checking' ||
+          (isDrawerLayout && sidebarOpen) ||
+          Boolean(undoToast) ||
+          updateBannerVisible
+        }
+        onOpenInstallGuide={() => setInstallModalOpen(true)}
+        onInstalled={() => {}}
+      />
+
       {/* PWA new-version prompt ("Update available -> Update now") */}
-      <PwaUpdateBanner />
+      <PwaUpdateBanner onUpdateAvailableChange={setUpdateBannerVisible} />
     </div>
   );
 }
