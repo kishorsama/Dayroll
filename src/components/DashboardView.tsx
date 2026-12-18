@@ -2,6 +2,7 @@ import {
   Calendar,
   CalendarOff,
   CheckCircle2,
+  ChevronRight,
   LayoutTemplate,
   Plus,
   RotateCcw,
@@ -32,6 +33,7 @@ interface DashboardViewProps {
   semesterSummaries: SemesterSummaryItem[];
   onSelectSemester: (semesterId: string | null) => void | Promise<void>;
   onOpenManageSemesters: () => void;
+  onSelectSubject?: (subject: Subject) => void;
   onRequestDisableSubject: (subject: Subject) => void;
   onEnableSubject: (subject: Subject) => Promise<void>;
   onOpenManageSubjects: () => void;
@@ -50,6 +52,7 @@ export function DashboardView({
   semesterSummaries,
   onSelectSemester,
   onOpenManageSemesters,
+  onSelectSubject,
   onRequestDisableSubject,
   onEnableSubject,
   onOpenManageSubjects,
@@ -429,10 +432,34 @@ export function DashboardView({
                 return (
                   <div
                     key={subject.id}
-                    className={`rounded-2xl border p-4 transition-colors ${
+                    role={onSelectSubject ? 'button' : undefined}
+                    tabIndex={onSelectSubject ? 0 : undefined}
+                    onClick={
+                      onSelectSubject ? () => onSelectSubject(subject) : undefined
+                    }
+                    onKeyDown={
+                      onSelectSubject
+                        ? (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onSelectSubject(subject);
+                            }
+                          }
+                        : undefined
+                    }
+                    aria-label={
+                      onSelectSubject
+                        ? `View ${subject.name} attendance details`
+                        : undefined
+                    }
+                    className={`group rounded-2xl border p-4 transition-colors ${
+                      onSelectSubject
+                        ? 'cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-gcal-blue/50 '
+                        : ''
+                    }${
                       isDisabled
-                        ? 'bg-gcal-shell/80 border-gcal-borderLight'
-                        : 'bg-gcal-surface border-gcal-border'
+                        ? 'bg-gcal-shell/80 border-gcal-borderLight hover:border-gcal-border'
+                        : 'bg-gcal-surface border-gcal-border hover:border-gcal-blue/50 hover:bg-gcal-shell/40'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-3">
@@ -530,23 +557,36 @@ export function DashboardView({
                         )}
                       </span>
 
-                      {isDisabled ? (
-                        <button
-                          type="button"
-                          onClick={() => void onEnableSubject(subject)}
-                          className="h-7 px-3 rounded-full bg-gcal-blueTint text-gcal-blue text-[12px] font-medium inline-flex items-center gap-1 hover:bg-gcal-blueTint/80"
-                        >
-                          <RotateCcw className="w-3 h-3" /> Re-enable
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => onRequestDisableSubject(subject)}
-                          className="h-7 px-3 rounded-full border border-gcal-border text-[12px] text-gcal-textMuted hover:bg-gcal-surfaceAlt"
-                        >
-                          Disable
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isDisabled ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onEnableSubject(subject);
+                            }}
+                            onKeyDown={(e) => e.stopPropagation()}
+                            className="h-7 px-3 rounded-full bg-gcal-blueTint text-gcal-blue text-[12px] font-medium inline-flex items-center gap-1 hover:bg-gcal-blueTint/80"
+                          >
+                            <RotateCcw className="w-3 h-3" /> Re-enable
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onRequestDisableSubject(subject);
+                            }}
+                            onKeyDown={(e) => e.stopPropagation()}
+                            className="h-7 px-3 rounded-full border border-gcal-border text-[12px] text-gcal-textMuted hover:bg-gcal-surfaceAlt"
+                          >
+                            Disable
+                          </button>
+                        )}
+                        {onSelectSubject && (
+                          <ChevronRight className="w-4 h-4 text-gcal-textSubtle group-hover:text-gcal-blue transition-colors" />
+                        )}
+                      </div>
                     </div>
                   </div>
                 );

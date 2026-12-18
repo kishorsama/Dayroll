@@ -24,6 +24,7 @@ import { RoomsModal } from './components/RoomsModal';
 import { SessionPopover, type SessionPopoverState } from './components/SessionPopover';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar } from './components/Sidebar';
+import { SubjectDetailModal } from './components/SubjectDetailModal';
 import {
   SuggestionOverlapModal,
   type OverlapResolutionChoice,
@@ -80,6 +81,7 @@ import type {
   ViewMode,
 } from './types';
 import {
+  filterSessionsBySemester,
   filterSubjectsBySemester,
   findPendingStatus,
   isDateInSemester,
@@ -245,6 +247,9 @@ export function App() {
   });
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [goToDateOpen, setGoToDateOpen] = useState(false);
+  const [selectedSummarySubjectId, setSelectedSummarySubjectId] = useState<string | null>(
+    null
+  );
   const [installModalOpen, setInstallModalOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [updateBannerVisible, setUpdateBannerVisible] = useState(false);
@@ -1015,6 +1020,28 @@ export function App() {
     return counts;
   }, [displaySessions]);
 
+  const displayScopedSessions = useMemo(
+    () => filterSessionsBySemester(displaySessions, displayActiveSemester),
+    [displaySessions, displayActiveSemester]
+  );
+
+  const selectedSummarySubject = useMemo(() => {
+    if (viewMode !== 'dashboard' || !selectedSummarySubjectId) return null;
+    return (
+      displaySummary.subjectMap.get(selectedSummarySubjectId)?.subject ??
+      displayVisibleSubjects.find((s) => s.id === selectedSummarySubjectId) ??
+      null
+    );
+  }, [viewMode, selectedSummarySubjectId, displaySummary, displayVisibleSubjects]);
+
+  const selectedSummaryStats = useMemo(
+    () =>
+      selectedSummarySubject
+        ? displaySummary.subjectMap.get(selectedSummarySubject.id) ?? null
+        : null,
+    [selectedSummarySubject, displaySummary]
+  );
+
   const handleChangeView = useCallback((nextView: ViewMode) => {
     setNavView((prev) => ({
       mode: nextView,
@@ -1024,6 +1051,9 @@ export function App() {
     setPopoverState(null);
     setSuggestionPopoverState(null);
     setDraftSelection(null);
+    if (nextView !== 'dashboard') {
+      setSelectedSummarySubjectId(null);
+    }
   }, []);
 
   const handleToday = useCallback(() => {
@@ -1678,7 +1708,7 @@ export function App() {
   );
 
   const openQuickCreate = useCallback(
-    (targetDateStr = formatLocalDate(anchorDate)) => {
+    (targetDateStr = formatLocalDate(anchorDate), prefillSubjectId?: string) => {
       const firstSlot = displaySlotTypes[0];
       const start_time = firstSlot ? firstSlot.start_time : '09:00';
       const end_time = firstSlot ? firstSlot.end_time : '10:00';
@@ -1689,6 +1719,7 @@ export function App() {
         start_time,
         end_time,
         slot_type_id: firstSlot?.id ?? null,
+        subject_id: prefillSubjectId,
         anchorRect: {
           left: typeof window !== 'undefined' ? Math.min(280, window.innerWidth / 2) : 200,
           top: 96,
@@ -1718,6 +1749,9 @@ export function App() {
           case 'month-overflow':
             setMonthOverflowOpen(false);
             setCloseMonthOverflowSignal((n) => n + 1);
+            break;
+          case 'subject-detail':
+            setSelectedSummarySubjectId(null);
             break;
           case 'shortcuts':
             setShortcutsOpen(false);
@@ -1775,6 +1809,7 @@ export function App() {
           return { mode: nextMode, backStack: nextStack };
         });
         setMonthOverflowOpen(false);
+        setSelectedSummarySubjectId(null);
         setPopoverState(null);
         setDraftSelection(null);
       }
@@ -1848,6 +1883,7 @@ export function App() {
         goToDateOpen,
         shortcutsOpen,
         monthOverflowOpen: viewMode === 'month' && monthOverflowOpen,
+        subjectDetailOpen: Boolean(selectedSummarySubject),
         suggestionPopoverOpen: Boolean(suggestionPopoverState),
         suggestionOverlapOpen: Boolean(suggestionOverlapState),
         popoverOpen: Boolean(popoverState),
@@ -1864,6 +1900,7 @@ export function App() {
       navView.backStack,
       popoverState,
       roomsOpen,
+      selectedSummarySubject,
       shortcutsOpen,
       sidebarOpen,
       suggestionOverlapState,
@@ -1897,6 +1934,7 @@ export function App() {
         popoverState ||
           suggestionPopoverState ||
           suggestionOverlapState ||
+          Boolean(selectedSummarySubject) ||
           roomsOpen ||
           manageState.open ||
           backupOpen ||
@@ -1930,6 +1968,9 @@ export function App() {
           } else if (suggestionPopoverState) {
             e.preventDefault();
             setSuggestionPopoverState(null);
+          } else if (selectedSummarySubject) {
+            e.preventDefault();
+            setSelectedSummarySubjectId(null);
           } else if (roomsOpen) {
             e.preventDefault();
             setRoomsOpen(false);
@@ -2094,6 +2135,7 @@ export function App() {
     manageState.open,
     openQuickCreate,
     popoverState,
+    selectedSummarySubject,
     shortcutsOpen,
     showUndo,
     tourState.open,
@@ -2331,6 +2373,7 @@ export function App() {
               onOpenManageSemesters={() =>
                 setManageState({ open: true, tab: 'semesters' })
               }
+              onSelectSubject={(subj) => setSelectedSummarySubjectId(subj.id)}
               onRequestDisableSubject={(subj) => void handleDisableSubject(subj)}
               onEnableSubject={handleEnableSubject}
               onOpenManageSubjects={() =>
@@ -2364,6 +2407,38 @@ export function App() {
           <Plus className="w-6 h-6" />
         </button>
       )}
+
+      {/* Subject Detail Modal (Summary drill-down) */}
+      <SubjectDetailModal
+        subject={selectedSummarySubject}
+        summaryStats={selectedSummaryStats}
+        sessions={displayScopedSessions}
+        statuses={displayStatuses}
+        slotTypes={displaySlotTypes}
+        todayStr={todayStr}
+        targetPercentage={displaySettings.target_percentage}
+        activeSemester={displayActiveSemester}
+        onClose={() => setSelectedSummarySubjectId(null)}
+        onLogSession={(subj) => {
+          const targetDate =
+            displayActiveSemester && !isDateInSemester(todayStr, displayActiveSemester)
+              ? todayStr < displayActiveSemester.start_date
+                ? displayActiveSemester.start_date
+                : displayActiveSemester.end_date
+              : todayStr;
+          openQuickCreate(targetDate, subj.id);
+        }}
+        onEditSession={(session, anchorRect) => {
+          handleRequestEdit({ session, anchorRect });
+        }}
+        onJumpToDate={(dateStr) => {
+          setSelectedSummarySubjectId(null);
+          setAnchorDate(parseLocalDate(dateStr));
+          handleChangeView('grid');
+        }}
+        onRequestDisableSubject={(subj) => void handleDisableSubject(subj)}
+        onEnableSubject={handleEnableSubject}
+      />
 
       {/* Anchored Google Calendar-style Session Create/Edit Popover */}
       <SessionPopover

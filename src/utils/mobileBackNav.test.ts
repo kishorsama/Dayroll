@@ -62,6 +62,7 @@ describe('mobileBackNav utilities', () => {
       goToDateOpen: true,
       shortcutsOpen: true,
       monthOverflowOpen: true,
+      subjectDetailOpen: true,
       popoverOpen: true,
     });
 
@@ -78,6 +79,7 @@ describe('mobileBackNav utilities', () => {
       'go-to-date',
       'shortcuts',
       'month-overflow',
+      'subject-detail',
       'popover',
     ]);
   });

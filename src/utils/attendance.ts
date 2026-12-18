@@ -1,4 +1,4 @@
-import type { Semester, Session, Status, StatusCategory, Subject } from '../types';
+import type { Semester, Session, SlotType, Status, StatusCategory, Subject } from '../types';
 
 export interface SubjectStats {
   subject: Subject;
@@ -763,5 +763,219 @@ export function pickAutoExcludedStatusLabel(
     idx += 1;
   }
   return `${base} ${idx}`;
+}
+
+export interface SubjectStatusBreakdownItem {
+  status: Status;
+  sessionCount: number;
+  points: number;
+}
+
+export interface SubjectSessionEntry {
+  session: Session;
+  status: Status;
+  slotType: SlotType | null;
+  points: number;
+  excludedByDisable: boolean;
+  outcome: 'DISABLED' | StatusCategory;
+  isUpcoming: boolean;
+}
+
+export interface SubjectStreakSummary {
+  kind: 'ATTENDED' | 'HELD_NOT_ATTENDED' | 'NONE';
+  count: number;
+}
+
+export interface SubjectDetailReport {
+  loggedEntries: SubjectSessionEntry[];
+  upcomingEntries: SubjectSessionEntry[];
+  recentCountedEntries: SubjectSessionEntry[];
+  streak: SubjectStreakSummary;
+  statusBreakdown: SubjectStatusBreakdownItem[];
+  disabledSessionCount: number;
+  disabledPoints: number;
+  countedSessionCount: number;
+  attendedSessionCount: number;
+  missedSessionCount: number;
+  excludedStatusSessionCount: number;
+  upcomingCountedSessionCount: number;
+}
+
+export interface SubjectWhatIfResult {
+  projectedAttendedPoints: number;
+  projectedHeldPoints: number;
+  projectedPercentage: number | null;
+  guidance: TargetGuidance;
+}
+
+function compareEntriesAsc(a: SubjectSessionEntry, b: SubjectSessionEntry): number {
+  return (
+    a.session.date.localeCompare(b.session.date) ||
+    a.session.start_time.localeCompare(b.session.start_time) ||
+    a.session.created_at - b.session.created_at
+  );
+}
+
+function compareEntriesDesc(a: SubjectSessionEntry, b: SubjectSessionEntry): number {
+  return (
+    b.session.date.localeCompare(a.session.date) ||
+    b.session.start_time.localeCompare(a.session.start_time) ||
+    b.session.created_at - a.session.created_at
+  );
+}
+
+/**
+ * Builds per-status breakdowns, recent streak/history, and past vs. upcoming session
+ * entries for a single subject within the caller's scoped sessions.
+ */
+export function buildSubjectDetailReport(
+  subject: Subject,
+  sessions: readonly Session[],
+  statuses: readonly Status[],
+  slotTypes: readonly SlotType[],
+  todayStr: string
+): SubjectDetailReport {
+  const statusById = new Map(statuses.map((st) => [st.id, st]));
+  const slotById = new Map(slotTypes.map((sl) => [sl.id, sl]));
+  const breakdownByStatusId = new Map<string, SubjectStatusBreakdownItem>();
+
+  const loggedEntries: SubjectSessionEntry[] = [];
+  const upcomingEntries: SubjectSessionEntry[] = [];
+  const countedEntries: SubjectSessionEntry[] = [];
+
+  let disabledSessionCount = 0;
+  let disabledPoints = 0;
+  let attendedSessionCount = 0;
+  let missedSessionCount = 0;
+  let excludedStatusSessionCount = 0;
+  let upcomingCountedSessionCount = 0;
+
+  for (const session of sessions) {
+    if (session.subject_id !== subject.id) continue;
+    const status = statusById.get(session.status_id);
+    if (!status) continue;
+
+    const rawPts = Number(session.points);
+    const pts = Number.isFinite(rawPts) && rawPts > 0 ? rawPts : 0;
+    const excludedByDisable = isSessionExcludedBySubject(session.date, subject);
+    const outcome: 'DISABLED' | StatusCategory = excludedByDisable
+      ? 'DISABLED'
+      : status.category;
+    const isUpcoming = session.date > todayStr;
+
+    const entry: SubjectSessionEntry = {
+      session,
+      status,
+      slotType: session.slot_type_id ? slotById.get(session.slot_type_id) ?? null : null,
+      points: pts,
+      excludedByDisable,
+      outcome,
+      isUpcoming,
+    };
+
+    if (isUpcoming) {
+      upcomingEntries.push(entry);
+    } else {
+      loggedEntries.push(entry);
+    }
+
+    if (outcome === 'DISABLED') {
+      disabledSessionCount += 1;
+      disabledPoints = roundPoints(disabledPoints + pts);
+      continue;
+    }
+
+    const existing = breakdownByStatusId.get(status.id);
+    if (existing) {
+      existing.sessionCount += 1;
+      existing.points = roundPoints(existing.points + pts);
+    } else {
+      breakdownByStatusId.set(status.id, {
+        status,
+        sessionCount: 1,
+        points: pts,
+      });
+    }
+
+    if (outcome === 'ATTENDED') {
+      attendedSessionCount += 1;
+      countedEntries.push(entry);
+      if (isUpcoming) upcomingCountedSessionCount += 1;
+    } else if (outcome === 'HELD_NOT_ATTENDED') {
+      missedSessionCount += 1;
+      countedEntries.push(entry);
+      if (isUpcoming) upcomingCountedSessionCount += 1;
+    } else {
+      excludedStatusSessionCount += 1;
+    }
+  }
+
+  loggedEntries.sort(compareEntriesDesc);
+  upcomingEntries.sort(compareEntriesAsc);
+  countedEntries.sort(compareEntriesAsc);
+
+  const recentCountedEntries = countedEntries.slice(-12);
+  let streak: SubjectStreakSummary = { kind: 'NONE', count: 0 };
+  if (countedEntries.length > 0) {
+    const latestOutcome = countedEntries[countedEntries.length - 1].outcome;
+    if (latestOutcome === 'ATTENDED' || latestOutcome === 'HELD_NOT_ATTENDED') {
+      let count = 0;
+      for (let i = countedEntries.length - 1; i >= 0; i -= 1) {
+        if (countedEntries[i].outcome === latestOutcome) count += 1;
+        else break;
+      }
+      streak = { kind: latestOutcome, count };
+    }
+  }
+
+  const statusBreakdown = sortStatuses(statuses)
+    .map((st) => breakdownByStatusId.get(st.id))
+    .filter((item): item is SubjectStatusBreakdownItem => Boolean(item));
+
+  return {
+    loggedEntries,
+    upcomingEntries,
+    recentCountedEntries,
+    streak,
+    statusBreakdown,
+    disabledSessionCount,
+    disabledPoints,
+    countedSessionCount: attendedSessionCount + missedSessionCount,
+    attendedSessionCount,
+    missedSessionCount,
+    excludedStatusSessionCount,
+    upcomingCountedSessionCount,
+  };
+}
+
+/** Projects attendance percentage and target guidance after simulated attended/missed points. */
+export function simulateSubjectWhatIf(
+  attendedPoints: number,
+  heldPoints: number,
+  addAttendedPoints: number,
+  addMissedPoints: number,
+  targetPercentage: number
+): SubjectWhatIfResult {
+  const safeAttend =
+    Number.isFinite(addAttendedPoints) && addAttendedPoints > 0 ? addAttendedPoints : 0;
+  const safeMiss =
+    Number.isFinite(addMissedPoints) && addMissedPoints > 0 ? addMissedPoints : 0;
+  const projectedAttendedPoints = roundPoints(attendedPoints + safeAttend);
+  const projectedHeldPoints = roundPoints(heldPoints + safeAttend + safeMiss);
+  const projectedPercentage =
+    projectedHeldPoints > 0
+      ? roundPoints((projectedAttendedPoints / projectedHeldPoints) * 100)
+      : null;
+
+  return {
+    projectedAttendedPoints,
+    projectedHeldPoints,
+    projectedPercentage,
+    guidance: getTargetGuidance(
+      projectedAttendedPoints,
+      projectedHeldPoints,
+      targetPercentage
+    ),
+  };
 }
 

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { sanitizeBackupPayload } from '../../shared/backupPayload.mjs';
-import type { Semester, Session, Status, Subject } from '../types';
+import type { Semester, Session, SlotType, Status, Subject } from '../types';
 import {
+  buildSubjectDetailReport,
   calculateAttendanceSummary,
   calculateDailyAttendanceMap,
   calculateMonthAttendanceSummary,
@@ -24,6 +25,7 @@ import {
   pickUniqueStatusLabel,
   reorderStatusIds,
   resolveSubjectIdOnDateChange,
+  simulateSubjectWhatIf,
   sortStatuses,
   sortSubjectsAlphabetically,
 } from './attendance';
@@ -705,6 +707,146 @@ describe('attendance calculation engine', () => {
     expect(isPendingStatus(statuses[1])).toBe(false);
     expect(isPendingStatus(statuses[2])).toBe(true);
     expect(findPendingStatus(statuses)?.id).toBe('st-pend');
+  });
+
+  it('builds subject detail breakdown, logged vs upcoming split, streak, and what-if simulation', () => {
+    const subj: Subject = {
+      id: 'sub-ssma',
+      name: 'SSMA',
+      color: '#5e35b1',
+      disabled_mode: 'from_date',
+      disabled_from: '2026-12-19',
+      created_at: 1,
+    };
+    const slotTypes: SlotType[] = [
+      {
+        id: 'slot-lec',
+        name: 'Lecture 1',
+        start_time: '09:00',
+        end_time: '10:00',
+        weighting_mode: 'PER_HOUR',
+        default_duration_hours: 1,
+        created_at: 1,
+      },
+      {
+        id: 'slot-lab',
+        name: 'Lab',
+        start_time: '10:00',
+        end_time: '12:00',
+        weighting_mode: 'FIXED',
+        default_duration_hours: 2,
+        created_at: 2,
+      },
+    ];
+    const customStatuses: Status[] = [
+      ...statuses,
+      {
+        id: 'st-duty',
+        label: 'Duty Leave',
+        category: 'ATTENDED',
+        color: '#1a73e8',
+        created_at: 4,
+      },
+    ];
+    const subjSessions: Session[] = [
+      makeSession({
+        id: 'l1',
+        date: '2026-12-14',
+        start_time: '09:00',
+        end_time: '10:00',
+        slot_type_id: 'slot-lec',
+        subject_id: 'sub-ssma',
+        status_id: 'st-ab',
+        points: 1,
+      }),
+      makeSession({
+        id: 'l2',
+        date: '2026-12-15',
+        start_time: '10:00',
+        end_time: '12:00',
+        slot_type_id: 'slot-lab',
+        subject_id: 'sub-ssma',
+        status_id: 'st-p',
+        points: 2,
+      }),
+      makeSession({
+        id: 'l3',
+        date: '2026-12-17',
+        start_time: '09:00',
+        end_time: '10:00',
+        slot_type_id: 'slot-lec',
+        subject_id: 'sub-ssma',
+        status_id: 'st-duty',
+        points: 1,
+      }),
+      makeSession({
+        id: 'l4',
+        date: '2026-12-18',
+        start_time: '09:00',
+        end_time: '10:00',
+        subject_id: 'sub-ssma',
+        status_id: 'st-h',
+        points: 1,
+      }),
+      // Future sessions (>= 2026-12-19) are excluded by disabled_from and marked upcoming
+      makeSession({
+        id: 'u1',
+        date: '2026-12-21',
+        start_time: '09:00',
+        end_time: '10:00',
+        subject_id: 'sub-ssma',
+        status_id: 'st-p',
+        points: 1,
+      }),
+    ];
+
+    const report = buildSubjectDetailReport(
+      subj,
+      subjSessions,
+      customStatuses,
+      slotTypes,
+      '2026-12-18'
+    );
+
+    expect(report.loggedEntries.map((e) => e.session.id)).toEqual(['l4', 'l3', 'l2', 'l1']);
+    expect(report.upcomingEntries.map((e) => e.session.id)).toEqual(['u1']);
+    expect(report.disabledSessionCount).toBe(1);
+    expect(report.disabledPoints).toBe(1);
+    expect(report.attendedSessionCount).toBe(2);
+    expect(report.missedSessionCount).toBe(1);
+    expect(report.excludedStatusSessionCount).toBe(1);
+    expect(report.countedSessionCount).toBe(3);
+    expect(report.streak).toEqual({ kind: 'ATTENDED', count: 2 });
+    expect(report.recentCountedEntries.map((e) => e.session.id)).toEqual(['l1', 'l2', 'l3']);
+    expect(
+      report.statusBreakdown.map((b) => ({
+        label: b.status.label,
+        count: b.sessionCount,
+        pts: b.points,
+      }))
+    ).toEqual([
+      { label: 'P', count: 1, pts: 2 },
+      { label: 'AB', count: 1, pts: 1 },
+      { label: 'H', count: 1, pts: 1 },
+      { label: 'Duty Leave', count: 1, pts: 1 },
+    ]);
+
+    // Simulated what-if: currently 3/4 (75%), attending +1 -> 4/5 (80%, can miss 0), missing +1 -> 3/5 (60%, need +3)
+    const plusAttend = simulateSubjectWhatIf(3, 4, 1, 0, 75);
+    expect(plusAttend.projectedPercentage).toBe(80);
+    expect(plusAttend.guidance).toEqual({
+      kind: 'on_track',
+      canMissPoints: 0,
+      needAttendPoints: 0,
+    });
+
+    const plusMiss = simulateSubjectWhatIf(3, 4, 0, 1, 75);
+    expect(plusMiss.projectedPercentage).toBe(60);
+    expect(plusMiss.guidance).toEqual({
+      kind: 'below_target',
+      canMissPoints: 0,
+      needAttendPoints: 3,
+    });
   });
 });
 

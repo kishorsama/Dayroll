@@ -17,6 +17,7 @@ export type BackLayer =
   | 'go-to-date'
   | 'shortcuts'
   | 'month-overflow'
+  | 'subject-detail'
   | 'suggestion-popover'
   | 'suggestion-overlap'
   | 'popover';
@@ -35,6 +36,7 @@ export interface ActiveBackLayersInput {
   goToDateOpen: boolean;
   shortcutsOpen: boolean;
   monthOverflowOpen: boolean;
+  subjectDetailOpen?: boolean;
   suggestionPopoverOpen?: boolean;
   suggestionOverlapOpen?: boolean;
   popoverOpen: boolean;
@@ -60,6 +62,7 @@ export function computeActiveBackLayers(input: ActiveBackLayersInput): BackLayer
   if (input.goToDateOpen) layers.push('go-to-date');
   if (input.shortcutsOpen) layers.push('shortcuts');
   if (input.monthOverflowOpen) layers.push('month-overflow');
+  if (input.subjectDetailOpen) layers.push('subject-detail');
   if (input.suggestionPopoverOpen) layers.push('suggestion-popover');
   if (input.suggestionOverlapOpen) layers.push('suggestion-overlap');
   if (input.popoverOpen) layers.push('popover');

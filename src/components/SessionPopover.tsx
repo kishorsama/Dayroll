@@ -62,6 +62,7 @@ export interface SessionPopoverState {
   start_time: string;
   end_time: string;
   slot_type_id?: string | null;
+  subject_id?: string;
   anchorRect: { left: number; top: number; width: number; height: number };
 }
 
@@ -187,9 +188,15 @@ function SessionPopoverContent({
   const initialSlot = slotTypes.find((sl) => sl.id === initialSlotId);
   const initialStart = isEdit ? editSession!.start_time : state.start_time;
   const initialEnd = isEdit ? editSession!.end_time : state.end_time;
+  const prefilledSubject =
+    !isEdit && state.subject_id
+      ? initialScopedSubjects.find((s) => s.id === state.subject_id) ??
+        subjects.find((s) => s.id === state.subject_id)
+      : undefined;
   const initialSubjectId = isEdit
     ? editSession!.subject_id
-    : initialScopedSubjects.find((s) => s.disabled_mode === 'none')?.id ??
+    : prefilledSubject?.id ??
+      initialScopedSubjects.find((s) => s.disabled_mode === 'none')?.id ??
       initialScopedSubjects[0]?.id ??
       '';
   const initialSubject = subjects.find((s) => s.id === initialSubjectId);
@@ -627,7 +634,7 @@ function SessionPopoverContent({
   return (
     <>
       <div
-        className="fixed inset-0 z-40 bg-black/15 dark:bg-black/45 sm:bg-transparent sm:dark:bg-transparent"
+        className="fixed inset-0 z-[52] bg-black/15 dark:bg-black/45 sm:bg-transparent sm:dark:bg-transparent"
         onPointerDown={(e) => {
           e.stopPropagation();
           onClose();
@@ -642,7 +649,7 @@ function SessionPopoverContent({
           visibility: isPositioned ? 'visible' : 'hidden',
         }}
         {...getFloatingProps()}
-        className="z-50 w-[min(94vw,410px)] max-h-[88vh] overflow-y-auto gcal-scroll rounded-[28px] bg-gcal-surfaceAlt shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 p-4 max-sm:fixed max-sm:!left-1/2 max-sm:!top-1/2 max-sm:!-translate-x-1/2 max-sm:!-translate-y-1/2 max-sm:!transform"
+        className="z-[55] w-[min(94vw,410px)] max-h-[88vh] overflow-y-auto gcal-scroll rounded-[28px] bg-gcal-surfaceAlt shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 p-4 max-sm:fixed max-sm:!left-1/2 max-sm:!top-1/2 max-sm:!-translate-x-1/2 max-sm:!-translate-y-1/2 max-sm:!transform"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-2 mb-3">
