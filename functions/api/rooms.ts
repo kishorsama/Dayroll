@@ -5,9 +5,11 @@ import {
 } from '../../shared/roomIcons.mjs';
 import type {
   RoomDetail,
+  RoomInvitePreview,
   RoomJoinRequest,
   RoomMemberDetail,
   RoomMemberPreference,
+  RoomMemberStatus,
   RoomSharedStatus,
   RoomSharedSubject,
   RoomStatusInheritance,
@@ -760,6 +762,110 @@ async function handleJoinRoom(
     },
     201
   );
+}
+
+async function handleGetInvitePreview(
+  request: Request,
+  db: D1DatabaseLike,
+  env: CloudEnv,
+  rawCode: string
+): Promise<Response> {
+  const clientIp = getClientIp(request);
+  const rateKeys = clientIp ? [`room_invite_lookup:ip:${clientIp}`] : [];
+  if (rateKeys.length > 0) {
+    const blocked = await checkRateLimits(db, rateKeys);
+    if (blocked !== null) {
+      return rateLimitResponse(blocked);
+    }
+  }
+
+  const normalizedCode = normalizeRoomCode(rawCode);
+  if (normalizedCode.length < 6 || normalizedCode.length > 16) {
+    if (clientIp) {
+      await recordRateLimitFailure(db, `room_invite_lookup:ip:${clientIp}`, 25, 900, 900);
+    }
+    return jsonResponse({ error: 'This invite link is invalid or has expired.' }, 404);
+  }
+
+  const room = await db
+    .prepare(
+      `SELECT id, name, description, icon, icon_color, code, creator_id
+       FROM rooms WHERE code = ?`
+    )
+    .bind(normalizedCode)
+    .first<RoomRow>();
+
+  if (!room) {
+    if (clientIp) {
+      await recordRateLimitFailure(db, `room_invite_lookup:ip:${clientIp}`, 25, 900, 900);
+    }
+    return jsonResponse({ error: 'This invite link is invalid or has expired.' }, 404);
+  }
+
+  const viewer = await authenticateSession(request, env);
+
+  const [countRow, creatorRow, membershipRow] = await Promise.all([
+    db
+      .prepare("SELECT COUNT(*) AS cnt FROM room_members WHERE room_id = ? AND status = 'accepted'")
+      .bind(room.id)
+      .first<{ cnt: number }>(),
+    db
+      .prepare(
+        `SELECT u.id, u.username, u.display_name, a.updated_at AS avatar_updated_at
+         FROM users u
+         LEFT JOIN user_avatars a ON a.user_id = u.id
+         WHERE u.id = ?`
+      )
+      .bind(room.creator_id)
+      .first<{
+        id: string;
+        username: string;
+        display_name: string;
+        avatar_updated_at: string | null;
+      }>(),
+    viewer
+      ? db
+          .prepare('SELECT status FROM room_members WHERE room_id = ? AND user_id = ?')
+          .bind(room.id, viewer.id)
+          .first<{ status: string }>()
+      : Promise.resolve(null),
+  ]);
+
+  let membershipStatus: 'none' | RoomMemberStatus = 'none';
+  if (
+    membershipRow?.status === 'accepted' ||
+    membershipRow?.status === 'pending' ||
+    membershipRow?.status === 'rejected'
+  ) {
+    membershipStatus = membershipRow.status;
+  }
+
+  const preview: RoomInvitePreview = {
+    room: {
+      id: membershipStatus === 'accepted' ? room.id : null,
+      name: room.name,
+      description: room.description ?? null,
+      icon: room.icon ?? null,
+      iconColor: room.icon_color ?? null,
+      code: formatRoomCode(room.code),
+      memberCount: Number(countRow?.cnt ?? 0),
+    },
+    inviter: {
+      displayName: creatorRow?.display_name || creatorRow?.username || 'Room creator',
+      username: creatorRow?.username || 'creator',
+      avatarUrl:
+        viewer && creatorRow
+          ? buildAvatarUrl(creatorRow.avatar_updated_at, creatorRow.id)
+          : null,
+    },
+    viewer: {
+      authenticated: Boolean(viewer),
+      membershipStatus,
+      googleEnabled: isGoogleConfigured(env),
+    },
+  };
+
+  return jsonResponse(preview);
 }
 
 async function getAcceptedRoomOrError(
@@ -2092,6 +2198,38 @@ export async function handleRoomsRequest(
     );
   }
 
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const method = request.method.toUpperCase();
+
+  const safeDecode = (seg: string): string | null => {
+    try {
+      const decoded = decodeURIComponent(seg).trim();
+      return decoded && decoded.length <= 128 ? decoded : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const segments = path.replace(/^\/api\/rooms\/?/, '').split('/').filter(Boolean);
+
+  if (method === 'GET' && segments.length === 2 && segments[0] === 'invite') {
+    const rawInviteCode = safeDecode(segments[1]);
+    if (!rawInviteCode) {
+      return finish(
+        jsonResponse({ error: 'This invite link is invalid or has expired.' }, 404)
+      );
+    }
+    try {
+      await Promise.all([ensureUsersTable(env.DB), ensureRoomsTables(env.DB)]);
+    } catch {
+      return finish(
+        jsonResponse({ error: 'Failed to initialize rooms database tables.' }, 500)
+      );
+    }
+    return finish(await handleGetInvitePreview(request, env.DB, env, rawInviteCode));
+  }
+
   const googleEnabled = isGoogleConfigured(env);
   const user = await authenticateSession(request, env);
   if (!user) {
@@ -2117,10 +2255,6 @@ export async function handleRoomsRequest(
     return finish(jsonResponse({ error: 'Failed to initialize rooms database tables.' }, 500));
   }
 
-  const url = new URL(request.url);
-  const path = url.pathname;
-  const method = request.method.toUpperCase();
-
   if (path === '/api/rooms' && method === 'GET') {
     return finish(await handleListRooms(env.DB, user));
   }
@@ -2137,16 +2271,6 @@ export async function handleRoomsRequest(
     return finish(await handleResolveSuggestions(request, env.DB, user));
   }
 
-  const safeDecode = (seg: string): string | null => {
-    try {
-      const decoded = decodeURIComponent(seg).trim();
-      return decoded && decoded.length <= 128 ? decoded : null;
-    } catch {
-      return null;
-    }
-  };
-
-  const segments = path.replace(/^\/api\/rooms\/?/, '').split('/').filter(Boolean);
   if (segments.length === 1) {
     const roomId = safeDecode(segments[0]);
     if (!roomId) return finish(jsonResponse({ error: 'Invalid room ID.' }, 400));

@@ -44,6 +44,7 @@ interface CloudSyncModalProps {
   open: boolean;
   fileSync: FileSyncState;
   initialIntent?: 'default' | 'delete';
+  postAuthInviteCode?: string | null;
   onDismissLockedChange?: (locked: boolean) => void;
   onClose: () => void;
 }
@@ -54,6 +55,7 @@ export function CloudSyncModal({
   open,
   fileSync,
   initialIntent = 'default',
+  postAuthInviteCode = null,
   onDismissLockedChange,
   onClose,
 }: CloudSyncModalProps) {
@@ -644,9 +646,15 @@ export function CloudSyncModal({
                     <a
                       href="/api/auth/google"
                       onClick={() => {
-                        if (initialIntent === 'delete') {
+                        const nextIntent =
+                          initialIntent === 'delete'
+                            ? 'delete'
+                            : postAuthInviteCode
+                              ? `invite:${postAuthInviteCode}`
+                              : null;
+                        if (nextIntent) {
                           try {
-                            sessionStorage.setItem(POST_AUTH_INTENT_KEY, 'delete');
+                            sessionStorage.setItem(POST_AUTH_INTENT_KEY, nextIntent);
                           } catch {
                             // ignore storage errors
                           }

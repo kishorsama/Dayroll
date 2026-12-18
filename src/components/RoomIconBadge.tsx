@@ -8,13 +8,14 @@ import { getBadgeInkColor, hexToRgba } from '../utils/colors';
 import { MDI_PATH_BY_SLUG } from '../utils/roomIcons';
 import { useTheme } from '../utils/theme';
 
-export type RoomIconBadgeSize = 'xs' | 'sm' | 'md' | 'lg';
+export type RoomIconBadgeSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 
 const CONTAINER_SIZE_CLASS: Record<RoomIconBadgeSize, string> = {
   xs: 'w-5 h-5 rounded-md',
   sm: 'w-7 h-7 rounded-lg',
   md: 'w-9 h-9 rounded-xl',
   lg: 'w-11 h-11 rounded-xl',
+  xl: 'w-16 h-16 rounded-[20px]',
 };
 
 const ICON_SIZE_CLASS: Record<RoomIconBadgeSize, string> = {
@@ -22,6 +23,7 @@ const ICON_SIZE_CLASS: Record<RoomIconBadgeSize, string> = {
   sm: 'w-4 h-4',
   md: 'w-5 h-5',
   lg: 'w-6 h-6',
+  xl: 'w-8 h-8',
 };
 
 const EMOJI_SIZE_CLASS: Record<RoomIconBadgeSize, string> = {
@@ -29,6 +31,7 @@ const EMOJI_SIZE_CLASS: Record<RoomIconBadgeSize, string> = {
   sm: 'text-[15px] leading-none',
   md: 'text-[18px] leading-none',
   lg: 'text-[22px] leading-none',
+  xl: 'text-[34px] leading-none',
 };
 
 export function MdiIconSvg({

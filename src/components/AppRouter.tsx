@@ -3,28 +3,57 @@ import App from '../App';
 import { initAnalytics, trackPageView } from '../utils/analytics';
 import {
   APP_NAVIGATE_EVENT,
+  buildRoomInvitePath,
+  navigateApp,
+  parseInviteCodeFromPath,
   resolveAppRoute,
   type AppRoute,
 } from '../utils/appRoute';
 import { LegalPage } from './LegalPage';
+import { RoomInvitePage } from './RoomInvitePage';
 
-function readRoute(): AppRoute {
-  if (typeof window === 'undefined') return 'app';
-  return resolveAppRoute(window.location.pathname);
+const POST_AUTH_INTENT_KEY = 'dayroll_post_auth_intent';
+
+function readRouteState(): { route: AppRoute; inviteCode: string | null } {
+  if (typeof window === 'undefined') {
+    return { route: 'app', inviteCode: null };
+  }
+  const route = resolveAppRoute(window.location.pathname);
+  const inviteCode =
+    route === 'invite' ? parseInviteCodeFromPath(window.location.pathname) : null;
+  return { route, inviteCode };
 }
 
 const ROUTE_PAGE_META: Record<AppRoute, { path: string; title: string }> = {
   app: { path: '/', title: 'Dayroll' },
   privacy: { path: '/privacy', title: 'Privacy Policy — Dayroll' },
   terms: { path: '/terms', title: 'Terms of Service — Dayroll' },
+  invite: { path: '/invite', title: 'Room Invite — Dayroll' },
 };
 
 export function AppRouter() {
-  const [route, setRoute] = useState<AppRoute>(readRoute);
+  const [{ route, inviteCode }, setRouteState] = useState(readRouteState);
 
   useEffect(() => {
     initAnalytics();
   }, []);
+
+  // Restore /invite/:code after Google OAuth redirects back to "/"
+  useEffect(() => {
+    if (typeof window === 'undefined' || route !== 'app') return;
+    try {
+      const intent = sessionStorage.getItem(POST_AUTH_INTENT_KEY);
+      if (intent && intent.startsWith('invite:')) {
+        const code = intent.slice('invite:'.length).trim();
+        sessionStorage.removeItem(POST_AUTH_INTENT_KEY);
+        if (code) {
+          navigateApp(buildRoomInvitePath(code));
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [route]);
 
   useEffect(() => {
     const meta = ROUTE_PAGE_META[route];
@@ -32,7 +61,7 @@ export function AppRouter() {
   }, [route]);
 
   useEffect(() => {
-    const syncRoute = () => setRoute(readRoute());
+    const syncRoute = () => setRouteState(readRouteState());
     window.addEventListener('popstate', syncRoute);
     window.addEventListener(APP_NAVIGATE_EVENT, syncRoute);
     return () => {
@@ -45,8 +74,11 @@ export function AppRouter() {
     return <LegalPage page={route} />;
   }
 
+  if (route === 'invite' && inviteCode) {
+    return <RoomInvitePage inviteCode={inviteCode} />;
+  }
+
   return <App />;
 }
 
 export default AppRouter;
-

@@ -135,6 +135,23 @@ describe('local-cloud-preview Node 18 Worker & D1 shim', () => {
       expect(room.icon).toBe('mdi:school');
       expect(room.iconColor).toBe('#1a73e8');
 
+      // Unauthenticated visitor can load Discord-style room invite preview via compiled Worker
+      const guestInviteRes = await fetch(`${baseUrl}/api/rooms/invite/${room.code}`);
+      expect(guestInviteRes.status).toBe(200);
+      const guestInvite = (await guestInviteRes.json()) as {
+        room: { id: string | null; name: string; icon?: string | null; memberCount: number };
+        inviter: { displayName: string; username: string; avatarUrl?: string | null };
+        viewer: { authenticated: boolean; membershipStatus: string };
+      };
+      expect(guestInvite.room.id).toBeNull();
+      expect(guestInvite.room.name).toBe('Sem 6 Preview');
+      expect(guestInvite.room.icon).toBe('mdi:school');
+      expect(guestInvite.room.memberCount).toBe(1);
+      expect(guestInvite.inviter.username).toBe('alice');
+      expect(guestInvite.inviter.avatarUrl).toBeNull();
+      expect(guestInvite.viewer.authenticated).toBe(false);
+      expect(guestInvite.viewer.membershipStatus).toBe('none');
+
       // Bob joins with code
       const joinBob = await fetch(`${baseUrl}/api/rooms/join`, {
         method: 'POST',

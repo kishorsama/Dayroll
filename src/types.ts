@@ -140,6 +140,28 @@ export interface RoomSummary {
   createdAt: string;
 }
 
+export interface RoomInvitePreview {
+  room: {
+    id: string | null;
+    name: string;
+    description: string | null;
+    icon?: string | null;
+    iconColor?: string | null;
+    code: string;
+    memberCount: number;
+  };
+  inviter: {
+    displayName: string;
+    username: string;
+    avatarUrl?: string | null;
+  };
+  viewer: {
+    authenticated: boolean;
+    membershipStatus: 'none' | RoomMemberStatus;
+    googleEnabled: boolean;
+  };
+}
+
 export interface RoomSharedSubject {
   id: string;
   name: string;

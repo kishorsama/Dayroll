@@ -109,6 +109,7 @@ import {
 } from './utils/tourDemo';
 import {
   APP_NAVIGATE_EVENT,
+  getRoomOpenIntent,
   hasDeleteAccountIntent,
 } from './utils/appRoute';
 import { usePwaInstall } from './utils/pwaInstall';
@@ -276,6 +277,14 @@ export function App() {
         url.searchParams.delete('account');
         window.history.replaceState({}, '', url.pathname + url.search + url.hash);
         setPendingDeleteIntent(true);
+      }
+      const roomToOpen = getRoomOpenIntent(window.location.search);
+      if (roomToOpen) {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('room');
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+        setRoomsInitialRoomId(roomToOpen);
+        setRoomsOpen(true);
       }
     };
     consumeSearchIntent();

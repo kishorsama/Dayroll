@@ -2195,5 +2195,149 @@ describe('Cloudflare D1 /api/rooms handler', () => {
     expect(listBody.rooms.find((r) => r.id === mdiRoom.id)?.icon).toBe('emoji:🚀');
     expect(listBody.rooms.find((r) => r.id === emojiRoom.id)?.icon).toBe('emoji:🎸');
   });
+
+  it('serves Discord-style room invite previews safely to guests and members and rate-limits invalid codes', async () => {
+    const db = createMockRoomsD1();
+    await ensureUsersTable(db);
+    db.seedUser('u1', 'alice', 'Alice Sharma');
+    db.seedUser('u2', 'bob', 'Bob');
+    db.setAvatarUpdatedAt('u1', '2026-12-18T10:00:00.000Z');
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+    const cookieAlice = await makeCookie(db, 'u1', 'alice', 'Alice Sharma');
+    const cookieBob = await makeCookie(db, 'u2', 'bob', 'Bob');
+
+    const createRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Captain',
+          description: 'Sem 6 AI&DS batch',
+          icon: 'mdi:crown',
+          iconColor: '#1a73e8',
+        }),
+      }),
+      env
+    );
+    expect(createRes.status).toBe(201);
+    const { room } = (await createRes.json()) as {
+      room: { id: string; code: string };
+    };
+
+    // Unauthenticated guest sees safe invite preview without internal roomId or private avatar URL
+    const guestRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/invite/${room.code}`),
+      env
+    );
+    expect(guestRes.status).toBe(200);
+    const guestBody = (await guestRes.json()) as {
+      room: {
+        id: string | null;
+        name: string;
+        description: string | null;
+        icon: string | null;
+        iconColor: string | null;
+        code: string;
+        memberCount: number;
+      };
+      inviter: { displayName: string; username: string; avatarUrl: string | null };
+      viewer: { authenticated: boolean; membershipStatus: string };
+    };
+    expect(guestBody.room).toEqual({
+      id: null,
+      name: 'Captain',
+      description: 'Sem 6 AI&DS batch',
+      icon: 'mdi:crown',
+      iconColor: '#1a73e8',
+      code: room.code,
+      memberCount: 1,
+    });
+    expect(guestBody.inviter).toEqual({
+      displayName: 'Alice Sharma',
+      username: 'alice',
+      avatarUrl: null,
+    });
+    expect(guestBody.viewer.authenticated).toBe(false);
+    expect(guestBody.viewer.membershipStatus).toBe('none');
+
+    // Authenticated non-member gets inviter avatarUrl and membershipStatus: 'none'
+    const bobBeforeRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/invite/${room.code.replace('-', '').toLowerCase()}`, {
+        headers: { Cookie: cookieBob },
+      }),
+      env
+    );
+    expect(bobBeforeRes.status).toBe(200);
+    const bobBeforeBody = (await bobBeforeRes.json()) as {
+      room: { id: string | null };
+      inviter: { avatarUrl: string | null };
+      viewer: { authenticated: boolean; membershipStatus: string };
+    };
+    expect(bobBeforeBody.viewer.authenticated).toBe(true);
+    expect(bobBeforeBody.viewer.membershipStatus).toBe('none');
+    expect(bobBeforeBody.inviter.avatarUrl).toContain('userId=u1');
+    expect(bobBeforeBody.room.id).toBeNull();
+
+    // Bob requests to join -> invite preview reports pending
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/join`, {
+        method: 'POST',
+        headers: { Cookie: cookieBob, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: room.code }),
+      }),
+      env
+    );
+    const bobPendingRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/invite/${room.code}`, {
+        headers: { Cookie: cookieBob },
+      }),
+      env
+    );
+    const bobPendingBody = (await bobPendingRes.json()) as {
+      room: { id: string | null; memberCount: number };
+      viewer: { membershipStatus: string };
+    };
+    expect(bobPendingBody.viewer.membershipStatus).toBe('pending');
+    expect(bobPendingBody.room.id).toBeNull();
+
+    // Alice accepts Bob -> invite preview reports accepted + room.id + updated memberCount
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/requests/u2`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'accept' }),
+      }),
+      env
+    );
+    const bobAcceptedRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/invite/${room.code}`, {
+        headers: { Cookie: cookieBob },
+      }),
+      env
+    );
+    const bobAcceptedBody = (await bobAcceptedRes.json()) as {
+      room: { id: string | null; memberCount: number };
+      viewer: { membershipStatus: string };
+    };
+    expect(bobAcceptedBody.viewer.membershipStatus).toBe('accepted');
+    expect(bobAcceptedBody.room.id).toBe(room.id);
+    expect(bobAcceptedBody.room.memberCount).toBe(2);
+
+    // Invalid invite codes return 404 and IP rate-limit after repeated guesses
+    let lastStatus = 0;
+    for (let i = 0; i < 27; i += 1) {
+      const badRes = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/invite/BADCODE9`, {
+          headers: { 'CF-Connecting-IP': '198.51.100.77' },
+        }),
+        env
+      );
+      lastStatus = badRes.status;
+      if (lastStatus === 429) break;
+      expect(lastStatus).toBe(404);
+    }
+    expect(lastStatus).toBe(429);
+  });
 });
 

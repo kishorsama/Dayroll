@@ -11,6 +11,7 @@ import {
   Cloud,
   Copy,
   KeyRound,
+  Link2,
   Loader2,
   LogOut,
   Plus,
@@ -44,6 +45,7 @@ import {
   formatStatusCategoryHint,
   pickUniqueStatusLabel,
 } from '../utils/attendance';
+import { buildRoomInviteUrl, parseInviteCodeFromPath } from '../utils/appRoute';
 import { DEFAULT_SUBJECT_COLOR } from '../utils/colors';
 import {
   countActiveTrustPatternSlots,
@@ -243,6 +245,7 @@ export function RoomsModal({
   const [localError, setLocalError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [copiedCodeRoomId, setCopiedCodeRoomId] = useState<string | null>(null);
+  const [copiedLinkRoomId, setCopiedLinkRoomId] = useState<string | null>(null);
 
   // Inheritance draft map: `${sourceUserId}:${sourceSubjectId}` -> { selected, localSubjectId }
   const [inheritanceDraft, setInheritanceDraft] = useState<
@@ -508,6 +511,8 @@ export function RoomsModal({
       setSavingPrefCountByUserId({});
       setBusyJoinRequestAction(null);
       setRegeneratingCode(false);
+      setCopiedCodeRoomId(null);
+      setCopiedLinkRoomId(null);
       prefVersionByUserRef.current.clear();
       confirmedPrefByUserRef.current.clear();
       draftDirtySeqRef.current = 0;
@@ -739,6 +744,17 @@ export function RoomsModal({
     }
   };
 
+  const handleCopyInviteLink = async (roomId: string, code: string) => {
+    const inviteUrl = buildRoomInviteUrl(code);
+    try {
+      await navigator.clipboard.writeText(inviteUrl);
+      setCopiedLinkRoomId(roomId);
+      setTimeout(() => setCopiedLinkRoomId(null), 2000);
+    } catch {
+      setStatusMessage(`Invite link: ${inviteUrl}`);
+    }
+  };
+
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError(null);
@@ -772,7 +788,17 @@ export function RoomsModal({
     e.preventDefault();
     setLocalError(null);
     setStatusMessage(null);
-    const clean = normalizeRoomCode(joinCode);
+    const trimmedInput = joinCode.trim();
+    let parsedFromLink: string | null = null;
+    if (trimmedInput.toLowerCase().includes('/invite/')) {
+      try {
+        const parsedUrl = new URL(trimmedInput, 'https://dayroll.local');
+        parsedFromLink = parseInviteCodeFromPath(parsedUrl.pathname);
+      } catch {
+        parsedFromLink = null;
+      }
+    }
+    const clean = parsedFromLink ?? normalizeRoomCode(trimmedInput);
     if (clean.length < 6) {
       setLocalError('Enter a valid room invite code.');
       return;
@@ -1284,7 +1310,27 @@ export function RoomsModal({
                     ) : (
                       <>
                         <Copy className="w-3 h-3" />
-                        <span>Copy</span>
+                        <span>Copy code</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      detail.room.code &&
+                      void handleCopyInviteLink(detail.room.id, detail.room.code)
+                    }
+                    className="h-7 px-2.5 rounded-full bg-gcal-blueTint hover:bg-gcal-blue/15 text-[11px] font-medium text-gcal-blue inline-flex items-center gap-1 transition-colors"
+                  >
+                    {copiedLinkRoomId === detail.room.id ? (
+                      <>
+                        <Check className="w-3 h-3 text-gcal-green" />
+                        <span>Link copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Link2 className="w-3 h-3" />
+                        <span>Copy invite link</span>
                       </>
                     )}
                   </button>
@@ -2597,7 +2643,7 @@ export function RoomsModal({
                         type="text"
                         value={joinCode}
                         onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                        placeholder="Enter room code (e.g. ABCD-EFGH)"
+                        placeholder="Enter room code or invite link (e.g. ABCD-EFGH)"
                         disabled={actionBusy}
                         className="w-full sm:w-auto sm:flex-1 h-11 sm:h-10 px-3.5 sm:px-3 rounded-xl border border-gcal-border bg-gcal-surface font-mono text-[14px] sm:text-[13px] uppercase tracking-wider placeholder:font-sans placeholder:normal-case placeholder:tracking-normal placeholder:text-gcal-textSubtle text-gcal-text focus:outline-none focus:border-gcal-blue"
                       />
