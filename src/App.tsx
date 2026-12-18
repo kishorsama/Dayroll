@@ -178,6 +178,9 @@ export function App() {
   const [isDrawerLayout, setIsDrawerLayout] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false
   );
+  const [isSmallMobile, setIsSmallMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
   const [isCoarsePointer, setIsCoarsePointer] = useState<boolean>(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(pointer: coarse)').matches
@@ -192,6 +195,7 @@ export function App() {
     const onResize = () => {
       const isDesktop = window.innerWidth >= 1024;
       setIsDrawerLayout(!isDesktop);
+      setIsSmallMobile(window.innerWidth < 640);
       if (wasDesktopRef.current && !isDesktop) {
         // Auto-collapse sidebar when shrinking below desktop width so mobile drawer doesn't block screen
         setSidebarOpen(false);
@@ -494,8 +498,19 @@ export function App() {
 
   const closeTour = useCallback((restoreState = true) => {
     setPopoverState(null);
+    setSuggestionPopoverState(null);
+    setSuggestionOverlapState(null);
+    setSelectedSummarySubjectId(null);
     setDraftSelection(null);
     setManageState((s) => ({ ...s, open: false }));
+    setRoomsOpen(false);
+    setRoomsInitialRoomId(null);
+    setBackupOpen(false);
+    setCloudSyncOpen(false);
+    setGoToDateOpen(false);
+    setShortcutsOpen(false);
+    setFeedbackOpen(false);
+    setInstallModalOpen(false);
     setTourState({ open: false, stepIndex: 0 });
     setTourDemoRaw(null);
     setTourFeedback({});
@@ -515,6 +530,7 @@ export function App() {
     preTourAnchorDateRef.current = null;
   }, []);
 
+  const isTourMonthVisible = tourState.open && viewMode === 'month';
   const isTourSummaryVisible = tourState.open && viewMode === 'dashboard';
   const isTouchOrMobile = isDrawerLayout || isCoarsePointer;
 
@@ -529,10 +545,10 @@ export function App() {
         tryPrompt: 'Try it: Tap an empty space on Today’s row to log a demo class.',
         feedbackText: tourFeedback.timeline,
         subDialogHint:
-          'Pick a Subject & Status (Present / Absent / Off), then tap Save to see it on the grid.',
+          'Pick a Subject & Status, or turn on Repeat (future classes start as Pending), then tap Save.',
         tip: isTouchOrMobile
           ? undefined
-          : "Tip: Press 'c' anytime to quick-log a session for today.",
+          : "Tips: Press 'c' to quick-log, 'g' (or click the date title) to jump to a date, 't' for Today.",
         targetSelectors: ['[data-tour="timeline-active-row"]', '[data-tour="timeline-canvas"]'],
         sidebarMode: 'closed',
         avoidTopSelector: '[data-tour="timeline-header"]',
@@ -548,7 +564,9 @@ export function App() {
               tryPrompt:
                 'Try it: Hold & drag a demo pill to move it, or swipe the left date column to switch weeks.',
               feedbackText: tourFeedback.gestures,
-              tip: 'Open Menu → Gestures & shortcuts anytime to review all gestures.',
+              tip: isSmallMobile
+                ? 'Open Menu → Gestures & shortcuts anytime to review all gestures.'
+                : 'Open ? → Gestures & shortcuts anytime to review all gestures.',
               targetSelectors: ['[data-tour="timeline-canvas"]'],
               sidebarMode: 'closed' as const,
               preferredPlacement: 'bottom' as const,
@@ -560,8 +578,9 @@ export function App() {
             {
               id: 'menu',
               title: 'Open menu for Subjects & Settings',
-              description:
-                'On smaller screens, tap the 3-bar menu button anytime to open your mini calendar, Subjects, Statuses, Semesters, and Settings.',
+              description: isSmallMobile
+                ? 'Tap the 3-bar menu button anytime to open your mini calendar, Subjects, Statuses, Semesters, Rooms, Backups, Settings, and Theme.'
+                : 'On smaller screens, tap the 3-bar menu button anytime to open your mini calendar, Subjects, Statuses, and Semesters.',
               tryPrompt: 'Try it: Tap the highlighted 3-bar button (≡) to open the menu.',
               targetSelectors: ['[data-tour="topbar-menu-btn"]'],
               sidebarMode: 'closed' as const,
@@ -573,7 +592,7 @@ export function App() {
         id: 'subjects',
         title: 'Subjects work like accounts',
         description:
-          'Subjects track their own attendance %. Clicking a subject checkbox lets you disable it without losing history.',
+          'Subjects track their own attendance %. Click a checkbox to disable a subject without losing history, or use its 3-dot (⋮) menu to recolor or delete it.',
         tryPrompt: 'Try it: Tap the checkbox next to DBMS and watch the % update live.',
         feedbackText: tourFeedback.subjects,
         targetSelectors: ['[data-tour="sidebar-subjects"]'],
@@ -582,27 +601,27 @@ export function App() {
       },
       {
         id: 'statuses',
-        title: 'Statuses & counting rules',
+        title: 'Statuses, order & Pending',
         description:
-          'Labels decide how sessions affect your percentage: Present counts as Attended, Absent counts as Missed, and Off is Excluded.',
-        tryPrompt: 'Try it: Tap Present, Absent, or Off to inspect its counting rule.',
+          'Labels decide how classes affect %: Present (Attended), Absent (Missed), Off (Excluded), plus built-in Pending (Excluded default for future repeating classes & status reassignment).',
+        tryPrompt: 'Try it: Tap any status pill to inspect or reorder your statuses.',
         feedbackText: tourFeedback.statuses,
         subDialogHint:
-          'See how each status maps to Attended, Held · Not Attended, or Excluded. Tap Next step when ready.',
+          'Drag the 6-dot handle to reorder statuses. Deleting an in-use status lets you move its sessions safely to Pending.',
         targetSelectors: ['[data-tour="sidebar-statuses"]'],
         sidebarMode: 'open',
         preferredPlacement: 'right',
       },
       {
         id: 'slots',
-        title: 'Slot presets & point weights',
+        title: 'Slot presets, target & support',
         description:
-          'Save recurring timings (Lab = 1 fixed pt, Lecture = 1 pt/hr) so clicking a slot on the grid auto-fills time and points.',
-        tryPrompt: 'Try it: Tap Settings to inspect the Lab & Lecture slot presets.',
+          'Save recurring timings (Lab = 1 fixed pt, Lecture = 1 pt/hr) so clicking a slot auto-fills time and points, and configure Timeline & Target or App & Support.',
+        tryPrompt: 'Try it: Tap Settings to inspect Slot Types, Timeline & Target, and App & Support.',
         feedbackText: tourFeedback.slots,
         subDialogHint:
-          'Here are your reusable Slot Presets (Lab = 1 fixed pt, Lecture = 1 pt/hr). Tap Next step to continue.',
-        tip: "Shortcut: Press 's' to open Slot Types & Preferences.",
+          'Explore Slot Types, Timeline & Target (target %, hours, theme), and App & Support (Install app, Feedback, Privacy).',
+        tip: "Shortcut: Press 's' anytime to open Settings.",
         targetSelectors: ['[data-tour="topbar-settings"]', '[data-tour="sidebar-settings"]'],
         sidebarMode: 'mobile-only-open',
         preferredPlacement: 'bottom-end',
@@ -621,16 +640,41 @@ export function App() {
         preferredPlacement: 'right',
       },
       {
+        id: 'month',
+        title: isTourMonthVisible ? 'Month view & daily %' : 'Open Month view',
+        description: isTourMonthVisible
+          ? 'See daily attendance % badges across the whole month, click any day to log, or drag pills across dates. Tapping a day number jumps to that week on the Timeline.'
+          : 'Switch to Month view to check daily attendance % across your calendar at a glance.',
+        tryPrompt: isTourMonthVisible
+          ? 'Try it: Browse the daily % badges, or tap Next to continue.'
+          : 'Try it: Tap the highlighted Month tab above.',
+        feedbackText: isTourMonthVisible ? tourFeedback.month : undefined,
+        tip: 'Views: 1 or w (Timeline), 2 or m (Month), 3 or a (Summary).',
+        targetSelectors: isTourMonthVisible
+          ? ['[data-tour="month-view"]', '[data-tour="topbar-month-tab"]']
+          : ['[data-tour="topbar-month-tab"]'],
+        sidebarMode: 'closed',
+        preferredPlacement: isTourMonthVisible ? 'bottom' : 'bottom-end',
+        primaryButtonLabel: isTourMonthVisible ? 'Next' : 'Open Month',
+        onPrimaryAction: isTourMonthVisible
+          ? undefined
+          : () => {
+              setViewMode('month');
+            },
+      },
+      {
         id: 'summary',
         title: isTourSummaryVisible
-          ? 'Summary & attendance buffer'
+          ? 'Summary, buffer & subject drill-down'
           : 'Tap Summary to view stats',
         description: isTourSummaryVisible
-          ? 'Scroll up or down here to check overall %, how many points you can miss or need for your 75% target, semester cards, and per-subject grades.'
+          ? 'Check overall %, how many points you can miss or need for your target, semester cards, and per-subject grades. Tap any subject card to explore its breakdown.'
           : 'Switch to Summary to inspect your overall %, target buffer, and per-subject breakdown.',
         tryPrompt: isTourSummaryVisible
-          ? undefined
+          ? 'Try it: Tap DBMS, ML, or IOT below to try its What-if simulator & history.'
           : 'Try it: Tap the highlighted Summary tab above.',
+        subDialogHint:
+          'Read-only tour preview — test the What-if simulator, filter chips, and search, then close or tap Next step.',
         tip: 'Views: 1 (Timeline), 2 (Month), 3 (Summary).',
         targetSelectors: isTourSummaryVisible
           ? [
@@ -641,40 +685,62 @@ export function App() {
           : ['[data-tour="topbar-summary-tab"]'],
         sidebarMode: 'closed',
         preferredPlacement: isTourSummaryVisible ? 'bottom' : 'bottom-end',
-        primaryButtonLabel: isTourSummaryVisible
-          ? isBlankWorkspace
-            ? 'Finish tour'
-            : 'Done'
-          : 'Open Summary',
+        primaryButtonLabel: isTourSummaryVisible ? 'Next' : 'Open Summary',
         onPrimaryAction: isTourSummaryVisible
           ? undefined
           : () => {
               setViewMode('dashboard');
             },
       },
+      {
+        id: 'rooms',
+        title: 'Rooms & classmate sharing',
+        description:
+          'Create or join Rooms via invite code or link, inherit subjects & statuses, trust classmates to auto-accept slots, and review suggestions — or share your setup with a link.',
+        tip: 'Rooms & classmate sharing work with optional Cloud Sign-in.',
+        targetSelectors: ['[data-tour="topbar-rooms"]', '[data-tour="sidebar-rooms"]'],
+        sidebarMode: 'mobile-only-open',
+        preferredPlacement: 'bottom-end',
+        blockTargetClick: true,
+      },
+      {
+        id: 'backup_sync',
+        title: 'Backup, templates & cloud sync',
+        description:
+          'Export JSON or CSV backups, load ready-made templates (like Sem 8), or sign in to Cloud Sync across devices. Replay this tour or inspect shortcuts anytime from Help (?).',
+        tip: 'You can also install Dayroll as an app from the top bar, menu, or Settings → App & Support.',
+        targetSelectors: ['[data-tour="topbar-backup"]', '[data-tour="sidebar-backup"]'],
+        sidebarMode: 'mobile-only-open',
+        preferredPlacement: 'bottom-end',
+        blockTargetClick: true,
+        primaryButtonLabel: isBlankWorkspace ? 'Finish tour' : 'Done',
+      },
     ],
-    [isBlankWorkspace, isDrawerLayout, isTouchOrMobile, isTourSummaryVisible, tourFeedback]
+    [
+      isBlankWorkspace,
+      isDrawerLayout,
+      isSmallMobile,
+      isTouchOrMobile,
+      isTourMonthVisible,
+      isTourSummaryVisible,
+      tourFeedback,
+    ]
   );
 
   const syncUiForTourStep = useCallback((step: TourStep | undefined) => {
     if (!step) return;
-    const targetView: ViewMode = step.id === 'summary' ? 'dashboard' : 'grid';
-    if (step.id !== 'summary') {
-      setViewMode(targetView);
-    } else {
-      // Stage A of Summary step starts on Timeline so the user can tap Summary tab
-      setViewMode('grid');
-    }
+    // Stage A of Month & Summary steps starts on Timeline so the user can tap the highlighted tab
+    setViewMode('grid');
 
     if (typeof window === 'undefined') return;
     const width = window.innerWidth;
     const isDesktop = width >= 1024;
-    const isSmallMobile = width < 640;
+    const smallMobile = width < 640;
 
     if (step.sidebarMode === 'open') {
       setSidebarOpen(true);
     } else if (step.sidebarMode === 'mobile-only-open') {
-      if (isSmallMobile) {
+      if (smallMobile) {
         setSidebarOpen(true);
       } else if (!isDesktop) {
         setSidebarOpen(false);
@@ -692,13 +758,18 @@ export function App() {
   const startTour = useCallback(() => {
     setPopoverState(null);
     setSuggestionPopoverState(null);
+    setSuggestionOverlapState(null);
+    setSelectedSummarySubjectId(null);
     setRoomsOpen(false);
     setRoomsInitialRoomId(null);
     setDraftSelection(null);
     setManageState((s) => ({ ...s, open: false }));
     setBackupOpen(false);
+    setCloudSyncOpen(false);
     setShortcutsOpen(false);
     setGoToDateOpen(false);
+    setFeedbackOpen(false);
+    setInstallModalOpen(false);
     dismissOnboarding();
 
     preTourSidebarOpenRef.current = sidebarOpen;
@@ -741,6 +812,9 @@ export function App() {
         setAnchorDate(preTourAnchorDateRef.current);
       }
       setPopoverState(null);
+      setSuggestionPopoverState(null);
+      setSuggestionOverlapState(null);
+      setSelectedSummarySubjectId(null);
       setDraftSelection(null);
       setManageState((s) => ({ ...s, open: false }));
       setTourState({ open: true, stepIndex: bounded });
@@ -2353,6 +2427,14 @@ export function App() {
               onRequestEdit={handleRequestEdit}
               onUpdateSessionDate={handleSessionDragUpdate}
               onOpenWeekForDate={(d) => {
+                if (isTourActive && tourSteps[tourState.stepIndex]?.id === 'month') {
+                  setTourFeedback((prev) => ({
+                    ...prev,
+                    month:
+                      'In your real calendar, tapping a date number jumps straight to that week on the Timeline.',
+                  }));
+                  return;
+                }
                 setAnchorDate(d);
                 handleChangeView('grid');
               }}
@@ -2360,6 +2442,7 @@ export function App() {
               onNextPeriod={handleNextPeriod}
               onOverflowOpenChange={setMonthOverflowOpen}
               closeOverflowSignal={closeMonthOverflowSignal}
+              tourBottomPadding={isTourActive}
             />
           ) : (
             <DashboardView
@@ -2418,6 +2501,7 @@ export function App() {
         todayStr={todayStr}
         targetPercentage={displaySettings.target_percentage}
         activeSemester={displayActiveSemester}
+        readOnly={isTourActive}
         onClose={() => setSelectedSummarySubjectId(null)}
         onLogSession={(subj) => {
           const targetDate =
@@ -2496,6 +2580,8 @@ export function App() {
             const now = Date.now();
             setTourDemoRaw((prev) => {
               if (!prev) return prev;
+              const pendingStatusId =
+                findPendingStatus(prev.statuses)?.id ?? baseInput.status_id;
               const nextSessions = prev.sessions.map((s) =>
                 anchorId && s.id === anchorId
                   ? {
@@ -2517,7 +2603,7 @@ export function App() {
                 end_time: baseInput.end_time,
                 slot_type_id: baseInput.slot_type_id ?? null,
                 subject_id: baseInput.subject_id,
-                status_id: baseInput.status_id,
+                status_id: d > todayStr ? pendingStatusId : baseInput.status_id,
                 points: baseInput.points,
                 note: baseInput.note?.trim() || undefined,
                 recurrence_id: recurrenceId,
@@ -2931,13 +3017,13 @@ export function App() {
         onDismissBlank={dismissOnboarding}
       />
 
-      {/* 6-Step Guided App Tour (with ephemeral interactive demo data) */}
+      {/* Guided App Tour (with ephemeral interactive demo data) */}
       <AppTourOverlay
         open={tourState.open}
         steps={tourSteps}
         stepIndex={Math.min(tourState.stepIndex, tourSteps.length - 1)}
         isBlankWorkspace={isBlankWorkspace}
-        subDialogOpen={Boolean(popoverState || manageState.open)}
+        subDialogOpen={Boolean(popoverState || manageState.open || selectedSummarySubject)}
         onStepChange={handleTourStepChange}
         onClose={() => closeTour()}
         onComplete={handleCompleteTour}

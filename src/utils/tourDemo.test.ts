@@ -30,6 +30,7 @@ describe('tourDemo interactive state', () => {
       ['Present', 'ATTENDED'],
       ['Absent', 'HELD_NOT_ATTENDED'],
       ['Off', 'EXCLUDED'],
+      ['Pending', 'EXCLUDED'],
     ]);
     expect(demo.slotTypes.map((sl) => sl.name)).toEqual([
       'Lab',
@@ -42,10 +43,11 @@ describe('tourDemo interactive state', () => {
     const visibleDateSet = new Set(demo.sessions.map((s) => s.date));
     expect(visibleDateSet.has(todayStr)).toBe(true);
     expect((demo.sessionsByDate.get(todayStr) ?? []).length).toBeGreaterThanOrEqual(3);
+    expect(demo.sessions.some((s) => Boolean(s.recurrence_id))).toBe(true);
 
     expect(demo.summary.overall.attendedPoints).toBe(10);
     expect(demo.summary.overall.heldPoints).toBe(12);
-    expect(demo.summary.overall.excludedPoints).toBe(1);
+    expect(demo.summary.overall.excludedPoints).toBe(2);
     expect(demo.summary.overall.percentage).toBe(83.33);
   });
 

@@ -56,6 +56,7 @@ interface SubjectDetailModalProps {
   onJumpToDate: (dateStr: string) => void;
   onRequestDisableSubject: (subject: Subject) => void;
   onEnableSubject: (subject: Subject) => Promise<void>;
+  readOnly?: boolean;
 }
 
 const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
@@ -157,6 +158,7 @@ export function SubjectDetailModal({
   onJumpToDate,
   onRequestDisableSubject,
   onEnableSubject,
+  readOnly = false,
 }: SubjectDetailModalProps) {
   const { isDark } = useTheme();
   const [simAttendPts, setSimAttendPts] = useState(0);
@@ -276,105 +278,123 @@ export function SubjectDetailModal({
     const statusBg = hexToRgba(status.color, isDark ? 0.2 : 0.12);
     const statusBorder = hexToRgba(status.color, isDark ? 0.42 : 0.3);
 
+    const rowInner = (
+      <>
+        <div className="min-w-0 space-y-1">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[13px] font-medium text-gcal-text">
+              {formatEntryDateLabel(session.date, todayStr)}
+            </span>
+            <span className="inline-flex items-center gap-1 text-[11.5px] text-gcal-textMuted tabular-nums">
+              <Clock className="w-3 h-3 shrink-0" />
+              {session.start_time}–{session.end_time}
+            </span>
+            {slotType && (
+              <span className="px-1.5 py-0.5 rounded-md bg-gcal-surfaceAlt border border-gcal-borderLight text-[10.5px] font-medium text-gcal-textMuted">
+                {slotType.name}
+              </span>
+            )}
+            {isUpcoming && (
+              <span className="px-1.5 py-0.5 rounded-md bg-gcal-blueTint/70 text-gcal-blue text-[10px] font-semibold">
+                Upcoming
+              </span>
+            )}
+            {excludedByDisable && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 text-[10px] font-medium">
+                <CalendarOff className="w-2.5 h-2.5" />
+                Ignored (disabled)
+              </span>
+            )}
+          </div>
+
+          {(session.note || session.room_source) && (
+            <div className="flex items-center gap-2 flex-wrap text-[11px] text-gcal-textSubtle">
+              {session.note && (
+                <span className="truncate max-w-full text-gcal-textMuted">
+                  {session.note}
+                </span>
+              )}
+              {session.room_source && (
+                <span className="inline-flex items-center gap-1 text-gcal-textSubtle">
+                  <Users className="w-3 h-3 text-gcal-blue shrink-0" />
+                  <span>
+                    From {session.room_source.displayName} · {session.room_source.roomName}
+                  </span>
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <span
+            className="px-2 py-0.5 rounded-full text-[11px] font-medium border inline-flex items-center gap-1.5"
+            style={{
+              backgroundColor: statusBg,
+              borderColor: statusBorder,
+              color: isDark ? '#e3e3e3' : '#1f1f1f',
+            }}
+          >
+            <span
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: status.color }}
+            />
+            <span>{status.label}</span>
+            <span className="text-[10.5px] opacity-80 tabular-nums">
+              · {formatPoints(points)} {points === 1 ? 'pt' : 'pts'}
+            </span>
+          </span>
+          {!readOnly && (
+            <Pencil className="w-3.5 h-3.5 text-gcal-textSubtle opacity-0 group-hover:opacity-100 transition-opacity hidden sm:block" />
+          )}
+        </div>
+      </>
+    );
+
     return (
       <div
         key={session.id}
         className={`flex items-stretch gap-1.5 rounded-xl border transition-colors ${
           excludedByDisable
             ? 'border-gcal-borderLight bg-gcal-shell/60 opacity-80'
-            : 'border-gcal-borderLight bg-gcal-surface hover:border-gcal-border'
+            : readOnly
+              ? 'border-gcal-borderLight bg-gcal-surface'
+              : 'border-gcal-borderLight bg-gcal-surface hover:border-gcal-border'
         }`}
       >
-        <button
-          type="button"
-          onClick={(e) => {
-            const rect = e.currentTarget.getBoundingClientRect();
-            onEditSession(session, {
-              left: rect.left,
-              top: rect.top,
-              width: rect.width,
-              height: rect.height,
-            });
-          }}
-          className="group flex-1 min-w-0 px-3 py-2.5 flex items-center justify-between gap-2.5 text-left rounded-l-xl hover:bg-gcal-hover/40 transition-colors"
-        >
-          <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-[13px] font-medium text-gcal-text">
-                {formatEntryDateLabel(session.date, todayStr)}
-              </span>
-              <span className="inline-flex items-center gap-1 text-[11.5px] text-gcal-textMuted tabular-nums">
-                <Clock className="w-3 h-3 shrink-0" />
-                {session.start_time}–{session.end_time}
-              </span>
-              {slotType && (
-                <span className="px-1.5 py-0.5 rounded-md bg-gcal-surfaceAlt border border-gcal-borderLight text-[10.5px] font-medium text-gcal-textMuted">
-                  {slotType.name}
-                </span>
-              )}
-              {isUpcoming && (
-                <span className="px-1.5 py-0.5 rounded-md bg-gcal-blueTint/70 text-gcal-blue text-[10px] font-semibold">
-                  Upcoming
-                </span>
-              )}
-              {excludedByDisable && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 text-[10px] font-medium">
-                  <CalendarOff className="w-2.5 h-2.5" />
-                  Ignored (disabled)
-                </span>
-              )}
-            </div>
-
-            {(session.note || session.room_source) && (
-              <div className="flex items-center gap-2 flex-wrap text-[11px] text-gcal-textSubtle">
-                {session.note && (
-                  <span className="truncate max-w-full text-gcal-textMuted">
-                    {session.note}
-                  </span>
-                )}
-                {session.room_source && (
-                  <span className="inline-flex items-center gap-1 text-gcal-textSubtle">
-                    <Users className="w-3 h-3 text-gcal-blue shrink-0" />
-                    <span>
-                      From {session.room_source.displayName} · {session.room_source.roomName}
-                    </span>
-                  </span>
-                )}
-              </div>
-            )}
+        {readOnly ? (
+          <div className="flex-1 min-w-0 px-3 py-2.5 flex items-center justify-between gap-2.5 text-left rounded-xl">
+            {rowInner}
           </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <span
-              className="px-2 py-0.5 rounded-full text-[11px] font-medium border inline-flex items-center gap-1.5"
-              style={{
-                backgroundColor: statusBg,
-                borderColor: statusBorder,
-                color: isDark ? '#e3e3e3' : '#1f1f1f',
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                onEditSession(session, {
+                  left: rect.left,
+                  top: rect.top,
+                  width: rect.width,
+                  height: rect.height,
+                });
               }}
+              className="group flex-1 min-w-0 px-3 py-2.5 flex items-center justify-between gap-2.5 text-left rounded-l-xl hover:bg-gcal-hover/40 transition-colors"
             >
-              <span
-                className="w-2 h-2 rounded-full shrink-0"
-                style={{ backgroundColor: status.color }}
-              />
-              <span>{status.label}</span>
-              <span className="text-[10.5px] opacity-80 tabular-nums">
-                · {formatPoints(points)} {points === 1 ? 'pt' : 'pts'}
-              </span>
-            </span>
-            <Pencil className="w-3.5 h-3.5 text-gcal-textSubtle opacity-0 group-hover:opacity-100 transition-opacity hidden sm:block" />
-          </div>
-        </button>
+              {rowInner}
+            </button>
 
-        <button
-          type="button"
-          onClick={() => onJumpToDate(session.date)}
-          title={`Open ${formatShortDateLabel(session.date)} in Timeline`}
-          aria-label={`Open ${formatEntryDateLabel(session.date, todayStr)} in Timeline`}
-          className="px-2.5 flex items-center justify-center border-l border-gcal-borderLight text-gcal-textMuted hover:text-gcal-blue hover:bg-gcal-hover/50 rounded-r-xl transition-colors shrink-0"
-        >
-          <ArrowUpRight className="w-4 h-4" />
-        </button>
+            <button
+              type="button"
+              onClick={() => onJumpToDate(session.date)}
+              title={`Open ${formatShortDateLabel(session.date)} in Timeline`}
+              aria-label={`Open ${formatEntryDateLabel(session.date, todayStr)} in Timeline`}
+              className="px-2.5 flex items-center justify-center border-l border-gcal-borderLight text-gcal-textMuted hover:text-gcal-blue hover:bg-gcal-hover/50 rounded-r-xl transition-colors shrink-0"
+            >
+              <ArrowUpRight className="w-4 h-4" />
+            </button>
+          </>
+        )}
       </div>
     );
   };
@@ -385,6 +405,7 @@ export function SubjectDetailModal({
       onClick={onClose}
     >
       <div
+        data-tour-subdialog="true"
         className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-[24px] sm:rounded-[28px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.05] dark:ring-white/10 overflow-hidden"
         role="dialog"
         aria-modal="true"
@@ -413,6 +434,11 @@ export function SubjectDetailModal({
                     )} – ${formatShortDateLabel(activeSemester.end_date)})`
                   : 'All time'}
               </span>
+              {readOnly && (
+                <span className="px-2 py-0.5 rounded-full bg-gcal-blueTint/70 text-gcal-blue text-[10.5px] font-medium">
+                  Tour preview · read-only
+                </span>
+              )}
               {subject.disabled_mode === 'all' && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gcal-surfaceAlt text-gcal-textMuted text-[11px]">
                   <CalendarOff className="w-3 h-3" /> All excluded
@@ -427,35 +453,39 @@ export function SubjectDetailModal({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => onLogSession(subject)}
-              className="h-8 px-3 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[12px] font-medium inline-flex items-center gap-1 transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Log</span>
-              <span className="hidden sm:inline">session</span>
-            </button>
+            {!readOnly && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onLogSession(subject)}
+                  className="h-8 px-3 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[12px] font-medium inline-flex items-center gap-1 transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Log</span>
+                  <span className="hidden sm:inline">session</span>
+                </button>
 
-            {isDisabled ? (
-              <button
-                type="button"
-                onClick={() => void onEnableSubject(subject)}
-                className="h-8 px-3 rounded-full bg-gcal-blueTint text-gcal-blue text-[12px] font-medium inline-flex items-center gap-1 hover:bg-gcal-blueTint/80 transition-colors"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Re-enable</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onRequestDisableSubject(subject)}
-                title="Disable subject from attendance calculation"
-                className="h-8 px-3 rounded-full border border-gcal-border text-[12px] text-gcal-textMuted hover:bg-gcal-surfaceAlt transition-colors hidden sm:inline-flex items-center gap-1"
-              >
-                <CalendarOff className="w-3.5 h-3.5" />
-                <span>Disable</span>
-              </button>
+                {isDisabled ? (
+                  <button
+                    type="button"
+                    onClick={() => void onEnableSubject(subject)}
+                    className="h-8 px-3 rounded-full bg-gcal-blueTint text-gcal-blue text-[12px] font-medium inline-flex items-center gap-1 hover:bg-gcal-blueTint/80 transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Re-enable</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onRequestDisableSubject(subject)}
+                    title="Disable subject from attendance calculation"
+                    className="h-8 px-3 rounded-full border border-gcal-border text-[12px] text-gcal-textMuted hover:bg-gcal-surfaceAlt transition-colors hidden sm:inline-flex items-center gap-1"
+                  >
+                    <CalendarOff className="w-3.5 h-3.5" />
+                    <span>Disable</span>
+                  </button>
+                )}
+              </>
             )}
 
             <button
@@ -598,7 +628,7 @@ export function SubjectDetailModal({
               </p>
             )}
 
-            {!isDisabled && (
+            {!isDisabled && !readOnly && (
               <div className="sm:hidden pt-1">
                 <button
                   type="button"
@@ -767,16 +797,37 @@ export function SubjectDetailModal({
                     const shortMark =
                       entry.status.label.trim().charAt(0).toUpperCase() ||
                       (isAttended ? 'P' : 'M');
+                    const baseTooltip = `${formatEntryDateLabel(
+                      entry.session.date,
+                      todayStr
+                    )} · ${entry.session.start_time} · ${entry.status.label} (${formatPoints(
+                      entry.points
+                    )} ${entry.points === 1 ? 'pt' : 'pts'})`;
+                    const pillStyle = {
+                      backgroundColor: hexToRgba(
+                        entry.status.color,
+                        isDark ? 0.24 : 0.14
+                      ),
+                      borderColor: hexToRgba(entry.status.color, isDark ? 0.48 : 0.35),
+                      color: isDark ? '#f1f3f4' : '#1f1f1f',
+                    };
+                    if (readOnly) {
+                      return (
+                        <span
+                          key={entry.session.id}
+                          title={baseTooltip}
+                          className="w-7 h-7 rounded-lg border text-[11px] font-semibold inline-flex items-center justify-center"
+                          style={pillStyle}
+                        >
+                          {shortMark}
+                        </span>
+                      );
+                    }
                     return (
                       <button
                         key={entry.session.id}
                         type="button"
-                        title={`${formatEntryDateLabel(
-                          entry.session.date,
-                          todayStr
-                        )} · ${entry.session.start_time} · ${entry.status.label} (${formatPoints(
-                          entry.points
-                        )} ${entry.points === 1 ? 'pt' : 'pts'}) — click to edit`}
+                        title={`${baseTooltip} — click to edit`}
                         onClick={(e) => {
                           const rect = e.currentTarget.getBoundingClientRect();
                           onEditSession(entry.session, {
@@ -787,14 +838,7 @@ export function SubjectDetailModal({
                           });
                         }}
                         className="w-7 h-7 rounded-lg border text-[11px] font-semibold inline-flex items-center justify-center transition-transform hover:scale-105"
-                        style={{
-                          backgroundColor: hexToRgba(
-                            entry.status.color,
-                            isDark ? 0.24 : 0.14
-                          ),
-                          borderColor: hexToRgba(entry.status.color, isDark ? 0.48 : 0.35),
-                          color: isDark ? '#f1f3f4' : '#1f1f1f',
-                        }}
+                        style={pillStyle}
                       >
                         {shortMark}
                       </button>
@@ -825,7 +869,9 @@ export function SubjectDetailModal({
                 Lecture &amp; session history ({totalSessionCount})
               </h3>
               <span className="text-[11px] text-gcal-textSubtle">
-                Click a row to edit · Arrow opens week in Timeline
+                {readOnly
+                  ? 'Read-only preview — use simulator, filters & search above'
+                  : 'Click a row to edit · Arrow opens week in Timeline'}
               </span>
             </div>
 
@@ -958,14 +1004,16 @@ export function SubjectDetailModal({
                   No lectures or sessions logged for <strong>{subject.name}</strong>{' '}
                   {activeSemester ? `in ${activeSemester.name}` : 'yet'}.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => onLogSession(subject)}
-                  className="h-9 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[12.5px] font-medium inline-flex items-center gap-1.5"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Log first {subject.name} session</span>
-                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={() => onLogSession(subject)}
+                    className="h-9 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[12.5px] font-medium inline-flex items-center gap-1.5"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Log first {subject.name} session</span>
+                  </button>
+                )}
               </div>
             ) : filteredLogged.length === 0 && filteredUpcoming.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-gcal-border p-6 text-center space-y-2">

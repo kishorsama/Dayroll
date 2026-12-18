@@ -402,6 +402,7 @@ export function TopBar({
 
         <button
           type="button"
+          data-tour="topbar-rooms"
           onClick={onOpenRooms}
           title="Rooms & Clubs — sync & share setup with classmates"
           aria-label="Rooms and Clubs"
@@ -447,6 +448,7 @@ export function TopBar({
           <button
             type="button"
             role="tab"
+            data-tour="topbar-month-tab"
             aria-selected={viewMode === 'month'}
             aria-label="Month view"
             onClick={() => onChangeView('month')}
@@ -489,6 +491,7 @@ export function TopBar({
         <div className="hidden sm:flex items-center gap-0.5 shrink-0">
           <button
             type="button"
+            data-tour="topbar-backup"
             onClick={onOpenBackup}
             title="Backup & Templates (JSON / CSV)"
             aria-label="Backup and Templates"

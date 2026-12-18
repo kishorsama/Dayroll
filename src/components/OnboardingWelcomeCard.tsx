@@ -143,7 +143,7 @@ export function OnboardingWelcomeCard({
               </h2>
               <p className="text-[13px] text-gcal-textMuted mt-1 leading-relaxed">
                 {isPostTour
-                  ? 'That was sample demo data — your real calendar is still clean. Use the starter setup below, or start with a blank canvas.'
+                  ? 'That was sample demo data — your real calendar is still clean. Pick the Quick starter or a preset template below, or start with a blank canvas.'
                   : 'Your calendar starts blank so empty slots never affect your percentage. Load a simple starter setup in one click, or start from scratch.'}
               </p>
             </div>

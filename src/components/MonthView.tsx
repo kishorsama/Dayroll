@@ -57,6 +57,7 @@ interface MonthViewProps {
   onNextPeriod?: () => void;
   onOverflowOpenChange?: (open: boolean) => void;
   closeOverflowSignal?: number;
+  tourBottomPadding?: boolean;
 }
 
 const MONTH_SHORT = [
@@ -96,6 +97,7 @@ export function MonthView({
   onNextPeriod,
   onOverflowOpenChange,
   closeOverflowSignal = 0,
+  tourBottomPadding = false,
 }: MonthViewProps) {
   const year = anchorDate.getFullYear();
   const month = anchorDate.getMonth();
@@ -338,6 +340,7 @@ export function MonthView({
   return (
     <div
       ref={rootRef}
+      data-tour="month-view"
       className="flex-1 min-w-0 min-h-0 flex flex-col bg-gcal-surface rounded-[24px] border border-gcal-border/80 overflow-hidden shadow-[0_1px_2px_rgba(60,64,67,0.08)] touch-callout-none select-none relative"
     >
       {/* Compact Month Attendance Summary Strip */}
@@ -387,7 +390,9 @@ export function MonthView({
       {/* Scrollable wrapper for narrow screens */}
       <div
         ref={scrollContainerRef}
-        className="flex-1 min-h-0 overflow-auto gcal-scroll flex flex-col"
+        className={`flex-1 min-h-0 overflow-auto gcal-scroll flex flex-col ${
+          tourBottomPadding ? 'pb-40 md:pb-24' : ''
+        }`}
       >
         <div className="min-w-[680px] flex-1 flex flex-col overflow-x-hidden">
           {/* Weekday Headers */}

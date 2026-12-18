@@ -22,6 +22,7 @@ export interface TourStep {
   sidebarMode: 'open' | 'closed' | 'mobile-only-open';
   avoidTopSelector?: string;
   preferredPlacement?: Placement;
+  blockTargetClick?: boolean;
   primaryButtonLabel?: string;
   onPrimaryAction?: () => void;
   actionLabel?: string;
@@ -148,7 +149,14 @@ export function AppTourOverlay({
 
     const measure = (attempt = 0) => {
       if (cancelled) return;
-      const el = document.querySelector<HTMLElement>('[data-tour-subdialog="true"]');
+      const matches = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-tour-subdialog="true"]')
+      );
+      const visibleMatches = matches.filter((node) => {
+        const r = node.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      const el = visibleMatches[visibleMatches.length - 1] ?? matches[matches.length - 1];
       if (!el) {
         if (attempt < 8) {
           retryTimer = setTimeout(() => measure(attempt + 1), 40);
@@ -331,6 +339,9 @@ export function AppTourOverlay({
   useEffect(() => {
     if (!open || subDialogOpen || !targetEl || isSelfScrollableTarget) return;
     if (currentStep?.id === 'gestures') return;
+    if (currentStep?.id === 'month' && targetEl.matches('[data-tour="month-view"]')) {
+      return;
+    }
 
     let touchStartX = 0;
     let touchStartY = 0;
@@ -609,6 +620,20 @@ export function AppTourOverlay({
               left: `${highlightBox.left + highlightBox.width}px`,
             }}
           />
+
+          {/* Optional click-blocker over spotlight-only targets so informational steps don't open live modals */}
+          {currentStep.blockTargetClick && (
+            <div
+              aria-hidden="true"
+              className="fixed rounded-2xl pointer-events-auto cursor-default"
+              style={{
+                top: `${highlightBox.top}px`,
+                left: `${highlightBox.left}px`,
+                width: `${highlightBox.width}px`,
+                height: `${highlightBox.height}px`,
+              }}
+            />
+          )}
 
           {/* Glowing spotlight outline (click-through) */}
           <div

@@ -548,6 +548,7 @@ export function Sidebar({
                 subtitle: 'Sync & share with classmates',
                 Icon: Users,
                 onClick: onOpenRooms,
+                dataTour: 'sidebar-rooms',
                 badge: roomsBadgeCount,
               },
               {
@@ -560,6 +561,7 @@ export function Sidebar({
                 label: 'Backup & Templates',
                 Icon: DatabaseBackup,
                 onClick: onOpenBackup,
+                dataTour: 'sidebar-backup',
               },
             ] as Array<{
               label: string;

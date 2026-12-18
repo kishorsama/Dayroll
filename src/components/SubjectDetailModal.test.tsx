@@ -173,5 +173,39 @@ describe('Summary subject detail drill-down', () => {
     expect(html).toContain('From Bob · CSE-A');
     expect(html).toContain('Lecture 1');
   });
+
+  it('keeps What-if simulator and filters interactive while disabling mutating actions in readOnly tour preview', () => {
+    const summary = calculateAttendanceSummary(sessions, subjects, statuses);
+    const stats = summary.subjectMap.get('sub-1') ?? null;
+
+    const html = renderToStaticMarkup(
+      <SubjectDetailModal
+        subject={subjects[0]}
+        summaryStats={stats}
+        sessions={sessions}
+        statuses={statuses}
+        slotTypes={slotTypes}
+        todayStr="2026-12-18"
+        targetPercentage={75}
+        activeSemester={semester}
+        readOnly
+        onClose={vi.fn()}
+        onLogSession={vi.fn()}
+        onEditSession={vi.fn()}
+        onJumpToDate={vi.fn()}
+        onRequestDisableSubject={vi.fn()}
+        onEnableSubject={vi.fn(async () => {})}
+      />
+    );
+
+    expect(html).toContain('data-tour-subdialog="true"');
+    expect(html).toContain('Tour preview · read-only');
+    expect(html).toContain('What-if simulator');
+    expect(html).toContain('Search date, status, note...');
+    expect(html).not.toContain('Log session');
+    expect(html).not.toContain('Disable subject');
+    expect(html).not.toContain('in Timeline');
+    expect(html).not.toContain('click to edit');
+  });
 });
 

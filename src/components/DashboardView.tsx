@@ -350,7 +350,7 @@ export function DashboardView({
         )}
 
         {/* Per-Subject Breakdown */}
-        <div>
+        <div data-tour="dashboard-subjects">
           <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
             <div className="flex items-center gap-3 flex-wrap">
               <h2 className="text-[16px] font-medium text-gcal-text">

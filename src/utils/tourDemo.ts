@@ -117,6 +117,7 @@ export function createInitialTourDemoSeed({
       label: 'Present',
       category: 'ATTENDED',
       color: '#1e8e3e',
+      sort_order: 0,
       created_at: baseTime + 1,
     },
     {
@@ -124,6 +125,7 @@ export function createInitialTourDemoSeed({
       label: 'Absent',
       category: 'HELD_NOT_ATTENDED',
       color: '#d93025',
+      sort_order: 1,
       created_at: baseTime + 2,
     },
     {
@@ -131,7 +133,16 @@ export function createInitialTourDemoSeed({
       label: 'Off',
       category: 'EXCLUDED',
       color: '#5f6368',
+      sort_order: 2,
       created_at: baseTime + 3,
+    },
+    {
+      id: 'tour-status-pending',
+      label: 'Pending',
+      category: 'EXCLUDED',
+      color: '#80868b',
+      sort_order: 3,
+      created_at: baseTime + 4,
     },
   ];
 
@@ -182,6 +193,14 @@ export function createInitialTourDemoSeed({
   const d2 = otherDays[1] ?? focusDate;
   const d3 = otherDays[2] ?? focusDate;
   const d4 = otherDays[3] ?? focusDate;
+  const pendingDemoDate = weekStrs.find((d) => d > todayStr) ?? d4;
+  const mlWeekday = parseLocalDate(focusDate).getDay();
+  const mlRecurrenceRule = {
+    frequency: 'WEEKLY' as const,
+    interval: 1,
+    weekdays: [mlWeekday],
+    endType: 'NEVER' as const,
+  };
 
   const rawSessions: Array<{
     date: string;
@@ -191,6 +210,13 @@ export function createInitialTourDemoSeed({
     subject_id: string;
     status_id: string;
     points: number;
+    recurrence_id?: string | null;
+    recurrence_rule?: {
+      frequency: 'WEEKLY';
+      interval: number;
+      weekdays?: number[];
+      endType: 'NEVER';
+    } | null;
   }> = [
     {
       date: focusDate,
@@ -209,6 +235,8 @@ export function createInitialTourDemoSeed({
       subject_id: 'tour-subj-ml',
       status_id: 'tour-status-present',
       points: 1,
+      recurrence_id: 'tour-rec-ml',
+      recurrence_rule: mlRecurrenceRule,
     },
     {
       date: focusDate,
@@ -300,6 +328,17 @@ export function createInitialTourDemoSeed({
       status_id: 'tour-status-present',
       points: 1,
     },
+    {
+      date: pendingDemoDate,
+      start_time: '15:00',
+      end_time: '16:00',
+      slot_type_id: null,
+      subject_id: 'tour-subj-ml',
+      status_id: 'tour-status-pending',
+      points: 1,
+      recurrence_id: 'tour-rec-ml',
+      recurrence_rule: mlRecurrenceRule,
+    },
   ];
 
   const sessions: Session[] = rawSessions.map((item, idx) => ({
@@ -311,6 +350,8 @@ export function createInitialTourDemoSeed({
     subject_id: item.subject_id,
     status_id: item.status_id,
     points: item.points,
+    ...(item.recurrence_id ? { recurrence_id: item.recurrence_id } : {}),
+    ...(item.recurrence_rule ? { recurrence_rule: item.recurrence_rule } : {}),
     created_at: baseTime + idx,
     updated_at: baseTime + idx,
   }));
