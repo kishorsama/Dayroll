@@ -2127,6 +2127,7 @@ export function App() {
         onPrevPeriod={handlePrevPeriod}
         onNextPeriod={handleNextPeriod}
         onChangeView={handleChangeView}
+        onOpenGoToDate={() => setGoToDateOpen(true)}
         onOpenSettings={() => setManageState({ open: true, tab: 'slots' })}
         onOpenBackup={() => setBackupOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}

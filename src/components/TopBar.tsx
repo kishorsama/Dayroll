@@ -1,9 +1,10 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   BarChart3,
   CalendarDays,
   CalendarRange,
-  Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Cloud,
@@ -12,6 +13,7 @@ import {
   Download,
   HardDrive,
   HelpCircle,
+  Keyboard,
   Laptop,
   Loader2,
   LogIn,
@@ -27,7 +29,11 @@ import { usePeriodTransition } from '../hooks/usePeriodTransition';
 import type { ViewMode } from '../types';
 import { usePeriodSwipe } from '../utils/periodSwipe';
 import { isMobilePlatform } from '../utils/pwaInstall';
-import { useTheme, type ThemePreference } from '../utils/theme';
+import {
+  getSystemPrefersDark,
+  useTheme,
+  type ThemePreference,
+} from '../utils/theme';
 import { UserAvatar } from './UserAvatar';
 import {
   formatLocalDate,
@@ -48,6 +54,7 @@ interface TopBarProps {
   onPrevPeriod: () => void;
   onNextPeriod: () => void;
   onChangeView: (mode: ViewMode) => void;
+  onOpenGoToDate?: () => void;
   onOpenSettings: () => void;
   onOpenBackup: () => void;
   onOpenShortcuts: () => void;
@@ -102,6 +109,7 @@ export function TopBar({
   onPrevPeriod,
   onNextPeriod,
   onChangeView,
+  onOpenGoToDate,
   onOpenSettings,
   onOpenBackup,
   onOpenShortcuts,
@@ -129,7 +137,61 @@ export function TopBar({
     onPrevPeriod,
     onNextPeriod,
   });
-  const { preference, isDark, setThemePreference, toggleTheme } = useTheme();
+  const { preference, setThemePreference } = useTheme();
+  const [helpMenuOpen, setHelpMenuOpen] = useState(false);
+  const helpMenuRef = useRef<HTMLDivElement>(null);
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressTitleClickRef = useRef(false);
+
+  useEffect(() => {
+    if (!helpMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (helpMenuRef.current && !helpMenuRef.current.contains(e.target as Node)) {
+        setHelpMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setHelpMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [helpMenuOpen]);
+
+  const systemDark = getSystemPrefersDark();
+  const nextThemePreference: ThemePreference =
+    preference === 'system'
+      ? systemDark
+        ? 'light'
+        : 'dark'
+      : systemDark
+        ? preference === 'light'
+          ? 'dark'
+          : 'system'
+        : preference === 'dark'
+          ? 'light'
+          : 'system';
+
+  const THEME_LABEL: Record<ThemePreference, string> = {
+    system: 'System',
+    light: 'Light',
+    dark: 'Dark',
+  };
+  const SystemThemeIcon = isMobilePlatform() ? Smartphone : Laptop;
+  const ActiveThemeIcon =
+    preference === 'light'
+      ? Sun
+      : preference === 'dark'
+        ? Moon
+        : SystemThemeIcon;
+  const themeTooltip = `Theme: ${THEME_LABEL[preference]} (click for ${THEME_LABEL[nextThemePreference]})`;
 
   return (
     <header className="h-14 sm:h-16 px-1.5 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-2 bg-gcal-shell shrink-0 select-none">
@@ -201,15 +263,58 @@ export function TopBar({
           </button>
 
           <div className="flex-1 sm:flex-initial flex items-center justify-center sm:justify-start gap-2 min-w-0 sm:ml-1.5 px-0.5 sm:px-0">
-            <h1
-              key={titleTransition.transitionKey}
-              className={`text-[14px] sm:text-[19px] lg:text-[21px] font-normal text-gcal-text truncate ${
-                titleTransition.transitionKey > 0 ? 'animate-gcal-title-fade' : ''
-              }`}
-            >
-              <span className="sm:hidden">{compactTitleText}</span>
-              <span className="hidden sm:inline">{titleText}</span>
-            </h1>
+            {onOpenGoToDate ? (
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  if (e.pointerType !== 'mouse') {
+                    swipeStartRef.current = { x: e.clientX, y: e.clientY };
+                    suppressTitleClickRef.current = false;
+                  }
+                }}
+                onPointerMove={(e) => {
+                  if (e.pointerType !== 'mouse' && swipeStartRef.current) {
+                    const dx = e.clientX - swipeStartRef.current.x;
+                    const dy = e.clientY - swipeStartRef.current.y;
+                    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+                      suppressTitleClickRef.current = true;
+                    }
+                  }
+                }}
+                onClick={() => {
+                  if (suppressTitleClickRef.current) {
+                    suppressTitleClickRef.current = false;
+                    swipeStartRef.current = null;
+                    return;
+                  }
+                  onOpenGoToDate();
+                }}
+                title="Go to date (g)"
+                aria-label={`${titleText} — Go to date`}
+                className="min-w-0 inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 -mx-1 rounded-lg hover:bg-gcal-hover active:bg-gcal-surfaceAlt transition-colors"
+              >
+                <h1
+                  key={titleTransition.transitionKey}
+                  className={`text-[14px] sm:text-[19px] lg:text-[21px] font-normal text-gcal-text truncate ${
+                    titleTransition.transitionKey > 0 ? 'animate-gcal-title-fade' : ''
+                  }`}
+                >
+                  <span className="sm:hidden">{compactTitleText}</span>
+                  <span className="hidden sm:inline">{titleText}</span>
+                </h1>
+                <ChevronDown className="w-3.5 h-3.5 text-gcal-textMuted shrink-0" />
+              </button>
+            ) : (
+              <h1
+                key={titleTransition.transitionKey}
+                className={`text-[14px] sm:text-[19px] lg:text-[21px] font-normal text-gcal-text truncate ${
+                  titleTransition.transitionKey > 0 ? 'animate-gcal-title-fade' : ''
+                }`}
+              >
+                <span className="sm:hidden">{compactTitleText}</span>
+                <span className="hidden sm:inline">{titleText}</span>
+              </h1>
+            )}
             {!isMonth && (
               <span className="hidden xl:inline-flex items-center px-2 py-0.5 rounded bg-gcal-surfaceAlt text-gcal-textMuted text-[11px] font-medium tabular-nums shrink-0">
                 Week {weekNum}
@@ -230,20 +335,9 @@ export function TopBar({
         </div>
       </div>
 
-      {/* Right cluster: File sync status, Backup, Settings, Segmented View Toggle */}
+      {/* Right cluster: Sync notices, Rooms, View Switcher, Utilities, Account */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-        {fileSync.status === 'locked' ? (
-          <button
-            type="button"
-            onClick={onOpenSyncModal}
-            title="Sign in to sync your attendance across devices"
-            aria-label="Sign in"
-            className="inline-flex items-center justify-center gap-1.5 w-8 h-8 sm:w-auto sm:px-2.5 rounded-full bg-gcal-blueTint/60 text-gcal-blue border border-gcal-blue/25 text-[11px] font-medium hover:bg-gcal-blueTint transition-colors shrink-0"
-          >
-            <LogIn className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">Sign in</span>
-          </button>
-        ) : fileSync.status === 'conflict' ? (
+        {fileSync.status === 'conflict' ? (
           <button
             type="button"
             onClick={onOpenSyncModal}
@@ -283,87 +377,15 @@ export function TopBar({
             <Loader2 className="w-3.5 h-3.5 animate-spin text-gcal-blue" />
             <span>Saving…</span>
           </span>
-        ) : fileSync.status === 'synced' ? (
-          fileSync.storage === 'cloud' ? (
-            <button
-              type="button"
-              onClick={onOpenSyncModal}
-              title={
-                fileSync.user
-                  ? `Signed in as ${fileSync.user.displayName} — click to manage`
-                  : 'Synced to cloud — click to manage'
-              }
-              className={`hidden sm:inline-flex items-center gap-1.5 h-8 ${
-                fileSync.user ? 'pl-1.5 pr-2.5' : 'px-2.5'
-              } rounded-full bg-gcal-surface border border-gcal-borderLight text-gcal-textMuted hover:bg-gcal-hover text-[11px] font-medium transition-colors max-w-[140px]`}
-            >
-              {fileSync.user ? (
-                <UserAvatar user={fileSync.user} size="xs" />
-              ) : (
-                <Cloud className="w-3.5 h-3.5 text-gcal-green shrink-0" />
-              )}
-              <span className="hidden md:inline truncate">
-                {fileSync.user ? fileSync.user.displayName : 'Cloud synced'}
-              </span>
-            </button>
-          ) : (
-            <span
-              title="Auto-saving to data/attendance.json"
-              className="hidden xl:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-gcal-surface border border-gcal-borderLight text-gcal-textMuted text-[11px] font-medium"
-            >
-              <HardDrive className="w-3.5 h-3.5 text-gcal-green" />
-              <span>attendance.json</span>
-            </span>
-          )
+        ) : fileSync.status === 'synced' && fileSync.storage === 'local-file' ? (
+          <span
+            title="Auto-saving to data/attendance.json"
+            className="hidden xl:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-gcal-surface border border-gcal-borderLight text-gcal-textMuted text-[11px] font-medium"
+          >
+            <HardDrive className="w-3.5 h-3.5 text-gcal-green" />
+            <span>attendance.json</span>
+          </span>
         ) : null}
-
-        <div
-          role="radiogroup"
-          aria-label="Theme preference"
-          className="hidden md:inline-flex items-center rounded-full border border-gcal-border dark:border-[#5f6368]/70 p-0.5 bg-gcal-surface/70 shrink-0"
-        >
-          {(
-            [
-              {
-                id: 'system',
-                label: 'As per system',
-                Icon: isMobilePlatform() ? Smartphone : Laptop,
-              },
-              { id: 'light', label: 'Light mode', Icon: Sun },
-              { id: 'dark', label: 'Dark mode', Icon: Moon },
-            ] as const
-          ).map(({ id, label, Icon }) => {
-            const active = preference === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                title={label}
-                aria-label={label}
-                onClick={() => setThemePreference(id as ThemePreference)}
-                className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
-                  active
-                    ? 'bg-gcal-selectedBg text-gcal-selectedText'
-                    : 'text-gcal-textMuted hover:bg-gcal-hover'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-              </button>
-            );
-          })}
-        </div>
-
-        <button
-          type="button"
-          onClick={() => toggleTheme()}
-          title={isDark ? 'Switch to light mode' : 'Switch to night mode'}
-          aria-label={isDark ? 'Switch to light mode' : 'Switch to night mode'}
-          className="hidden sm:flex md:hidden w-9 h-9 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
-        >
-          {isDark ? <Sun className="w-[18px] h-[18px]" /> : <Moon className="w-[18px] h-[18px]" />}
-        </button>
 
         {showInstallAction && onInstallApp && (
           <button
@@ -383,10 +405,10 @@ export function TopBar({
           onClick={onOpenRooms}
           title="Rooms & Clubs — sync & share setup with classmates"
           aria-label="Rooms and Clubs"
-          className="hidden sm:inline-flex relative items-center gap-1.5 h-8 px-2.5 rounded-full border border-gcal-borderLight bg-gcal-surface hover:bg-gcal-hover text-gcal-text text-[12px] font-medium transition-colors shrink-0"
+          className="hidden sm:inline-flex relative items-center gap-1.5 h-8 sm:h-9 px-3 rounded-full border border-gcal-borderLight bg-gcal-surface hover:bg-gcal-hover text-gcal-text text-[12px] sm:text-[13px] font-medium transition-colors shrink-0"
         >
           <Users className="w-3.5 h-3.5 text-gcal-blue shrink-0" />
-          <span className="hidden xl:inline">Rooms</span>
+          <span className="hidden md:inline">Rooms</span>
           {roomsBadgeCount > 0 && (
             <span className="px-1.5 py-[1px] rounded-full bg-gcal-blue text-gcal-onBlue text-[10px] font-semibold tabular-nums leading-none">
               {roomsBadgeCount}
@@ -394,52 +416,16 @@ export function TopBar({
           )}
         </button>
 
-        <button
-          type="button"
-          onClick={onOpenTour}
-          title="Quick app tour"
-          aria-label="Quick app tour"
-          className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
-        >
-          <Compass className="w-[18px] h-[18px]" />
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenShortcuts}
-          title="Shortcuts & gestures (?)"
-          aria-label="Shortcuts and gestures"
-          className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
-        >
-          <HelpCircle className="w-[18px] h-[18px]" />
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenBackup}
-          title="Backup & Templates (JSON / CSV)"
-          aria-label="Backup and Templates"
-          className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
-        >
-          <DatabaseBackup className="w-[18px] h-[18px]" />
-        </button>
-
-        <button
-          type="button"
-          data-tour="topbar-settings"
-          onClick={onOpenSettings}
-          title="Manage Slots, Statuses & Preferences (s)"
-          aria-label="Settings"
-          className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
-        >
-          <Settings className="w-[19px] h-[19px]" />
-        </button>
+        <span
+          aria-hidden="true"
+          className="hidden sm:block h-5 w-px bg-gcal-borderLight mx-0.5 shrink-0"
+        />
 
         {/* Google Calendar style segmented pill toggle */}
         <div
           role="tablist"
           aria-label="View mode"
-          className="inline-flex items-center rounded-full border border-gcal-border dark:border-[#5f6368]/70 overflow-hidden bg-transparent ml-0.5 sm:ml-1"
+          className="inline-flex items-center rounded-full border border-gcal-border dark:border-[#5f6368]/70 overflow-hidden bg-transparent"
         >
           <button
             type="button"
@@ -454,12 +440,7 @@ export function TopBar({
             }`}
             title="Horizontal Timeline (w or 1)"
           >
-            {viewMode === 'grid' && (
-              <Check className="hidden lg:block w-3.5 h-3.5 stroke-[2.5]" />
-            )}
-            <CalendarRange
-              className={`w-4 h-4 ${viewMode === 'grid' ? 'lg:hidden' : ''}`}
-            />
+            <CalendarRange className="w-4 h-4 shrink-0" />
             <span className="hidden lg:inline">Timeline</span>
           </button>
 
@@ -476,12 +457,7 @@ export function TopBar({
             }`}
             title="Month view with daily attendance % (m or 2)"
           >
-            {viewMode === 'month' && (
-              <Check className="hidden lg:block w-3.5 h-3.5 stroke-[2.5]" />
-            )}
-            <CalendarDays
-              className={`w-4 h-4 ${viewMode === 'month' ? 'lg:hidden' : ''}`}
-            />
+            <CalendarDays className="w-4 h-4 shrink-0" />
             <span className="hidden lg:inline">Month</span>
           </button>
 
@@ -499,15 +475,145 @@ export function TopBar({
             }`}
             title="Attendance Summary (a or 3)"
           >
-            {viewMode === 'dashboard' && (
-              <Check className="hidden lg:block w-3.5 h-3.5 stroke-[2.5]" />
-            )}
-            <BarChart3
-              className={`w-4 h-4 ${viewMode === 'dashboard' ? 'lg:hidden' : ''}`}
-            />
+            <BarChart3 className="w-4 h-4 shrink-0" />
             <span className="hidden lg:inline">Summary</span>
           </button>
         </div>
+
+        <span
+          aria-hidden="true"
+          className="hidden sm:block h-5 w-px bg-gcal-borderLight mx-0.5 shrink-0"
+        />
+
+        {/* Desktop utility cluster: Backup, Help menu, Settings, Theme */}
+        <div className="hidden sm:flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenBackup}
+            title="Backup & Templates (JSON / CSV)"
+            aria-label="Backup and Templates"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+          >
+            <DatabaseBackup className="w-[18px] h-[18px]" />
+          </button>
+
+          <div ref={helpMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setHelpMenuOpen((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={helpMenuOpen}
+              title="Help, tour & shortcuts (?)"
+              aria-label="Help menu"
+              className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
+                helpMenuOpen
+                  ? 'bg-gcal-hover text-gcal-text'
+                  : 'text-gcal-textMuted hover:bg-gcal-hover'
+              }`}
+            >
+              <HelpCircle className="w-[18px] h-[18px]" />
+            </button>
+
+            {helpMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Help options"
+                className="absolute right-0 top-full mt-1.5 w-56 rounded-2xl bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.06] dark:ring-white/10 border border-gcal-borderLight p-1.5 z-50"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setHelpMenuOpen(false);
+                    onOpenTour();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 text-left text-[13px] text-gcal-text hover:bg-gcal-hover transition-colors"
+                >
+                  <Compass className="w-4 h-4 text-gcal-blue shrink-0" />
+                  <span>Quick app tour</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setHelpMenuOpen(false);
+                    onOpenShortcuts();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-left text-[13px] text-gcal-text hover:bg-gcal-hover transition-colors"
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Keyboard className="w-4 h-4 text-gcal-textMuted shrink-0" />
+                    <span className="truncate">Gestures &amp; shortcuts</span>
+                  </span>
+                  <kbd className="px-1.5 py-0.5 rounded bg-gcal-shell border border-gcal-borderLight font-mono text-[10px] text-gcal-textSubtle shrink-0">
+                    ?
+                  </kbd>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            data-tour="topbar-settings"
+            onClick={onOpenSettings}
+            title="Manage Slots, Statuses & Preferences (s)"
+            aria-label="Settings"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+          >
+            <Settings className="w-[19px] h-[19px]" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setThemePreference(nextThemePreference)}
+            title={themeTooltip}
+            aria-label={themeTooltip}
+            className="w-9 h-9 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+          >
+            <ActiveThemeIcon className="w-[18px] h-[18px]" />
+          </button>
+        </div>
+
+        {/* Far-right Account anchor */}
+        {fileSync.status === 'locked' ? (
+          <button
+            type="button"
+            onClick={onOpenSyncModal}
+            title="Sign in to sync your attendance across devices"
+            aria-label="Sign in"
+            className="inline-flex items-center justify-center gap-1.5 w-8 h-8 sm:w-auto sm:h-9 sm:px-3 rounded-full bg-gcal-blueTint/60 text-gcal-blue border border-gcal-blue/25 text-[12px] font-medium hover:bg-gcal-blueTint transition-colors shrink-0"
+          >
+            <LogIn className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Sign in</span>
+          </button>
+        ) : fileSync.storage === 'cloud' ? (
+          <button
+            type="button"
+            onClick={onOpenSyncModal}
+            title={
+              fileSync.user
+                ? `${fileSync.user.displayName} (@${fileSync.user.username}) · Cloud synced`
+                : 'Cloud Account & Sync'
+            }
+            aria-label={
+              fileSync.user
+                ? `Cloud Account (${fileSync.user.displayName})`
+                : 'Cloud Account and Sync'
+            }
+            className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center hover:bg-gcal-hover transition-colors shrink-0"
+          >
+            {fileSync.user ? (
+              <UserAvatar
+                user={fileSync.user}
+                size="sm"
+                className="!w-7 !h-7 text-[12px]"
+              />
+            ) : (
+              <Cloud className="w-[18px] h-[18px] text-gcal-green" />
+            )}
+          </button>
+        ) : null}
       </div>
     </header>
   );
