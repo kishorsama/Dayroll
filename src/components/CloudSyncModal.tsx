@@ -44,27 +44,170 @@ interface CloudSyncModalProps {
   open: boolean;
   fileSync: FileSyncState;
   initialIntent?: 'default' | 'delete';
+  initialAuthMode?: AuthMode;
   postAuthInviteCode?: string | null;
   postAuthShareCode?: string | null;
   onDismissLockedChange?: (locked: boolean) => void;
   onClose: () => void;
 }
 
-type AuthMode = 'login' | 'signup' | 'reset';
+export type AuthMode = 'login' | 'signup' | 'reset';
+
+export interface SignupConfirmationPreview {
+  displayName: string;
+  usernameLabel: string;
+  usesUsernameFallback: boolean;
+}
+
+export type SignupSubmitStepResult =
+  | { action: 'error'; error: string }
+  | { action: 'confirm'; preview: SignupConfirmationPreview }
+  | { action: 'submit' };
+
+/** Normalizes a username or email using the same rules as the auth API. */
+export function normalizeSignupIdentifier(raw: string): {
+  identifier: string;
+  isEmail: boolean;
+} | null {
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned) return null;
+
+  if (cleaned.includes('@')) {
+    if (cleaned.length <= 120 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned)) {
+      return { identifier: cleaned, isEmail: true };
+    }
+    return null;
+  }
+
+  if (/^[a-z0-9_.-]{3,32}$/.test(cleaned)) {
+    return { identifier: cleaned, isEmail: false };
+  }
+  return null;
+}
+
+/** Computes the permanent account name and username preview shown before confirming signup. */
+export function getSignupConfirmationPreview(
+  rawUsername: string,
+  rawDisplayName: string
+): SignupConfirmationPreview | null {
+  const normalized = normalizeSignupIdentifier(rawUsername);
+  if (!normalized) return null;
+  const trimmedDisplay = rawDisplayName.trim().slice(0, 60);
+  const fallbackName = normalized.isEmail
+    ? normalized.identifier.split('@')[0]
+    : normalized.identifier;
+  return {
+    displayName: trimmedDisplay || fallbackName,
+    usernameLabel: normalized.isEmail
+      ? normalized.identifier
+      : `@${normalized.identifier}`,
+    usesUsernameFallback: !trimmedDisplay,
+  };
+}
+
+/** Validates signup inputs and enforces a two-step confirmation before submission. */
+export function evaluateSignupSubmitStep(params: {
+  username: string;
+  displayName: string;
+  password: string;
+  confirmPending: boolean;
+}): SignupSubmitStepResult {
+  if (!params.username.trim()) {
+    return { action: 'error', error: 'Please enter a username.' };
+  }
+  const preview = getSignupConfirmationPreview(params.username, params.displayName);
+  if (!preview) {
+    return {
+      action: 'error',
+      error:
+        'Enter a valid email or username (3-32 characters: letters, numbers, ., _, -).',
+    };
+  }
+  if (!params.password) {
+    return { action: 'error', error: 'Please enter your password.' };
+  }
+  if (params.password.length < 8 || !params.password.trim()) {
+    return {
+      action: 'error',
+      error: 'Password must be at least 8 characters and not blank.',
+    };
+  }
+  if (params.password.length > 128) {
+    return {
+      action: 'error',
+      error: 'Password must be between 8 and 128 characters and not blank.',
+    };
+  }
+  if (!params.confirmPending) {
+    return { action: 'confirm', preview };
+  }
+  return { action: 'submit' };
+}
+
+export function SignupConfirmationCard({
+  preview,
+  containerRef,
+}: {
+  preview: SignupConfirmationPreview;
+  containerRef?: React.Ref<HTMLDivElement>;
+}) {
+  return (
+    <div
+      ref={containerRef}
+      role="region"
+      aria-label="Confirm permanent account details"
+      className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-700/60 space-y-2"
+    >
+      <div className="flex items-start gap-2 text-[12px] text-amber-950 dark:text-amber-100 leading-relaxed">
+        <AlertTriangle className="w-4 h-4 mt-0.5 text-amber-600 dark:text-amber-400 shrink-0" />
+        <div>
+          <div className="font-semibold">Confirm account name &amp; username</div>
+          <p className="mt-0.5">
+            Account name and username cannot be changed once created. Tap again to
+            confirm.
+          </p>
+        </div>
+      </div>
+
+      <div className="px-2.5 py-2 rounded-xl bg-white/75 dark:bg-black/25 border border-amber-200/80 dark:border-amber-800/50 text-[12px] text-gcal-text space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-gcal-textMuted shrink-0">Account name</span>
+          <span className="font-medium truncate">
+            {preview.displayName}
+            {preview.usesUsernameFallback && (
+              <span className="text-gcal-textSubtle font-normal">
+                {' '}
+                (from username)
+              </span>
+            )}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-gcal-textMuted shrink-0">Username</span>
+          <span className="font-mono font-medium truncate">
+            {preview.usernameLabel}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function CloudSyncModal({
   open,
   fileSync,
   initialIntent = 'default',
+  initialAuthMode = 'login',
   postAuthInviteCode = null,
   postAuthShareCode = null,
   onDismissLockedChange,
   onClose,
 }: CloudSyncModalProps) {
-  const [authMode, setAuthMode] = useState<AuthMode>('login');
+  const [authMode, setAuthMode] = useState<AuthMode>(initialAuthMode);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [signupConfirmPending, setSignupConfirmPending] = useState(false);
   const [recoveryCodeInput, setRecoveryCodeInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -83,6 +226,7 @@ export function CloudSyncModal({
   const [deleteClearLocal, setDeleteClearLocal] = useState(false);
   const [deletedResult, setDeletedResult] = useState<{ clearedLocal: boolean } | null>(null);
   const usernameInputRef = useRef<HTMLInputElement>(null);
+  const signupConfirmRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open || !freshRecoveryCodes) return;
@@ -102,10 +246,18 @@ export function CloudSyncModal({
   }, [open, freshRecoveryCodes, onDismissLockedChange]);
 
   useEffect(() => {
+    if (open) {
+      setAuthMode(initialAuthMode);
+      setSignupConfirmPending(false);
+    }
+  }, [open, initialAuthMode]);
+
+  useEffect(() => {
     if (!open) {
       setUsername('');
       setDisplayName('');
       setPassword('');
+      setSignupConfirmPending(false);
       setRecoveryCodeInput('');
       setLocalError(null);
       setShowPassword(false);
@@ -119,7 +271,7 @@ export function CloudSyncModal({
       setDeleteConfirmation('');
       setDeleteClearLocal(false);
       setDeletedResult(null);
-      setAuthMode('login');
+      setAuthMode(initialAuthMode);
       return;
     }
     if (fileSync.status === 'locked') {
@@ -135,6 +287,7 @@ export function CloudSyncModal({
   }, [
     open,
     initialIntent,
+    initialAuthMode,
     fileSync.status,
     fileSync.storage,
     fileSync.user,
@@ -163,55 +316,84 @@ export function CloudSyncModal({
     handleCloseModal();
   };
 
+  const signupPreview =
+    authMode === 'signup' && signupConfirmPending
+      ? getSignupConfirmationPreview(username, displayName)
+      : null;
+
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setLocalError(null);
 
-    if (!username.trim()) {
-      setLocalError('Please enter a username.');
-      return;
-    }
-
-    if (authMode === 'reset') {
-      if (!recoveryCodeInput.trim()) {
-        setLocalError('Please enter one of your 10 recovery codes.');
+    if (authMode === 'signup') {
+      const step = evaluateSignupSubmitStep({
+        username,
+        displayName,
+        password,
+        confirmPending: signupConfirmPending,
+      });
+      if (step.action === 'error') {
+        setSignupConfirmPending(false);
+        setLocalError(step.error);
         return;
       }
-      if (password.length < 8 || !password.trim()) {
-        setLocalError('New password must be at least 8 characters and not blank.');
-        return;
-      }
-      setBusy(true);
-      try {
-        const res = await resetCloudPassword(username, recoveryCodeInput, password);
-        if (res.ok) {
-          setPassword('');
-          setRecoveryCodeInput('');
-          setAuthMode('login');
-          if (typeof res.remainingRecoveryCodes === 'number') {
-            setRemainingCodesCount(res.remainingRecoveryCodes);
-          }
-          onClose();
+      if (step.action === 'confirm') {
+        setSignupConfirmPending(true);
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            signupConfirmRef.current?.scrollIntoView?.({
+              behavior: 'smooth',
+              block: 'nearest',
+            });
+          });
         }
-      } finally {
-        setBusy(false);
+        return;
       }
-      return;
-    }
+    } else {
+      if (!username.trim()) {
+        setLocalError('Please enter a username.');
+        return;
+      }
 
-    if (!password) {
-      setLocalError('Please enter your password.');
-      return;
-    }
-    if (authMode === 'signup' && (password.length < 8 || !password.trim())) {
-      setLocalError('Password must be at least 8 characters and not blank.');
-      return;
+      if (authMode === 'reset') {
+        if (!recoveryCodeInput.trim()) {
+          setLocalError('Please enter one of your 10 recovery codes.');
+          return;
+        }
+        if (password.length < 8 || !password.trim()) {
+          setLocalError('New password must be at least 8 characters and not blank.');
+          return;
+        }
+        setBusy(true);
+        try {
+          const res = await resetCloudPassword(username, recoveryCodeInput, password);
+          if (res.ok) {
+            setPassword('');
+            setRecoveryCodeInput('');
+            setAuthMode('login');
+            if (typeof res.remainingRecoveryCodes === 'number') {
+              setRemainingCodesCount(res.remainingRecoveryCodes);
+            }
+            onClose();
+          }
+        } finally {
+          setBusy(false);
+        }
+        return;
+      }
+
+      if (!password) {
+        setLocalError('Please enter your password.');
+        return;
+      }
     }
 
     setBusy(true);
     try {
       if (authMode === 'signup') {
         const res = await signUpCloudAccount(username, password, displayName);
+        setSignupConfirmPending(false);
         if (res.ok) {
           setPassword('');
           if (res.recoveryCodes && res.recoveryCodes.length > 0) {
@@ -237,6 +419,9 @@ export function CloudSyncModal({
         }
       }
     } finally {
+      if (authMode === 'signup') {
+        setSignupConfirmPending(false);
+      }
       setBusy(false);
     }
   };
@@ -580,6 +765,7 @@ export function CloudSyncModal({
                   type="button"
                   onClick={() => {
                     setAuthMode('login');
+                    setSignupConfirmPending(false);
                     setLocalError(null);
                     setPassword('');
                   }}
@@ -617,6 +803,7 @@ export function CloudSyncModal({
                     aria-selected={authMode === 'login'}
                     onClick={() => {
                       setAuthMode('login');
+                      setSignupConfirmPending(false);
                       setLocalError(null);
                     }}
                     className={`h-8 rounded-lg text-[13px] font-medium transition-colors ${
@@ -633,6 +820,7 @@ export function CloudSyncModal({
                     aria-selected={authMode === 'signup'}
                     onClick={() => {
                       setAuthMode('signup');
+                      setSignupConfirmPending(false);
                       setLocalError(null);
                     }}
                     className={`h-8 rounded-lg text-[13px] font-medium transition-colors ${
@@ -704,24 +892,40 @@ export function CloudSyncModal({
 
             <form onSubmit={(e) => void handleAuthSubmit(e)} className="space-y-3">
               {authMode === 'signup' && (
-                <div>
-                  <label
-                    htmlFor="cloud-sync-display-name"
-                    className="block text-[12px] font-medium text-gcal-text mb-1"
+                <>
+                  <div
+                    role="note"
+                    className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-700/60 text-[12px] text-amber-950 dark:text-amber-100 leading-relaxed flex items-start gap-2"
                   >
-                    Name <span className="text-gcal-textSubtle font-normal">(optional)</span>
-                  </label>
-                  <input
-                    id="cloud-sync-display-name"
-                    type="text"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="e.g. James Bond"
-                    autoComplete="name"
-                    disabled={busy}
-                    className="w-full h-10 px-3.5 rounded-xl border border-gcal-border bg-gcal-surface text-[14px] text-gcal-text focus:outline-none focus:border-gcal-blue focus:ring-2 focus:ring-gcal-blue/20"
-                  />
-                </div>
+                    <AlertTriangle className="w-4 h-4 mt-0.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span>
+                      Account name and username cannot be changed once created.
+                    </span>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="cloud-sync-display-name"
+                      className="block text-[12px] font-medium text-gcal-text mb-1"
+                    >
+                      Name <span className="text-gcal-textSubtle font-normal">(optional)</span>
+                    </label>
+                    <input
+                      id="cloud-sync-display-name"
+                      type="text"
+                      value={displayName}
+                      onChange={(e) => {
+                        setDisplayName(e.target.value);
+                        setSignupConfirmPending(false);
+                        setLocalError(null);
+                      }}
+                      placeholder="e.g. James Bond"
+                      autoComplete="name"
+                      disabled={busy}
+                      className="w-full h-10 px-3.5 rounded-xl border border-gcal-border bg-gcal-surface text-[14px] text-gcal-text focus:outline-none focus:border-gcal-blue focus:ring-2 focus:ring-gcal-blue/20"
+                    />
+                  </div>
+                </>
               )}
 
               <div>
@@ -736,7 +940,11 @@ export function CloudSyncModal({
                   id="cloud-sync-username"
                   type="text"
                   value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  onChange={(e) => {
+                    setUsername(e.target.value);
+                    setSignupConfirmPending(false);
+                    setLocalError(null);
+                  }}
                   placeholder="e.g. 007"
                   autoComplete="username"
                   disabled={busy}
@@ -778,6 +986,7 @@ export function CloudSyncModal({
                       type="button"
                       onClick={() => {
                         setAuthMode('reset');
+                        setSignupConfirmPending(false);
                         setLocalError(null);
                         setPassword('');
                       }}
@@ -792,7 +1001,11 @@ export function CloudSyncModal({
                     id="cloud-sync-password"
                     type={showPassword ? 'text' : 'password'}
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      setSignupConfirmPending(false);
+                      setLocalError(null);
+                    }}
                     placeholder={
                       authMode === 'login' ? 'Enter password' : 'At least 8 characters'
                     }
@@ -823,51 +1036,90 @@ export function CloudSyncModal({
                 </p>
               )}
 
-              <div className="flex flex-col gap-2 pt-1">
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full h-11 px-4 rounded-2xl bg-gcal-blue hover:bg-gcal-blueBright disabled:opacity-60 text-gcal-onBlue text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
-                >
-                  {busy ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>
-                        {authMode === 'signup'
-                          ? 'Creating account…'
-                          : authMode === 'reset'
-                            ? 'Resetting password…'
-                            : 'Signing in…'}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      {authMode === 'reset' ? (
-                        <KeyRound className="w-4 h-4" />
+              {signupPreview ? (
+                <div className="space-y-2.5 pt-1">
+                  <SignupConfirmationCard
+                    preview={signupPreview}
+                    containerRef={signupConfirmRef}
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setSignupConfirmPending(false);
+                        setLocalError(null);
+                      }}
+                      className="h-11 px-4 rounded-2xl border border-gcal-border bg-gcal-surface hover:bg-gcal-shell disabled:opacity-60 text-gcal-text text-[13px] font-medium transition-colors"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="flex-1 h-11 px-4 rounded-2xl bg-gcal-blue hover:bg-gcal-blueBright disabled:opacity-60 text-gcal-onBlue text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+                    >
+                      {busy ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Creating account…</span>
+                        </>
                       ) : (
-                        <LogIn className="w-4 h-4" />
+                        <>
+                          <Check className="w-4 h-4" />
+                          <span>Confirm &amp; create account</span>
+                        </>
                       )}
-                      <span>
-                        {authMode === 'signup'
-                          ? 'Create account & sync'
-                          : authMode === 'reset'
-                            ? 'Reset password & sign in'
-                            : 'Sign in & sync'}
-                      </span>
-                    </>
-                  )}
-                </button>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full h-11 px-4 rounded-2xl bg-gcal-blue hover:bg-gcal-blueBright disabled:opacity-60 text-gcal-onBlue text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+                  >
+                    {busy ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>
+                          {authMode === 'signup'
+                            ? 'Creating account…'
+                            : authMode === 'reset'
+                              ? 'Resetting password…'
+                              : 'Signing in…'}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        {authMode === 'reset' ? (
+                          <KeyRound className="w-4 h-4" />
+                        ) : (
+                          <LogIn className="w-4 h-4" />
+                        )}
+                        <span>
+                          {authMode === 'signup'
+                            ? 'Create account & sync'
+                            : authMode === 'reset'
+                              ? 'Reset password & sign in'
+                              : 'Sign in & sync'}
+                        </span>
+                      </>
+                    )}
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={handleStayOffline}
-                  disabled={busy}
-                  className="w-full h-10 px-4 rounded-2xl border border-gcal-border bg-gcal-surface hover:bg-gcal-shell text-gcal-textMuted text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
-                >
-                  <CloudOff className="w-4 h-4" />
-                  <span>Use offline on this device</span>
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    onClick={handleStayOffline}
+                    disabled={busy}
+                    className="w-full h-10 px-4 rounded-2xl border border-gcal-border bg-gcal-surface hover:bg-gcal-shell text-gcal-textMuted text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <CloudOff className="w-4 h-4" />
+                    <span>Use offline on this device</span>
+                  </button>
+                </div>
+              )}
             </form>
 
             {legalFooter}
