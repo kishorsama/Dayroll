@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { FileSyncState } from '../db/fileSync';
-import { TopBar } from './TopBar';
+import { APP_VERSION_LABEL } from '../utils/appVersion';
+import { TopBar, TopBarHelpMenu } from './TopBar';
 
 const signedInCloudSync: FileSyncState = {
   storage: 'cloud',
@@ -72,6 +73,21 @@ describe('TopBar Option A header layout', () => {
     expect(backupPos).toBeLessThan(helpPos);
     expect(helpPos).toBeLessThan(settingsPos);
     expect(settingsPos).toBeLessThan(avatarPos);
+  });
+
+  it('includes App info & version badge inside TopBarHelpMenu', () => {
+    const html = renderToStaticMarkup(
+      <TopBarHelpMenu
+        onOpenTour={vi.fn()}
+        onOpenShortcuts={vi.fn()}
+        onOpenAbout={vi.fn()}
+      />
+    );
+
+    expect(html).toContain('Quick app tour');
+    expect(html).toContain('Gestures &amp; shortcuts');
+    expect(html).toContain('App info &amp; version');
+    expect(html).toContain(APP_VERSION_LABEL);
   });
 });
 

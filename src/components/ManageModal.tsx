@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Calendar,
   Check,
+  Copy,
   Download,
   GripVertical,
   Laptop,
@@ -12,6 +13,7 @@ import {
   Moon,
   Pencil,
   Plus,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
   Sun,
@@ -19,9 +21,19 @@ import {
   X,
 } from 'lucide-react';
 import type { DeleteStatusResolution } from '../hooks/useAttendanceData';
+import {
+  APP_VERSION_INFO,
+  formatVersionClipboardText,
+  formatVersionDetailLine,
+} from '../utils/appVersion';
 import { handleInternalLinkClick } from '../utils/appRoute';
 import { computeEdgeAutoScrollDelta } from '../utils/pointerDrag';
 import { isMobilePlatform, usePwaInstall } from '../utils/pwaInstall';
+import {
+  activateWaitingSwUpdate,
+  checkForSwUpdateNow,
+  type SwWorkerLike,
+} from '../utils/pwaUpdate';
 import type {
   AppSettings,
   Semester,
@@ -103,6 +115,7 @@ interface ManageModalProps {
   onOpenInstallGuide?: () => void;
   onOpenFeedback?: () => void;
   isCloudAuthenticated?: boolean;
+  hasPendingUpdate?: boolean;
 }
 
 export function ManageModal({
@@ -139,11 +152,20 @@ export function ManageModal({
   onOpenInstallGuide,
   onOpenFeedback,
   isCloudAuthenticated = false,
+  hasPendingUpdate = false,
 }: ManageModalProps) {
   const [tab, setTab] = useState<ManageTab>(initialTab);
   const { preference: themePreference, setThemePreference } = useTheme();
   const SystemThemeIcon = isMobilePlatform() ? Smartphone : Laptop;
   const pwaInstall = usePwaInstall();
+  const [copiedVersion, setCopiedVersion] = useState(false);
+  const copyVersionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [updateCheckStatus, setUpdateCheckStatus] = useState<
+    'idle' | 'checking' | 'up_to_date' | 'update_ready' | 'offline' | 'unsupported' | 'error'
+  >('idle');
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const waitingSwRef = useRef<SwWorkerLike | null>(null);
+  const updateActivationCleanupRef = useRef<(() => void) | null>(null);
 
   // SlotType form state
   const [editingSlotId, setEditingSlotId] = useState<string | undefined>();
@@ -224,6 +246,14 @@ export function ManageModal({
       setPendingDeleteStatus(null);
       setDeleteStatusBusy(false);
       setDeleteStatusError(null);
+      setCopiedVersion(false);
+      setUpdateCheckStatus('idle');
+      setApplyingUpdate(false);
+      waitingSwRef.current = null;
+      if (copyVersionTimerRef.current) {
+        clearTimeout(copyVersionTimerRef.current);
+        copyVersionTimerRef.current = null;
+      }
     }
   }, [open, initialTab, activeSemesterId, focusSubjectId]);
 
@@ -240,7 +270,16 @@ export function ManageModal({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [open, pendingDeleteStatus, deleteStatusBusy]);
 
-  useEffect(() => () => statusDragCleanupRef.current?.(), []);
+  useEffect(
+    () => () => {
+      statusDragCleanupRef.current?.();
+      updateActivationCleanupRef.current?.();
+      if (copyVersionTimerRef.current) {
+        clearTimeout(copyVersionTimerRef.current);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     if (!open || tab !== 'subjects' || !highlightedSubjId) return;
@@ -1610,9 +1649,158 @@ export function ManageModal({
           )}
 
           {/* APP & SUPPORT TAB */}
-          {tab === 'about' && (
-            <div className="space-y-4">
-              <div className="p-4 rounded-2xl border border-gcal-borderLight bg-gcal-shell/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          {tab === 'about' && (() => {
+            const isStandalone =
+              pwaInstall.isStandalone || pwaInstall.installedInSession;
+            const envContext = {
+              isStandalone,
+              isMobile: isMobilePlatform(pwaInstall.platform),
+            };
+            const versionDetailLine = formatVersionDetailLine(
+              APP_VERSION_INFO,
+              envContext
+            );
+            const canCheckUpdates =
+              import.meta.env.PROD &&
+              typeof navigator !== 'undefined' &&
+              'serviceWorker' in navigator;
+            const showUpdateReady =
+              hasPendingUpdate || updateCheckStatus === 'update_ready';
+            const updateStatusNote = showUpdateReady
+              ? 'A new version is ready to load.'
+              : updateCheckStatus === 'up_to_date'
+                ? "You're running the latest version."
+                : updateCheckStatus === 'offline'
+                  ? 'Offline — connect to the internet to check for updates.'
+                  : updateCheckStatus === 'error'
+                    ? 'Could not check for updates right now.'
+                    : null;
+
+            const handleCopyVersion = async () => {
+              const text = formatVersionClipboardText(APP_VERSION_INFO, envContext);
+              try {
+                await navigator.clipboard.writeText(text);
+                setCopiedVersion(true);
+                if (copyVersionTimerRef.current) {
+                  clearTimeout(copyVersionTimerRef.current);
+                }
+                copyVersionTimerRef.current = setTimeout(() => {
+                  setCopiedVersion(false);
+                  copyVersionTimerRef.current = null;
+                }, 1800);
+              } catch {
+                // Ignore clipboard errors in restricted environments.
+              }
+            };
+
+            const handleCheckUpdates = async () => {
+              if (updateCheckStatus === 'checking') return;
+              setUpdateCheckStatus('checking');
+              const result = await checkForSwUpdateNow();
+              if (result.status === 'update_ready') {
+                waitingSwRef.current = result.worker;
+                setUpdateCheckStatus('update_ready');
+              } else {
+                setUpdateCheckStatus(result.status);
+              }
+            };
+
+            const handleApplyUpdate = async () => {
+              if (applyingUpdate) return;
+              setApplyingUpdate(true);
+              let worker = waitingSwRef.current;
+              if (!worker && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+                try {
+                  const reg = await navigator.serviceWorker.getRegistration('/');
+                  worker = (reg?.waiting as unknown as SwWorkerLike | null) ?? null;
+                } catch {
+                  worker = null;
+                }
+              }
+              updateActivationCleanupRef.current?.();
+              updateActivationCleanupRef.current = activateWaitingSwUpdate(worker);
+            };
+
+            return (
+              <div className="space-y-4">
+                <div className="p-4 rounded-2xl border border-gcal-borderLight bg-gcal-shell/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <span className="w-9 h-9 rounded-xl bg-gcal-surface border border-gcal-borderLight p-1.5 flex items-center justify-center shrink-0">
+                      <img src="/icon.svg" alt="" className="w-full h-full" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[13px] font-medium text-gcal-text">
+                          Dayroll
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-gcal-blueTint/65 text-gcal-blue font-mono text-[11px] font-medium tabular-nums">
+                          {APP_VERSION_INFO.shortLabel}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-gcal-textSubtle mt-0.5 break-words">
+                        {versionDetailLine}
+                      </div>
+                      {updateStatusNote && (
+                        <div className="text-[11px] text-gcal-blue mt-1 font-medium">
+                          {updateStatusNote}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {showUpdateReady ? (
+                      <button
+                        type="button"
+                        disabled={applyingUpdate}
+                        onClick={() => void handleApplyUpdate()}
+                        className="h-8 px-3.5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-65"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${applyingUpdate ? 'animate-spin' : ''}`}
+                        />
+                        <span>{applyingUpdate ? 'Updating…' : 'Update now'}</span>
+                      </button>
+                    ) : canCheckUpdates ? (
+                      <button
+                        type="button"
+                        disabled={updateCheckStatus === 'checking'}
+                        onClick={() => void handleCheckUpdates()}
+                        className="h-8 px-3 rounded-xl border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[12px] font-medium text-gcal-text inline-flex items-center gap-1.5 transition-colors disabled:opacity-65"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 text-gcal-blue ${
+                            updateCheckStatus === 'checking' ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>
+                          {updateCheckStatus === 'checking'
+                            ? 'Checking…'
+                            : 'Check updates'}
+                        </span>
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyVersion()}
+                      aria-label="Copy app version details"
+                      className="h-8 px-3 rounded-xl border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[12px] font-medium text-gcal-text inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      {copiedVersion ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-gcal-green" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5 text-gcal-textMuted" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-2xl border border-gcal-borderLight bg-gcal-shell/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div className="flex items-start gap-2.5">
                   <Smartphone className="w-4 h-4 text-gcal-blue mt-0.5 shrink-0" />
                   <div>
@@ -1731,7 +1919,8 @@ export function ManageModal({
                 </div>
               </div>
             </div>
-          )}
+            );
+          })()}
         </div>
       </div>
 

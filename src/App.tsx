@@ -2248,6 +2248,7 @@ export function App() {
         onOpenBackup={() => setBackupOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenTour={startTour}
+        onOpenAbout={() => setManageState({ open: true, tab: 'about' })}
         onRetryFileSync={() => void retryFileSync()}
         onOpenSyncModal={() => {
           setCloudSyncIntent('default');
@@ -2877,6 +2878,7 @@ export function App() {
         onOpenInstallGuide={() => setInstallModalOpen(true)}
         onOpenFeedback={() => setFeedbackOpen(true)}
         isCloudAuthenticated={Boolean(fileSync.user)}
+        hasPendingUpdate={updateBannerVisible}
       />
 
       {/* Rooms & Clubs Modal */}

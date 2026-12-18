@@ -3,6 +3,7 @@ import { RefreshCw, X } from 'lucide-react';
 import {
   SW_CHECK_THROTTLE_MS,
   SW_PERIODIC_CHECK_MS,
+  activateWaitingSwUpdate,
   observeServiceWorkerUpdates,
   shouldCheckForSwUpdate,
   type SwRegistrationLike,
@@ -21,7 +22,7 @@ export function PwaUpdateBanner({
   const registrationRef = useRef<SwRegistrationLike | null>(null);
   const waitingWorkerRef = useRef<SwWorkerLike | null>(null);
   const lastCheckedAtRef = useRef(0);
-  const userRequestedUpdateRef = useRef(false);
+  const cleanupActivationRef = useRef<(() => void) | null>(null);
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [updating, setUpdating] = useState(false);
 
@@ -36,20 +37,6 @@ export function PwaUpdateBanner({
 
     let cancelled = false;
     let detachObserver: (() => void) | null = null;
-    let reloaded = false;
-
-    const triggerReload = () => {
-      if (reloaded) return;
-      reloaded = true;
-      window.location.reload();
-    };
-
-    const onControllerChange = () => {
-      if (userRequestedUpdateRef.current) {
-        triggerReload();
-      }
-    };
-    navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
 
     const checkNow = () => {
       const reg = registrationRef.current;
@@ -108,7 +95,7 @@ export function PwaUpdateBanner({
     return () => {
       cancelled = true;
       detachObserver?.();
-      navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+      cleanupActivationRef.current?.();
       window.removeEventListener('focus', checkNow);
       window.removeEventListener('online', checkNow);
       document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -121,19 +108,10 @@ export function PwaUpdateBanner({
   const handleUpdate = () => {
     if (updating) return;
     setUpdating(true);
-    userRequestedUpdateRef.current = true;
-
     const waiting =
       waitingWorkerRef.current ?? registrationRef.current?.waiting ?? null;
-    if (waiting) {
-      waiting.postMessage({ type: 'SKIP_WAITING' });
-      // Fallback reload if controllerchange does not fire promptly in mobile WebViews.
-      window.setTimeout(() => {
-        window.location.reload();
-      }, 2500);
-    } else {
-      window.location.reload();
-    }
+    cleanupActivationRef.current?.();
+    cleanupActivationRef.current = activateWaitingSwUpdate(waiting);
   };
 
   return (

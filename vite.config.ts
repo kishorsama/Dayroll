@@ -1,8 +1,47 @@
+import { execSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import type { Connect } from 'vite';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 import { createAttendanceFileHandler } from './server/storage.mjs';
+
+function readPackageVersion(): string {
+  try {
+    const raw = readFileSync(new URL('./package.json', import.meta.url), 'utf8');
+    const parsed = JSON.parse(raw) as { version?: unknown };
+    if (typeof parsed.version === 'string' && parsed.version.trim()) {
+      return parsed.version.trim();
+    }
+  } catch {
+    // Fall back to default version string if package.json cannot be read.
+  }
+  return '0.0.0';
+}
+
+function resolveBuildCommit(): string {
+  const envSha =
+    process.env.WORKERS_CI_COMMIT_SHA ||
+    process.env.CF_PAGES_COMMIT_SHA ||
+    process.env.GITHUB_SHA ||
+    '';
+  const cleanEnv = envSha.trim();
+  if (cleanEnv) {
+    return cleanEnv.slice(0, 7);
+  }
+  try {
+    return execSync('git rev-parse --short=7 HEAD', {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+const appVersion = readPackageVersion();
+const appCommit = resolveBuildCommit();
+const appBuildDate = new Date().toISOString().slice(0, 10);
 
 function attachApiMiddleware(
   middlewares: Connect.Server,
@@ -31,6 +70,11 @@ function localJsonStoragePlugin(): Plugin {
 }
 
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+    __APP_COMMIT__: JSON.stringify(appCommit),
+    __APP_BUILD_DATE__: JSON.stringify(appBuildDate),
+  },
   plugins: [
     react(),
     localJsonStoragePlugin(),

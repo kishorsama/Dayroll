@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   SW_CHECK_THROTTLE_MS,
+  activateWaitingSwUpdate,
+  checkForSwUpdateNow,
   observeServiceWorkerUpdates,
   shouldCheckForSwUpdate,
+  type SwContainerLike,
   type SwRegistrationLike,
   type SwWorkerLike,
 } from './pwaUpdate';
@@ -141,5 +144,66 @@ describe('pwaUpdate helpers', () => {
     expect(onUpdateAvailable).toHaveBeenCalledWith(nextWorker);
 
     detach();
+  });
+
+  it('reports offline, up_to_date, and update_ready for manual checks', async () => {
+    const reg = makeFakeRegistration();
+    const offline = await checkForSwUpdateNow({
+      registration: reg,
+      isProd: true,
+      isOnline: false,
+    });
+    expect(offline).toEqual({ status: 'offline' });
+
+    const upToDate = await checkForSwUpdateNow({
+      registration: reg,
+      isProd: true,
+      isOnline: true,
+    });
+    expect(upToDate).toEqual({ status: 'up_to_date' });
+    expect(reg.update).toHaveBeenCalledTimes(1);
+
+    const installingWorker = makeFakeWorker('installing');
+    reg.update = vi.fn(async () => {
+      reg.installing = installingWorker;
+      queueMicrotask(() => {
+        reg.waiting = installingWorker;
+        installingWorker.emitState('installed');
+      });
+    });
+
+    const updateReady = await checkForSwUpdateNow({
+      registration: reg,
+      isProd: true,
+      isOnline: true,
+    });
+    expect(updateReady).toEqual({ status: 'update_ready', worker: installingWorker });
+  });
+
+  it('activates a waiting worker via SKIP_WAITING and reloads on controllerchange or fallback', () => {
+    vi.useFakeTimers();
+    const listeners = new Set<() => void>();
+    const container: SwContainerLike = {
+      addEventListener: (_type, fn) => listeners.add(fn),
+      removeEventListener: (_type, fn) => listeners.delete(fn),
+    };
+
+    const worker1 = makeFakeWorker('installed');
+    const reload1 = vi.fn();
+    activateWaitingSwUpdate(worker1, { container, reload: reload1, fallbackMs: 2500 });
+    expect(worker1.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' });
+    expect(reload1).not.toHaveBeenCalled();
+
+    for (const fn of [...listeners]) fn();
+    expect(reload1).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(3000);
+    expect(reload1).toHaveBeenCalledTimes(1);
+
+    const worker2 = makeFakeWorker('installed');
+    const reload2 = vi.fn();
+    activateWaitingSwUpdate(worker2, { container, reload: reload2, fallbackMs: 2500 });
+    vi.advanceTimersByTime(2500);
+    expect(reload2).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
   });
 });

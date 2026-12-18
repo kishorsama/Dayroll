@@ -300,7 +300,12 @@ describe('POST /api/feedback', () => {
         body: JSON.stringify({
           category: 'feature',
           message: 'Please add dark mode contrast presets.',
-          context: { path: '/', standalone: false, viewport: '1280x800' },
+          context: {
+            path: '/',
+            standalone: false,
+            viewport: '1280x800',
+            appVersion: 'v1.0.0 (62df9f6)',
+          },
         }),
       }),
       {
@@ -324,6 +329,7 @@ describe('POST /api/feedback', () => {
       status: 'new',
     });
     expect(db.feedbackRows[0].app_context).toContain('"standalone":false');
+    expect(db.feedbackRows[0].app_context).toContain('"appVersion":"v1.0.0 (62df9f6)"');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];

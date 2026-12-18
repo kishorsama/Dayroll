@@ -13,6 +13,7 @@ import {
   Download,
   HardDrive,
   HelpCircle,
+  Info,
   Keyboard,
   Laptop,
   Loader2,
@@ -28,6 +29,7 @@ import type { FileSyncState } from '../db/fileSync';
 import { usePeriodTransition } from '../hooks/usePeriodTransition';
 import type { ViewMode } from '../types';
 import { usePeriodSwipe } from '../utils/periodSwipe';
+import { APP_VERSION_LABEL, APP_VERSION_SUMMARY } from '../utils/appVersion';
 import { isMobilePlatform } from '../utils/pwaInstall';
 import {
   getSystemPrefersDark,
@@ -59,6 +61,7 @@ interface TopBarProps {
   onOpenBackup: () => void;
   onOpenShortcuts: () => void;
   onOpenTour: () => void;
+  onOpenAbout?: () => void;
   onRetryFileSync: () => void;
   onOpenSyncModal: () => void;
   onOpenRooms: () => void;
@@ -114,6 +117,7 @@ export function TopBar({
   onOpenBackup,
   onOpenShortcuts,
   onOpenTour,
+  onOpenAbout,
   onRetryFileSync,
   onOpenSyncModal,
   onOpenRooms,
@@ -215,7 +219,10 @@ export function TopBar({
         </button>
 
         {/* GCal-style date tile icon + title (hidden on narrow windows to keep header spacious) */}
-        <div className="hidden md:flex items-center gap-2.5 pr-1 lg:pr-3 shrink-0">
+        <div
+          title={`Dayroll ${APP_VERSION_SUMMARY}`}
+          className="hidden md:flex items-center gap-2.5 pr-1 lg:pr-3 shrink-0"
+        >
           <div className="w-9 h-9 rounded-lg bg-gcal-surface border border-gcal-border shadow-xs flex flex-col overflow-hidden">
             <div className="h-2.5 bg-gcal-blueBright w-full" />
             <div className="flex-1 flex items-center justify-center text-[13px] font-semibold text-gcal-blue leading-none tabular-nums">
@@ -518,41 +525,20 @@ export function TopBar({
             </button>
 
             {helpMenuOpen && (
-              <div
-                role="menu"
-                aria-label="Help options"
-                className="absolute right-0 top-full mt-1.5 w-56 rounded-2xl bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.06] dark:ring-white/10 border border-gcal-borderLight p-1.5 z-50"
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setHelpMenuOpen(false);
-                    onOpenTour();
-                  }}
-                  className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 text-left text-[13px] text-gcal-text hover:bg-gcal-hover transition-colors"
-                >
-                  <Compass className="w-4 h-4 text-gcal-blue shrink-0" />
-                  <span>Quick app tour</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setHelpMenuOpen(false);
-                    onOpenShortcuts();
-                  }}
-                  className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-left text-[13px] text-gcal-text hover:bg-gcal-hover transition-colors"
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Keyboard className="w-4 h-4 text-gcal-textMuted shrink-0" />
-                    <span className="truncate">Gestures &amp; shortcuts</span>
-                  </span>
-                  <kbd className="px-1.5 py-0.5 rounded bg-gcal-shell border border-gcal-borderLight font-mono text-[10px] text-gcal-textSubtle shrink-0">
-                    ?
-                  </kbd>
-                </button>
-              </div>
+              <TopBarHelpMenu
+                onOpenTour={() => {
+                  setHelpMenuOpen(false);
+                  onOpenTour();
+                }}
+                onOpenShortcuts={() => {
+                  setHelpMenuOpen(false);
+                  onOpenShortcuts();
+                }}
+                onOpenAbout={() => {
+                  setHelpMenuOpen(false);
+                  (onOpenAbout ?? onOpenSettings)();
+                }}
+              />
             )}
           </div>
 
@@ -619,6 +605,64 @@ export function TopBar({
         ) : null}
       </div>
     </header>
+  );
+}
+
+/** Help dropdown menu rendered on desktop/tablet TopBar. */
+export function TopBarHelpMenu({
+  onOpenTour,
+  onOpenShortcuts,
+  onOpenAbout,
+}: {
+  onOpenTour: () => void;
+  onOpenShortcuts: () => void;
+  onOpenAbout: () => void;
+}) {
+  return (
+    <div
+      role="menu"
+      aria-label="Help options"
+      className="absolute right-0 top-full mt-1.5 w-60 rounded-2xl bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.06] dark:ring-white/10 border border-gcal-borderLight p-1.5 z-50"
+    >
+      <button
+        type="button"
+        role="menuitem"
+        onClick={onOpenTour}
+        className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 text-left text-[13px] text-gcal-text hover:bg-gcal-hover transition-colors"
+      >
+        <Compass className="w-4 h-4 text-gcal-blue shrink-0" />
+        <span>Quick app tour</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={onOpenShortcuts}
+        className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-left text-[13px] text-gcal-text hover:bg-gcal-hover transition-colors"
+      >
+        <span className="flex items-center gap-2.5 min-w-0">
+          <Keyboard className="w-4 h-4 text-gcal-textMuted shrink-0" />
+          <span className="truncate">Gestures &amp; shortcuts</span>
+        </span>
+        <kbd className="px-1.5 py-0.5 rounded bg-gcal-shell border border-gcal-borderLight font-mono text-[10px] text-gcal-textSubtle shrink-0">
+          ?
+        </kbd>
+      </button>
+      <div className="my-1 border-t border-gcal-borderLight" />
+      <button
+        type="button"
+        role="menuitem"
+        onClick={onOpenAbout}
+        className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-left text-[13px] text-gcal-text hover:bg-gcal-hover transition-colors"
+      >
+        <span className="flex items-center gap-2.5 min-w-0">
+          <Info className="w-4 h-4 text-gcal-textMuted shrink-0" />
+          <span className="truncate">App info &amp; version</span>
+        </span>
+        <span className="px-1.5 py-0.5 rounded bg-gcal-shell border border-gcal-borderLight font-mono text-[10px] text-gcal-textSubtle tabular-nums shrink-0">
+          {APP_VERSION_LABEL}
+        </span>
+      </button>
+    </div>
   );
 }
 

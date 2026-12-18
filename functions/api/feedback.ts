@@ -38,7 +38,7 @@ function sanitizeContext(rawContext: unknown): string | null {
   }
   const src = rawContext as Record<string, unknown>;
   const cleaned: Record<string, string | boolean> = {};
-  for (const key of ['path', 'viewport', 'displayMode', 'platform'] as const) {
+  for (const key of ['path', 'viewport', 'displayMode', 'platform', 'appVersion'] as const) {
     const value = src[key];
     if (typeof value === 'string') {
       const trimmed = value.trim().slice(0, 80);

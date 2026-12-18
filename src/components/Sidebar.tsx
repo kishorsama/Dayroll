@@ -10,6 +10,7 @@ import {
   DatabaseBackup,
   Download,
   HelpCircle,
+  Info,
   Laptop,
   Moon,
   MoreVertical,
@@ -32,6 +33,11 @@ import {
 } from '../utils/colors';
 import { useTheme, type ThemePreference } from '../utils/theme';
 import { isMobilePlatform } from '../utils/pwaInstall';
+import {
+  APP_BUILD_DATE,
+  APP_VERSION_LABEL,
+  APP_VERSION_SUMMARY,
+} from '../utils/appVersion';
 import { handleInternalLinkClick } from '../utils/appRoute';
 import { formatShortDateLabel } from '../utils/time';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
@@ -674,6 +680,22 @@ export function Sidebar({
               <span className="truncate">{label}</span>
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => {
+              onCloseMobile();
+              onOpenManageTab('about');
+            }}
+            className="w-full px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-left text-[13px] text-gcal-text hover:bg-gcal-hover/70 transition-colors"
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <Info className="w-4 h-4 text-gcal-textMuted shrink-0" />
+              <span className="truncate">App info &amp; version</span>
+            </span>
+            <span className="px-1.5 py-0.5 rounded bg-gcal-surface border border-gcal-borderLight font-mono text-[10.5px] text-gcal-textSubtle tabular-nums shrink-0">
+              {APP_VERSION_LABEL}
+            </span>
+          </button>
         </div>
       </div>
 
@@ -705,28 +727,44 @@ export function Sidebar({
           </button>
         )}
 
-        <div className="px-2.5 flex items-center gap-2 text-[11px] text-gcal-textSubtle">
-          <a
-            href="/privacy"
-            onClick={(e) => {
+        <div className="px-2.5 flex items-center justify-between gap-2 text-[11px] text-gcal-textSubtle">
+          <div className="flex items-center gap-2 min-w-0">
+            <a
+              href="/privacy"
+              onClick={(e) => {
+                onCloseMobile();
+                handleInternalLinkClick(e, '/privacy');
+              }}
+              className="hover:text-gcal-blue hover:underline transition-colors"
+            >
+              Privacy Policy
+            </a>
+            <span aria-hidden="true">·</span>
+            <a
+              href="/terms"
+              onClick={(e) => {
+                onCloseMobile();
+                handleInternalLinkClick(e, '/terms');
+              }}
+              className="hover:text-gcal-blue hover:underline transition-colors"
+            >
+              Terms
+            </a>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
               onCloseMobile();
-              handleInternalLinkClick(e, '/privacy');
+              onOpenManageTab('about');
             }}
-            className="hover:text-gcal-blue hover:underline transition-colors"
+            title={`Dayroll ${APP_VERSION_SUMMARY}${
+              APP_BUILD_DATE ? ` · Built ${APP_BUILD_DATE}` : ''
+            } — View app info`}
+            aria-label={`App version ${APP_VERSION_LABEL}`}
+            className="font-mono text-[10.5px] text-gcal-textSubtle hover:text-gcal-blue hover:underline transition-colors tabular-nums shrink-0"
           >
-            Privacy Policy
-          </a>
-          <span aria-hidden="true">·</span>
-          <a
-            href="/terms"
-            onClick={(e) => {
-              onCloseMobile();
-              handleInternalLinkClick(e, '/terms');
-            }}
-            className="hover:text-gcal-blue hover:underline transition-colors"
-          >
-            Terms
-          </a>
+            {APP_VERSION_LABEL}
+          </button>
         </div>
       </div>
     </div>

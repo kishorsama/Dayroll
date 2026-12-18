@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { FileSyncState } from '../db/fileSync';
+import { APP_VERSION_LABEL } from '../utils/appVersion';
 import { Sidebar } from './Sidebar';
 
 const signedInCloudSync: FileSyncState = {
@@ -80,5 +81,8 @@ describe('Sidebar mobile navigation layout', () => {
     expect(html).toContain('Dark');
     expect(html).toContain('Quick app tour');
     expect(html).toContain('Gestures &amp; shortcuts');
+    expect(html).toContain('App info &amp; version');
+    expect(html).toContain(`aria-label="App version ${APP_VERSION_LABEL}"`);
+    expect(html).toContain(APP_VERSION_LABEL);
   });
 });

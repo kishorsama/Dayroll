@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { CloudAuthUser } from '../db/fileSync';
+import { APP_VERSION_SUMMARY } from '../utils/appVersion';
 import { isStandaloneDisplayMode } from '../utils/mobileBackNav';
 
 export type FeedbackCategory = 'bug' | 'feature' | 'other';
@@ -111,6 +112,7 @@ export function FeedbackModal({
             : undefined,
         displayMode: standalone ? 'standalone' : 'browser',
         standalone,
+        appVersion: APP_VERSION_SUMMARY,
       };
 
       const res = await fetch('/api/feedback', {
