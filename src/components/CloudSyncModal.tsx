@@ -405,7 +405,7 @@ export function CloudSyncModal({
   };
 
   const legalFooter = (
-    <div className="pt-2 border-t border-gcal-borderLight flex items-center justify-center gap-3 text-[11px] text-gcal-textSubtle">
+    <div className="pt-3 border-t border-gcal-borderLight flex items-center justify-center gap-3 text-[11px] text-gcal-textSubtle">
       <a
         href="/privacy"
         onClick={(e) => {
@@ -432,17 +432,17 @@ export function CloudSyncModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30 dark:bg-black/60"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/30 dark:bg-black/60"
       onClick={handleBackdropClose}
     >
       <div
-        className="w-full max-w-md rounded-[28px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 p-5 max-h-[92vh] overflow-y-auto gcal-scroll"
+        className="w-full max-w-md max-h-[88vh] flex flex-col rounded-[24px] sm:rounded-[28px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 overflow-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="cloud-sync-title"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between mb-3">
+        <div className="px-4 sm:px-5 pt-4 pb-3 border-b border-gcal-border flex items-center justify-between">
           <div className="flex items-center gap-2">
             {deletedResult ? (
               <CheckCircle2 className="w-5 h-5 text-gcal-green" />
@@ -459,7 +459,7 @@ export function CloudSyncModal({
             ) : (
               <Cloud className="w-5 h-5 text-gcal-blue" />
             )}
-            <h2 id="cloud-sync-title" className="text-[17px] font-medium text-gcal-text">
+            <h2 id="cloud-sync-title" className="text-[18px] font-medium text-gcal-text">
               {deletedResult
                 ? 'Cloud Account Deleted'
                 : freshRecoveryCodes
@@ -487,6 +487,8 @@ export function CloudSyncModal({
             </button>
           )}
         </div>
+
+        <div className="flex-1 overflow-y-auto gcal-scroll p-4 sm:p-5">
 
         {deletedResult ? (
           <div className="space-y-4">
@@ -607,7 +609,7 @@ export function CloudSyncModal({
 
                 <div
                   role="tablist"
-                  className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-gcal-shell border border-gcal-borderLight"
+                  className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-gcal-surface border border-gcal-borderLight"
                 >
                   <button
                     type="button"
@@ -617,9 +619,9 @@ export function CloudSyncModal({
                       setAuthMode('login');
                       setLocalError(null);
                     }}
-                    className={`h-9 rounded-xl text-[13px] font-medium transition-colors ${
+                    className={`h-8 rounded-lg text-[13px] font-medium transition-colors ${
                       authMode === 'login'
-                        ? 'bg-gcal-surface text-gcal-text shadow-xs'
+                        ? 'bg-gcal-selectedBg text-gcal-selectedText'
                         : 'text-gcal-textMuted hover:text-gcal-text'
                     }`}
                   >
@@ -633,9 +635,9 @@ export function CloudSyncModal({
                       setAuthMode('signup');
                       setLocalError(null);
                     }}
-                    className={`h-9 rounded-xl text-[13px] font-medium transition-colors ${
+                    className={`h-8 rounded-lg text-[13px] font-medium transition-colors ${
                       authMode === 'signup'
-                        ? 'bg-gcal-surface text-gcal-text shadow-xs'
+                        ? 'bg-gcal-selectedBg text-gcal-selectedText'
                         : 'text-gcal-textMuted hover:text-gcal-text'
                     }`}
                   >
@@ -911,16 +913,16 @@ export function CloudSyncModal({
             </div>
           </div>
         ) : (
-          <div className="space-y-3.5">
+          <div className="space-y-4">
             {fileSync.user && (
-              <div className="px-3.5 py-2.5 rounded-2xl bg-gcal-blueTint/35 border border-gcal-blue/15 flex items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5 min-w-0">
+              <div className="p-3.5 rounded-2xl bg-gcal-surface border border-gcal-borderLight flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
                   <UserAvatar user={fileSync.user} size="md" />
                   <div className="min-w-0">
-                    <div className="text-[13px] font-medium text-gcal-text truncate">
+                    <div className="text-[14px] font-medium text-gcal-text truncate">
                       {fileSync.user.displayName}
                     </div>
-                    <div className="text-[11px] text-gcal-textMuted truncate">
+                    <div className="text-[12px] text-gcal-textMuted truncate">
                       {fileSync.user.email ?? `@${fileSync.user.username}`}
                     </div>
                   </div>
@@ -930,7 +932,7 @@ export function CloudSyncModal({
                   !fileSync.user.hasPassword && (
                     <a
                       href="/api/auth/google"
-                      className="h-7 px-2.5 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[11px] font-medium text-gcal-blue inline-flex items-center gap-1 shrink-0 transition-colors"
+                      className="h-8 px-3 rounded-full border border-gcal-border bg-gcal-shell hover:bg-gcal-hover text-[11.5px] font-medium text-gcal-blue inline-flex items-center gap-1.5 shrink-0 transition-colors"
                     >
                       <RefreshCw className="w-3 h-3" />
                       <span>Sync photo</span>
@@ -939,89 +941,115 @@ export function CloudSyncModal({
               </div>
             )}
 
-            <div className="px-3.5 py-3 rounded-2xl bg-gcal-shell border border-gcal-borderLight flex items-start gap-2.5 text-[13px]">
-              {fileSync.status === 'error' ? (
-                <AlertTriangle className="w-4 h-4 mt-0.5 text-red-600 dark:text-red-400 shrink-0" />
-              ) : (
-                <CheckCircle2 className="w-4 h-4 mt-0.5 text-gcal-green shrink-0" />
-              )}
-              <div className="min-w-0">
-                <div className="font-medium text-gcal-text">
-                  {fileSync.status === 'error'
-                    ? 'Sync error'
-                    : fileSync.status === 'saving'
-                      ? 'Saving to cloud…'
-                      : 'Synced to cloud'}
-                </div>
-                <p className="text-[12px] text-gcal-textMuted mt-0.5">
-                  {fileSync.status === 'error'
-                    ? displayedError
-                    : `Last synced: ${formatTimestamp(
-                        fileSync.lastSavedAt,
-                        fileSync.remoteUpdatedAt
-                      )}`}
-                </p>
-              </div>
-            </div>
-
-            {fileSync.storage === 'cloud' && fileSync.user?.hasPassword && (
-              <div className="px-3.5 py-2.5 rounded-2xl bg-gcal-surface border border-gcal-borderLight space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+            <div className="rounded-2xl bg-gcal-surface border border-gcal-borderLight divide-y divide-gcal-borderLight">
+              <div className="p-3.5 flex items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  {fileSync.status === 'error' ? (
+                    <AlertTriangle className="w-4 h-4 mt-0.5 text-red-600 dark:text-red-400 shrink-0" />
+                  ) : fileSync.status === 'saving' ? (
+                    <Loader2 className="w-4 h-4 mt-0.5 animate-spin text-gcal-blue shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 mt-0.5 text-gcal-green shrink-0" />
+                  )}
                   <div className="min-w-0">
-                    <div className="text-[12px] font-medium text-gcal-text flex items-center gap-1.5">
-                      <KeyRound className="w-3.5 h-3.5 text-gcal-blue shrink-0" />
-                      <span>Password recovery codes</span>
+                    <div className="text-[13px] font-medium text-gcal-text">
+                      {fileSync.status === 'error'
+                        ? 'Sync error'
+                        : fileSync.status === 'saving'
+                          ? 'Saving to cloud…'
+                          : 'Synced to cloud'}
                     </div>
-                    <p className="text-[11px] text-gcal-textMuted mt-0.5">
-                      {remainingCodesCount === null
-                        ? 'Checking remaining codes…'
-                        : `${remainingCodesCount} of 10 unused`}
+                    <p className="text-[11.5px] text-gcal-textMuted mt-0.5 truncate">
+                      {fileSync.status === 'error'
+                        ? displayedError
+                        : `Last synced: ${formatTimestamp(
+                            fileSync.lastSavedAt,
+                            fileSync.remoteUpdatedAt
+                          )}`}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      setLocalError(null);
-                      setRegenPassword('');
-                      setRegenPromptOpen((v) => !v);
-                    }}
-                    className="h-8 px-3 rounded-xl border border-gcal-border bg-gcal-shell hover:bg-gcal-hover text-[12px] font-medium text-gcal-text shrink-0 transition-colors"
-                  >
-                    {regenPromptOpen
-                      ? 'Cancel'
-                      : remainingCodesCount === 0
-                        ? 'Generate 10'
-                        : 'Regenerate'}
-                  </button>
                 </div>
 
-                {regenPromptOpen && (
-                  <form
-                    onSubmit={(e) => void handleRegenerateCodes(e)}
-                    className="flex items-center gap-2 pt-2 border-t border-gcal-borderLight"
-                  >
-                    <input
-                      type="password"
-                      autoFocus
-                      value={regenPassword}
-                      onChange={(e) => setRegenPassword(e.target.value)}
-                      placeholder="Confirm current password"
-                      autoComplete="current-password"
-                      disabled={busy}
-                      className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-gcal-border bg-gcal-shell text-[12px] text-gcal-text focus:outline-none focus:border-gcal-blue"
-                    />
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="h-8 px-3 rounded-lg bg-gcal-blue hover:bg-gcal-blueBright disabled:opacity-60 text-gcal-onBlue text-[12px] font-medium shrink-0 transition-colors"
-                    >
-                      Confirm
-                    </button>
-                  </form>
-                )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleManualRefresh()}
+                  className={`h-8 px-3 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0 transition-colors disabled:opacity-60 ${
+                    fileSync.status === 'error'
+                      ? 'bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue'
+                      : 'border border-gcal-border bg-gcal-shell hover:bg-gcal-hover text-gcal-text'
+                  }`}
+                >
+                  {busy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5 text-gcal-blue" />
+                  )}
+                  <span>{fileSync.status === 'error' ? 'Retry sync' : 'Sync now'}</span>
+                </button>
               </div>
-            )}
+
+              {fileSync.storage === 'cloud' && fileSync.user?.hasPassword && (
+                <div className="p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <KeyRound className="w-4 h-4 mt-0.5 text-gcal-blue shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-medium text-gcal-text">
+                          Password recovery codes
+                        </div>
+                        <p className="text-[11.5px] text-gcal-textMuted mt-0.5">
+                          {remainingCodesCount === null
+                            ? 'Checking remaining codes…'
+                            : `${remainingCodesCount} of 10 unused`}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setLocalError(null);
+                        setRegenPassword('');
+                        setRegenPromptOpen((v) => !v);
+                      }}
+                      className="h-8 px-3 rounded-full border border-gcal-border bg-gcal-shell hover:bg-gcal-hover text-[12px] font-medium text-gcal-text shrink-0 transition-colors"
+                    >
+                      {regenPromptOpen
+                        ? 'Cancel'
+                        : remainingCodesCount === 0
+                          ? 'Generate 10'
+                          : 'Regenerate'}
+                    </button>
+                  </div>
+
+                  {regenPromptOpen && (
+                    <form
+                      onSubmit={(e) => void handleRegenerateCodes(e)}
+                      className="flex items-center gap-2 pt-2.5 border-t border-gcal-borderLight"
+                    >
+                      <input
+                        type="password"
+                        autoFocus
+                        value={regenPassword}
+                        onChange={(e) => setRegenPassword(e.target.value)}
+                        placeholder="Confirm current password"
+                        autoComplete="current-password"
+                        disabled={busy}
+                        className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-gcal-border bg-gcal-shell text-[12px] text-gcal-text focus:outline-none focus:border-gcal-blue"
+                      />
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="h-8 px-3 rounded-full bg-gcal-blue hover:bg-gcal-blueBright disabled:opacity-60 text-gcal-onBlue text-[12px] font-medium shrink-0 transition-colors"
+                      >
+                        Confirm
+                      </button>
+                    </form>
+                  )}
+                </div>
+              )}
+            </div>
 
             {displayedError && fileSync.status !== 'error' && !deletePanelOpen && (
               <p className="text-[12px] font-medium text-red-600 dark:text-red-400">
@@ -1029,50 +1057,35 @@ export function CloudSyncModal({
               </p>
             )}
 
-            <div className="space-y-2">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleManualRefresh()}
-                className="w-full h-11 px-4 rounded-2xl bg-gcal-blue hover:bg-gcal-blueBright disabled:opacity-60 text-gcal-onBlue text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
-              >
-                {busy ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <RefreshCw className="w-4 h-4" />
-                )}
-                <span>{fileSync.status === 'error' ? 'Retry sync' : 'Sync now'}</span>
-              </button>
-
-              {fileSync.storage === 'cloud' && fileSync.user && (
+            {fileSync.storage === 'cloud' && fileSync.user && (
+              <div className="space-y-2.5">
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void handleLogout()}
-                  className="w-full h-10 px-4 rounded-2xl border border-gcal-border bg-gcal-surface hover:bg-gcal-shell text-gcal-textMuted text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
+                  className="w-full h-10 px-4 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-gcal-text text-[13px] font-medium flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
                 >
-                  <LogOut className="w-4 h-4" />
+                  <LogOut className="w-4 h-4 text-gcal-textMuted" />
                   <span>Sign out &amp; clear browser data</span>
                 </button>
-              )}
 
-              {fileSync.storage === 'cloud' &&
-                fileSync.user &&
-                (!deletePanelOpen ? (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      setLocalError(null);
-                      setDeletePassword('');
-                      setDeleteConfirmation('');
-                      setDeletePanelOpen(true);
-                    }}
-                    className="w-full h-10 px-4 rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/20 hover:bg-red-50 dark:hover:bg-red-950/40 text-red-700 dark:text-red-300 text-[13px] font-medium flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    <span>Delete Cloud Account &amp; Data</span>
-                  </button>
+                {!deletePanelOpen ? (
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setLocalError(null);
+                        setDeletePassword('');
+                        setDeleteConfirmation('');
+                        setDeletePanelOpen(true);
+                      }}
+                      className="h-8 px-3.5 rounded-full text-[12px] font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete Cloud Account &amp; Data</span>
+                    </button>
+                  </div>
                 ) : (
                   <form
                     onSubmit={(e) => void handleDeleteAccountSubmit(e)}
@@ -1162,14 +1175,14 @@ export function CloudSyncModal({
                           setDeleteConfirmation('');
                           setDeletePanelOpen(false);
                         }}
-                        className="h-9 px-3 rounded-xl border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[12px] font-medium text-gcal-text transition-colors"
+                        className="h-9 px-3.5 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[12px] font-medium text-gcal-text transition-colors"
                       >
                         Cancel
                       </button>
                       <button
                         type="submit"
                         disabled={busy}
-                        className="flex-1 h-9 px-3 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-[12px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
+                        className="flex-1 h-9 px-3.5 rounded-full bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-[12px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
                       >
                         {busy ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1180,12 +1193,14 @@ export function CloudSyncModal({
                       </button>
                     </div>
                   </form>
-                ))}
-            </div>
+                )}
+              </div>
+            )}
 
             {legalFooter}
           </div>
         )}
+        </div>
       </div>
     </div>
   );
