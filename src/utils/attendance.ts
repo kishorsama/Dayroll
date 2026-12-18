@@ -677,6 +677,28 @@ export function formatStatusCategoryHint(category: StatusCategory): string {
   }
 }
 
+export function isPendingStatus(
+  status: Pick<Status, 'label' | 'category'>
+): boolean {
+  return (
+    status.category === 'EXCLUDED' &&
+    status.label.trim().toLowerCase() === 'pending'
+  );
+}
+
+export function findPendingStatus<T extends Pick<Status, 'label' | 'category'>>(
+  statuses: readonly T[]
+): T | undefined {
+  return (
+    statuses.find(isPendingStatus) ??
+    statuses.find(
+      (st) =>
+        st.category === 'EXCLUDED' &&
+        st.label.trim().toLowerCase() === 'room pending'
+    )
+  );
+}
+
 export function findDuplicateStatusLabel<T extends Pick<Status, 'id' | 'label'>>(
   label: string,
   statuses: readonly T[],

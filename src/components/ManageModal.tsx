@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Calendar,
   Check,
   Download,
   GripVertical,
+  Loader2,
+  Lock,
   MessageSquare,
   Monitor,
   Moon,
@@ -15,6 +18,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import type { DeleteStatusResolution } from '../hooks/useAttendanceData';
 import { handleInternalLinkClick } from '../utils/appRoute';
 import { computeEdgeAutoScrollDelta } from '../utils/pointerDrag';
 import { usePwaInstall } from '../utils/pwaInstall';
@@ -31,7 +35,9 @@ import {
   filterSubjectsBySemester,
   findDuplicateStatusLabel,
   findOverlappingSemester,
+  findPendingStatus,
   getSemesterProgress,
+  isPendingStatus,
   reorderStatusIds,
 } from '../utils/attendance';
 import {
@@ -70,6 +76,7 @@ interface ManageModalProps {
   todayStr: string;
   subjects: Subject[];
   statuses: Status[];
+  statusSessionCounts?: Map<string, number>;
   slotTypes: SlotType[];
   semesters: Semester[];
   activeSemesterId: string | null;
@@ -78,7 +85,7 @@ interface ManageModalProps {
   onSaveSlotType: (input: Omit<SlotType, 'id' | 'created_at'> & { id?: string }) => Promise<unknown>;
   onDeleteSlotType: (id: string) => Promise<void>;
   onSaveStatus: (input: Omit<Status, 'id' | 'created_at'> & { id?: string }) => Promise<unknown>;
-  onDeleteStatus: (id: string) => Promise<void>;
+  onDeleteStatus: (id: string, resolution?: DeleteStatusResolution) => Promise<unknown>;
   onReorderStatuses: (orderedIds: string[]) => Promise<void>;
   onAddSubject: (name: string, color?: string, semesterId?: string | null) => Promise<unknown>;
   onRenameSubject: (id: string, name: string) => Promise<void>;
@@ -105,6 +112,7 @@ export function ManageModal({
   todayStr,
   subjects,
   statuses,
+  statusSessionCounts,
   slotTypes,
   semesters,
   activeSemesterId,
@@ -152,6 +160,16 @@ export function ManageModal({
   const [statusError, setStatusError] = useState('');
   const [draggedStatusId, setDraggedStatusId] = useState<string | null>(null);
   const [dragOverStatusId, setDragOverStatusId] = useState<string | null>(null);
+  const [pendingDeleteStatus, setPendingDeleteStatus] = useState<{
+    status: Status;
+    sessionCount: number;
+  } | null>(null);
+  const [deleteStatusMode, setDeleteStatusMode] = useState<'reassign' | 'delete_sessions'>(
+    'reassign'
+  );
+  const [reassignTargetId, setReassignTargetId] = useState<string>('');
+  const [deleteStatusBusy, setDeleteStatusBusy] = useState(false);
+  const [deleteStatusError, setDeleteStatusError] = useState<string | null>(null);
   const modalBodyRef = useRef<HTMLDivElement>(null);
   const statusRowRefs = useRef(new Map<string, HTMLDivElement>());
   const statusesRef = useRef(statuses);
@@ -202,8 +220,24 @@ export function ManageModal({
       setHighlightedSubjId(null);
       setDraggedStatusId(null);
       setDragOverStatusId(null);
+      setPendingDeleteStatus(null);
+      setDeleteStatusBusy(false);
+      setDeleteStatusError(null);
     }
   }, [open, initialTab, activeSemesterId, focusSubjectId]);
+
+  useEffect(() => {
+    if (!open || !pendingDeleteStatus) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (!deleteStatusBusy) setPendingDeleteStatus(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, pendingDeleteStatus, deleteStatusBusy]);
 
   useEffect(() => () => statusDragCleanupRef.current?.(), []);
 
@@ -255,6 +289,54 @@ export function ManageModal({
     setStatusCategory('ATTENDED');
     setStatusColor(CATEGORY_DEFAULT_COLOR.ATTENDED);
     setStatusError('');
+  };
+
+  const editingTargetStatus = editingStatusId
+    ? statuses.find((st) => st.id === editingStatusId)
+    : undefined;
+  const editingPendingStatus = editingTargetStatus
+    ? isPendingStatus(editingTargetStatus)
+    : false;
+
+  const openDeleteStatusPrompt = (st: Status) => {
+    if (isPendingStatus(st)) return;
+    const sessionCount = statusSessionCounts?.get(st.id) ?? 0;
+    if (sessionCount === 0) {
+      void onDeleteStatus(st.id, { mode: 'reassign' }).then(() => {
+        if (editingStatusId === st.id) resetStatusForm();
+      });
+      return;
+    }
+    const defaultPending = findPendingStatus(
+      statuses.filter((item) => item.id !== st.id)
+    );
+    setDeleteStatusMode('reassign');
+    setReassignTargetId(defaultPending?.id ?? '');
+    setDeleteStatusError(null);
+    setPendingDeleteStatus({ status: st, sessionCount });
+  };
+
+  const handleConfirmDeleteStatus = async () => {
+    if (!pendingDeleteStatus || deleteStatusBusy) return;
+    setDeleteStatusBusy(true);
+    setDeleteStatusError(null);
+    try {
+      const resolution: DeleteStatusResolution =
+        deleteStatusMode === 'delete_sessions'
+          ? { mode: 'delete_sessions' }
+          : { mode: 'reassign', targetStatusId: reassignTargetId || null };
+      await onDeleteStatus(pendingDeleteStatus.status.id, resolution);
+      if (editingStatusId === pendingDeleteStatus.status.id) {
+        resetStatusForm();
+      }
+      setPendingDeleteStatus(null);
+    } catch (err) {
+      setDeleteStatusError(
+        err instanceof Error ? err.message : 'Failed to delete status.'
+      );
+    } finally {
+      setDeleteStatusBusy(false);
+    }
   };
 
   const handleSaveStatusSubmit = async (e: React.FormEvent) => {
@@ -574,21 +656,23 @@ export function ManageModal({
                   <input
                     type="text"
                     value={statusLabel}
+                    disabled={editingPendingStatus}
                     onChange={(e) => {
                       setStatusLabel(e.target.value);
                       if (statusError) setStatusError('');
                     }}
                     placeholder="Label (e.g. Present, Absent, Off)"
-                    className="h-9 px-3 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
+                    className="h-9 px-3 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue disabled:opacity-65 disabled:cursor-not-allowed"
                   />
                   <select
                     value={statusCategory}
+                    disabled={editingPendingStatus}
                     onChange={(e) => {
                       const cat = e.target.value as StatusCategory;
                       setStatusCategory(cat);
                       if (!editingStatusId) setStatusColor(CATEGORY_DEFAULT_COLOR[cat]);
                     }}
-                    className="h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
+                    className="h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue disabled:opacity-65 disabled:cursor-not-allowed"
                   >
                     {STATUS_CATEGORIES.map((cat) => (
                       <option key={cat} value={cat}>
@@ -597,6 +681,12 @@ export function ManageModal({
                     ))}
                   </select>
                 </div>
+
+                {editingPendingStatus && (
+                  <p className="text-[11px] text-gcal-textSubtle">
+                    Pending is the built-in default status — only its color can be changed.
+                  </p>
+                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <ColorSwatchPicker
@@ -883,14 +973,24 @@ export function ManageModal({
                           >
                             <Pencil className="w-4 h-4" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void onDeleteStatus(st.id)}
-                            className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400"
-                            aria-label={`Delete ${st.label}`}
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {isPendingStatus(st) ? (
+                            <span
+                              title="Default Pending status cannot be deleted"
+                              className="h-7 px-2 rounded-full border border-gcal-borderLight bg-gcal-shell text-[10px] font-medium text-gcal-textSubtle inline-flex items-center gap-1 select-none"
+                            >
+                              <Lock className="w-3 h-3" />
+                              <span>Default</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => openDeleteStatusPrompt(st)}
+                              className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400"
+                              aria-label={`Delete ${st.label}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -1633,6 +1733,176 @@ export function ManageModal({
           )}
         </div>
       </div>
+
+      {pendingDeleteStatus && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/35 dark:bg-black/65"
+          onClick={() => {
+            if (!deleteStatusBusy) setPendingDeleteStatus(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-status-modal-title"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-[28px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.06] dark:ring-white/10 p-5 sm:p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="w-9 h-9 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3
+                    id="delete-status-modal-title"
+                    className="text-[16px] font-medium text-gcal-text leading-snug"
+                  >
+                    Delete &ldquo;{pendingDeleteStatus.status.label}&rdquo;?
+                  </h3>
+                  <p className="text-[12px] text-gcal-textMuted mt-0.5">
+                    {pendingDeleteStatus.sessionCount} session
+                    {pendingDeleteStatus.sessionCount === 1 ? '' : 's'} currently use this
+                    status. Choose what to do with{' '}
+                    {pendingDeleteStatus.sessionCount === 1 ? 'it' : 'them'}:
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={deleteStatusBusy}
+                onClick={() => setPendingDeleteStatus(null)}
+                aria-label="Cancel status deletion"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              <label
+                className={`block p-3.5 rounded-2xl border cursor-pointer transition-colors space-y-2.5 ${
+                  deleteStatusMode === 'reassign'
+                    ? 'border-gcal-blue bg-gcal-blueTint/20'
+                    : 'border-gcal-borderLight bg-gcal-surface hover:bg-gcal-hover/40'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <input
+                    type="radio"
+                    name="delete-status-mode"
+                    checked={deleteStatusMode === 'reassign'}
+                    onChange={() => setDeleteStatusMode('reassign')}
+                    className="mt-0.5 accent-gcal-blue"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13px] font-medium text-gcal-text">
+                      Reassign sessions to another status
+                    </div>
+                    <div className="text-[11px] text-gcal-textSubtle mt-0.5">
+                      If you don&apos;t pick another status, they default to{' '}
+                      <strong className="font-medium text-gcal-text">Pending</strong>{' '}
+                      (Excluded) so your attendance % isn&apos;t affected.
+                    </div>
+                  </div>
+                </div>
+
+                {deleteStatusMode === 'reassign' && (() => {
+                  const candidateStatuses = statuses.filter(
+                    (s) => s.id !== pendingDeleteStatus.status.id
+                  );
+                  const pendingOption = findPendingStatus(candidateStatuses);
+                  return (
+                    <div className="pl-6">
+                      <select
+                        aria-label="Replacement status for sessions"
+                        value={reassignTargetId}
+                        onChange={(e) => setReassignTargetId(e.target.value)}
+                        className="w-full h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
+                      >
+                        {!pendingOption && (
+                          <option value="">Pending (Excluded · default)</option>
+                        )}
+                        {candidateStatuses.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.label} ({CATEGORY_META[s.category].label}
+                            {isPendingStatus(s) ? ' · default' : ''})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })()}
+              </label>
+
+              <label
+                className={`block p-3.5 rounded-2xl border cursor-pointer transition-colors ${
+                  deleteStatusMode === 'delete_sessions'
+                    ? 'border-red-500 bg-red-500/10'
+                    : 'border-gcal-borderLight bg-gcal-surface hover:bg-gcal-hover/40'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <input
+                    type="radio"
+                    name="delete-status-mode"
+                    checked={deleteStatusMode === 'delete_sessions'}
+                    onChange={() => setDeleteStatusMode('delete_sessions')}
+                    className="mt-0.5 accent-red-600"
+                  />
+                  <div>
+                    <div className="text-[13px] font-medium text-red-700 dark:text-red-300">
+                      Delete {pendingDeleteStatus.sessionCount} session
+                      {pendingDeleteStatus.sessionCount === 1 ? '' : 's'} too
+                    </div>
+                    <div className="text-[11px] text-gcal-textSubtle mt-0.5">
+                      Permanently removes{' '}
+                      {pendingDeleteStatus.sessionCount === 1 ? 'this session' : 'these sessions'}{' '}
+                      from your timeline.
+                    </div>
+                  </div>
+                </div>
+              </label>
+            </div>
+
+            {deleteStatusError && (
+              <div className="p-2.5 rounded-xl border border-red-500/30 bg-red-500/10 text-[12px] text-red-700 dark:text-red-300">
+                {deleteStatusError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deleteStatusBusy}
+                onClick={() => setPendingDeleteStatus(null)}
+                className="h-9 px-4 rounded-xl border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[13px] font-medium text-gcal-text transition-colors disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteStatusBusy}
+                onClick={() => void handleConfirmDeleteStatus()}
+                className={`h-9 px-4 rounded-xl text-white text-[13px] font-medium inline-flex items-center gap-1.5 transition-opacity disabled:opacity-60 ${
+                  deleteStatusMode === 'delete_sessions'
+                    ? 'bg-red-600 hover:bg-red-700'
+                    : 'bg-gcal-blue hover:opacity-90'
+                }`}
+              >
+                {deleteStatusBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {deleteStatusMode === 'delete_sessions'
+                    ? `Delete status & ${pendingDeleteStatus.sessionCount} session${
+                        pendingDeleteStatus.sessionCount === 1 ? '' : 's'
+                      }`
+                    : 'Delete status & move sessions'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

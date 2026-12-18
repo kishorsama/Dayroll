@@ -10,12 +10,14 @@ import {
   filterSubjectsBySemester,
   findDuplicateStatusLabel,
   findOverlappingSemester,
+  findPendingStatus,
   getAttendanceGrade,
   getAttendanceGradeThresholds,
   getNextStatusSortOrder,
   getSemesterProgress,
   getTargetGuidance,
   isDateInSemester,
+  isPendingStatus,
   isSessionExcludedBySubject,
   isSubjectInSemester,
   pickAutoExcludedStatusLabel,
@@ -690,6 +692,19 @@ describe('attendance calculation engine', () => {
         sessions: [],
       })
     ).toBeNull();
+  });
+
+  it('identifies and finds the reserved default Pending status', () => {
+    const statuses: Status[] = [
+      { id: 'st-p', label: 'Present', category: 'ATTENDED', color: '#1e8e3e', created_at: 1 },
+      { id: 'st-att-pend', label: 'Pending', category: 'ATTENDED', color: '#1a73e8', created_at: 2 },
+      { id: 'st-pend', label: ' Pending ', category: 'EXCLUDED', color: '#5f6368', created_at: 3 },
+    ];
+
+    expect(isPendingStatus(statuses[0])).toBe(false);
+    expect(isPendingStatus(statuses[1])).toBe(false);
+    expect(isPendingStatus(statuses[2])).toBe(true);
+    expect(findPendingStatus(statuses)?.id).toBe('st-pend');
   });
 });
 

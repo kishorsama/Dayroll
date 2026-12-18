@@ -19,7 +19,9 @@ import {
   filterSessionsBySemester,
   filterSubjectsBySemester,
   findDuplicateStatusLabel,
+  findPendingStatus,
   getNextStatusSortOrder,
+  isPendingStatus,
   pickAutoExcludedStatusLabel,
   sortStatuses,
   sortSubjectsAlphabetically,
@@ -215,9 +217,11 @@ export async function saveStatus(
   }
 
   if (input.id) {
+    const current = existingStatuses.find((st) => st.id === input.id);
+    const preservePending = current ? isPendingStatus(current) : false;
     await db.statuses.update(input.id, {
-      label: cleanLabel,
-      category: input.category,
+      label: preservePending ? 'Pending' : cleanLabel,
+      category: preservePending ? 'EXCLUDED' : input.category,
       color: input.color,
     });
     scheduleFileSync();
@@ -255,12 +259,97 @@ export async function reorderStatuses(orderedIds: string[]): Promise<void> {
   }
 }
 
-export async function deleteStatus(id: string): Promise<void> {
-  await db.transaction('rw', [db.statuses, db.sessions], async () => {
-    await db.sessions.where('status_id').equals(id).delete();
+export type DeleteStatusResolution =
+  | { mode: 'reassign'; targetStatusId?: string | null }
+  | { mode: 'delete_sessions' };
+
+export interface DeleteStatusResult {
+  deletedCount: number;
+  reassignedCount: number;
+  targetStatusLabel: string | null;
+}
+
+export async function ensurePendingStatus(): Promise<Status> {
+  let created = false;
+  const result = await db.transaction('rw', db.statuses, async () => {
+    const existingStatuses = await db.statuses.toArray();
+    const existing = findPendingStatus(existingStatuses);
+    if (existing) return existing;
+
+    const label = pickAutoExcludedStatusLabel('pending', existingStatuses);
+    const nextStatus: Status = {
+      id: createId(),
+      label,
+      category: 'EXCLUDED',
+      color: PENDING_STATUS_COLOR,
+      sort_order: getNextStatusSortOrder(existingStatuses),
+      created_at: Date.now(),
+    };
+    await db.statuses.add(nextStatus);
+    created = true;
+    return nextStatus;
+  });
+  if (created) {
+    scheduleFileSync();
+  }
+  return result;
+}
+
+export async function deleteStatus(
+  id: string,
+  resolution: DeleteStatusResolution = { mode: 'reassign' }
+): Promise<DeleteStatusResult> {
+  const result = await db.transaction('rw', [db.statuses, db.sessions], async () => {
+    const target = await db.statuses.get(id);
+    if (!target) {
+      return { deletedCount: 0, reassignedCount: 0, targetStatusLabel: null };
+    }
+    if (isPendingStatus(target)) {
+      throw new Error('The default Pending status cannot be deleted.');
+    }
+
+    const affectedCount = await db.sessions.where('status_id').equals(id).count();
+    if (affectedCount === 0) {
+      await db.statuses.delete(id);
+      return { deletedCount: 0, reassignedCount: 0, targetStatusLabel: null };
+    }
+
+    if (resolution.mode === 'delete_sessions') {
+      await db.sessions.where('status_id').equals(id).delete();
+      await db.statuses.delete(id);
+      return {
+        deletedCount: affectedCount,
+        reassignedCount: 0,
+        targetStatusLabel: null,
+      };
+    }
+
+    let replacement: Status | undefined;
+    if (resolution.targetStatusId && resolution.targetStatusId !== id) {
+      replacement = await db.statuses.get(resolution.targetStatusId);
+    }
+    if (!replacement) {
+      const pendingId = await getOrCreateExcludedStatusId('pending');
+      replacement = await db.statuses.get(pendingId);
+    }
+    if (!replacement) {
+      throw new Error('Could not find a fallback status for existing sessions.');
+    }
+
+    await db.sessions
+      .where('status_id')
+      .equals(id)
+      .modify({ status_id: replacement.id, updated_at: Date.now() });
     await db.statuses.delete(id);
+
+    return {
+      deletedCount: 0,
+      reassignedCount: affectedCount,
+      targetStatusLabel: replacement.label,
+    };
   });
   scheduleFileSync();
+  return result;
 }
 
 export async function saveSlotType(

@@ -48,6 +48,7 @@ import {
   deleteSlotType,
   deleteStatus,
   deleteSubjectAndSessions,
+  ensurePendingStatus,
   reconcileRecurringSeries,
   renameSubject,
   reorderStatuses,
@@ -65,6 +66,7 @@ import {
   updateSubjectColor,
   updateSubjectSemester,
   useAttendanceData,
+  type DeleteStatusResolution,
   type RecurrenceScope,
 } from './hooks/useAttendanceData';
 import type {
@@ -77,7 +79,13 @@ import type {
   Subject,
   ViewMode,
 } from './types';
-import { filterSubjectsBySemester, isDateInSemester, sortStatuses } from './utils/attendance';
+import {
+  filterSubjectsBySemester,
+  findPendingStatus,
+  isDateInSemester,
+  isPendingStatus,
+  sortStatuses,
+} from './utils/attendance';
 import { pickNextSubjectColor } from './utils/colors';
 import { planSeriesReconciliation } from './utils/recurrence';
 import { isEditableEventTarget, resolveGlobalShortcut } from './utils/shortcuts';
@@ -736,6 +744,32 @@ export function App() {
 
   const isTourActive = tourState.open && tourDemoRaw !== null;
 
+  const ensuringPendingRef = useRef(false);
+  useEffect(() => {
+    const syncSettled =
+      fileSync.status !== 'checking' &&
+      fileSync.status !== 'conflict' &&
+      !(fileSync.status === 'locked' && !fileSync.stayOfflineOptOut);
+    if (!isAttendanceLoaded || !syncSettled || isTourActive) return;
+    if (isBlankWorkspace && !(manageState.open && manageState.tab === 'statuses')) return;
+    if (findPendingStatus(statuses)) return;
+    if (ensuringPendingRef.current) return;
+
+    ensuringPendingRef.current = true;
+    void ensurePendingStatus().finally(() => {
+      ensuringPendingRef.current = false;
+    });
+  }, [
+    fileSync.status,
+    fileSync.stayOfflineOptOut,
+    isAttendanceLoaded,
+    isBlankWorkspace,
+    isTourActive,
+    manageState.open,
+    manageState.tab,
+    statuses,
+  ]);
+
   const roomsHook = useRooms({
     fileSync,
     subjects,
@@ -963,6 +997,14 @@ export function App() {
   const displaySubjectMap = tourDemoData ? tourDemoData.subjectMap : subjectMap;
   const displayStatusMap = tourDemoData ? tourDemoData.statusMap : statusMap;
   const displaySlotTypeMap = tourDemoData ? tourDemoData.slotTypeMap : slotTypeMap;
+
+  const statusSessionCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of displaySessions) {
+      counts.set(s.status_id, (counts.get(s.status_id) ?? 0) + 1);
+    }
+    return counts;
+  }, [displaySessions]);
 
   const handleChangeView = useCallback((nextView: ViewMode) => {
     setNavView((prev) => ({
@@ -1220,10 +1262,11 @@ export function App() {
                 ...prev,
                 statuses: prev.statuses.map((st) => {
                   if (st.id !== input.id) return st;
+                  const keepPending = isPendingStatus(st);
                   updatedStatus = {
                     ...st,
-                    label: cleanLabel,
-                    category: input.category,
+                    label: keepPending ? 'Pending' : cleanLabel,
+                    category: keepPending ? 'EXCLUDED' : input.category,
                     color: input.color,
                   };
                   return updatedStatus;
@@ -1249,19 +1292,68 @@ export function App() {
   );
 
   const handleDeleteStatusAction = useCallback(
-    async (id: string) => {
-      if (!isTourActive) return deleteStatus(id);
-      setTourDemoRaw((prev) =>
-        prev
-          ? {
-              ...prev,
-              statuses: prev.statuses.filter((st) => st.id !== id),
-              sessions: prev.sessions.filter((sess) => sess.status_id !== id),
-            }
-          : prev
-      );
+    async (
+      id: string,
+      resolution: DeleteStatusResolution = { mode: 'reassign' }
+    ) => {
+      if (!isTourActive) {
+        const deletedLabel = statusMap.get(id)?.label ?? 'status';
+        const result = await deleteStatus(id, resolution);
+        if (result.reassignedCount > 0 && result.targetStatusLabel) {
+          showInfoToast(
+            `Deleted "${deletedLabel}" — moved ${result.reassignedCount} session${
+              result.reassignedCount === 1 ? '' : 's'
+            } to ${result.targetStatusLabel}`
+          );
+        } else if (result.deletedCount > 0) {
+          showInfoToast(
+            `Deleted "${deletedLabel}" and ${result.deletedCount} session${
+              result.deletedCount === 1 ? '' : 's'
+            }`
+          );
+        }
+        return result;
+      }
+      setTourDemoRaw((prev) => {
+        if (!prev) return prev;
+        const target = prev.statuses.find((st) => st.id === id);
+        if (!target || isPendingStatus(target)) return prev;
+        const remainingStatuses = prev.statuses.filter((st) => st.id !== id);
+        if (resolution.mode === 'delete_sessions') {
+          return {
+            ...prev,
+            statuses: remainingStatuses,
+            sessions: prev.sessions.filter((sess) => sess.status_id !== id),
+          };
+        }
+        let replacement = resolution.targetStatusId
+          ? remainingStatuses.find((st) => st.id === resolution.targetStatusId)
+          : undefined;
+        let nextStatuses = remainingStatuses;
+        if (!replacement) {
+          replacement = findPendingStatus(remainingStatuses);
+          if (!replacement) {
+            replacement = {
+              id: createId(),
+              label: 'Pending',
+              category: 'EXCLUDED',
+              color: '#5f6368',
+              created_at: Date.now(),
+            };
+            nextStatuses = [...remainingStatuses, replacement];
+          }
+        }
+        const replacementId = replacement.id;
+        return {
+          ...prev,
+          statuses: nextStatuses,
+          sessions: prev.sessions.map((sess) =>
+            sess.status_id === id ? { ...sess, status_id: replacementId } : sess
+          ),
+        };
+      });
     },
-    [isTourActive]
+    [isTourActive, showInfoToast, statusMap]
   );
 
   const handleReorderStatusesAction = useCallback(
@@ -2581,6 +2673,7 @@ export function App() {
         todayStr={todayStr}
         subjects={displaySubjects}
         statuses={displayStatuses}
+        statusSessionCounts={statusSessionCounts}
         slotTypes={displaySlotTypes}
         semesters={displaySemesters}
         activeSemesterId={displayActiveSemester?.id ?? null}
