@@ -1,6 +1,6 @@
 import type { FileSyncStatus } from '../db/fileSync';
 import type { Status, StatusCategory, Subject } from '../types';
-import { filterSubjectsBySemester } from './attendance';
+import { filterSubjectsBySemester, getNextStatusSortOrder } from './attendance';
 import { pickNextSubjectColor } from './colors';
 
 export interface StarterSubjectPreset {
@@ -159,6 +159,7 @@ export function planStarterTemplateSeed({
     existingStatuses.map((st) => st.label.trim().toLowerCase())
   );
 
+  const nextStatusOrder = getNextStatusSortOrder(existingStatuses);
   const statusesToCreate: Status[] = [];
   for (const preset of chosenStatusPresets) {
     const normalized = preset.label.trim().toLowerCase();
@@ -169,6 +170,7 @@ export function planStarterTemplateSeed({
       label: preset.label,
       category: preset.category,
       color: preset.color,
+      sort_order: nextStatusOrder + statusesToCreate.length,
       created_at: nowMs + statusesToCreate.length,
     });
   }

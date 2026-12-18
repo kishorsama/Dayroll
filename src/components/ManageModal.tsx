@@ -1,5 +1,21 @@
-import { useEffect, useState } from 'react';
-import { Calendar, Check, Download, Monitor, Moon, Pencil, Plus, ShieldCheck, Smartphone, Sun, Trash2, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Calendar,
+  Check,
+  Download,
+  GripVertical,
+  Monitor,
+  Moon,
+  Pencil,
+  Plus,
+  ShieldCheck,
+  Smartphone,
+  Sun,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { handleInternalLinkClick } from '../utils/appRoute';
 import { usePwaInstall } from '../utils/pwaInstall';
 import type {
@@ -16,6 +32,7 @@ import {
   findDuplicateStatusLabel,
   findOverlappingSemester,
   getSemesterProgress,
+  reorderStatusIds,
 } from '../utils/attendance';
 import {
   CATEGORY_DEFAULT_COLOR,
@@ -43,6 +60,7 @@ export type ManageTab = 'slots' | 'statuses' | 'subjects' | 'semesters' | 'prefe
 interface ManageModalProps {
   open: boolean;
   initialTab: ManageTab;
+  focusSubjectId?: string | null;
   todayStr: string;
   subjects: Subject[];
   statuses: Status[];
@@ -55,6 +73,7 @@ interface ManageModalProps {
   onDeleteSlotType: (id: string) => Promise<void>;
   onSaveStatus: (input: Omit<Status, 'id' | 'created_at'> & { id?: string }) => Promise<unknown>;
   onDeleteStatus: (id: string) => Promise<void>;
+  onReorderStatuses: (orderedIds: string[]) => Promise<void>;
   onAddSubject: (name: string, color?: string, semesterId?: string | null) => Promise<unknown>;
   onRenameSubject: (id: string, name: string) => Promise<void>;
   onUpdateSubjectColor: (id: string, color: string) => Promise<void>;
@@ -74,6 +93,7 @@ interface ManageModalProps {
 export function ManageModal({
   open,
   initialTab,
+  focusSubjectId = null,
   todayStr,
   subjects,
   statuses,
@@ -86,6 +106,7 @@ export function ManageModal({
   onDeleteSlotType,
   onSaveStatus,
   onDeleteStatus,
+  onReorderStatuses,
   onAddSubject,
   onRenameSubject,
   onUpdateSubjectColor,
@@ -119,6 +140,8 @@ export function ManageModal({
   const [statusCategory, setStatusCategory] = useState<StatusCategory>('ATTENDED');
   const [statusColor, setStatusColor] = useState(CATEGORY_DEFAULT_COLOR.ATTENDED);
   const [statusError, setStatusError] = useState('');
+  const [draggedStatusId, setDraggedStatusId] = useState<string | null>(null);
+  const [dragOverStatusId, setDragOverStatusId] = useState<string | null>(null);
 
   // Subject form state
   const [newSubj, setNewSubj] = useState('');
@@ -130,6 +153,10 @@ export function ManageModal({
   const [editingSubjId, setEditingSubjId] = useState<string | null>(null);
   const [editingSubjName, setEditingSubjName] = useState('');
   const [colorPickerSubjId, setColorPickerSubjId] = useState<string | null>(null);
+  const [highlightedSubjId, setHighlightedSubjId] = useState<string | null>(null);
+  const subjectRowRefs = useRef(new Map<string, HTMLDivElement>());
+  const subjectsRef = useRef(subjects);
+  subjectsRef.current = subjects;
 
   // Semester form state
   const defaultSemEnd = formatLocalDate(addDays(parseLocalDate(todayStr), 120));
@@ -144,9 +171,34 @@ export function ManageModal({
     if (open) {
       setTab(initialTab);
       setNewSubjSemesterId(activeSemesterId ?? '');
-      setSubjFilterSemId(activeSemesterId ?? 'ALL');
+      const defaultFilter = activeSemesterId ?? 'ALL';
+      if (focusSubjectId && defaultFilter !== 'ALL') {
+        const visibleUnderFilter = filterSubjectsBySemester(
+          subjectsRef.current,
+          defaultFilter
+        ).some((s) => s.id === focusSubjectId);
+        setSubjFilterSemId(visibleUnderFilter ? defaultFilter : 'ALL');
+      } else {
+        setSubjFilterSemId(defaultFilter);
+      }
+      setHighlightedSubjId(focusSubjectId ?? null);
+    } else {
+      setHighlightedSubjId(null);
+      setDraggedStatusId(null);
+      setDragOverStatusId(null);
     }
-  }, [open, initialTab, activeSemesterId]);
+  }, [open, initialTab, activeSemesterId, focusSubjectId]);
+
+  useEffect(() => {
+    if (!open || tab !== 'subjects' || !highlightedSubjId) return;
+    const rafId = requestAnimationFrame(() => {
+      subjectRowRefs.current.get(highlightedSubjId)?.scrollIntoView({
+        block: 'nearest',
+        behavior: 'smooth',
+      });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [open, tab, highlightedSubjId]);
 
   if (!open) return null;
 
@@ -294,7 +346,10 @@ export function ManageModal({
               <button
                 key={t.id}
                 type="button"
-                onClick={() => setTab(t.id)}
+                onClick={() => {
+                  setTab(t.id);
+                  if (t.id !== 'subjects') setHighlightedSubjId(null);
+                }}
                 className={`px-3 sm:px-3.5 py-2 text-[13px] font-medium border-b-2 transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-gcal-blue/40 rounded-t-lg ${
                   tab === t.id
                     ? 'border-gcal-blue text-gcal-blue'
@@ -545,6 +600,11 @@ export function ManageModal({
               </form>
 
               <div className="space-y-2">
+                {statuses.length > 1 && (
+                  <p className="text-[11px] text-gcal-textSubtle px-0.5">
+                    Drag or use arrows to reorder — this controls the order in the sidebar and session popover.
+                  </p>
+                )}
                 {statuses.length === 0 ? (
                   <div className="text-center py-6 space-y-2.5">
                     <p className="text-[13px] text-gcal-textSubtle">
@@ -562,56 +622,137 @@ export function ManageModal({
                     )}
                   </div>
                 ) : (
-                  statuses.map((st) => (
-                    <div
-                      key={st.id}
-                      className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-gcal-borderLight bg-gcal-surface"
-                    >
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
-                        <span
-                          className="px-2.5 py-1 rounded-md text-[12px] font-semibold shrink-0"
-                          style={{
-                            backgroundColor: st.color,
-                            color: getReadableTextColor(st.color),
-                          }}
-                        >
-                          {st.label}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-[13px] font-medium text-gcal-text">
-                            {CATEGORY_META[st.category].label}
-                          </div>
-                          <div className="text-[11px] text-gcal-textSubtle">
-                            {CATEGORY_META[st.category].shortDesc}
+                  statuses.map((st, idx) => {
+                    const isDragging = draggedStatusId === st.id;
+                    const isDragTarget =
+                      dragOverStatusId === st.id &&
+                      draggedStatusId !== null &&
+                      draggedStatusId !== st.id;
+                    const moveStatus = (fromIndex: number, toIndex: number) => {
+                      const nextIds = reorderStatusIds(statuses, fromIndex, toIndex);
+                      if (nextIds) {
+                        void onReorderStatuses(nextIds);
+                      }
+                    };
+                    return (
+                      <div
+                        key={st.id}
+                        draggable={statuses.length > 1}
+                        onDragStart={(e) => {
+                          setDraggedStatusId(st.id);
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', st.id);
+                        }}
+                        onDragOver={(e) => {
+                          if (!draggedStatusId) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (dragOverStatusId !== st.id) {
+                            setDragOverStatusId(st.id);
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverStatusId === st.id) {
+                            setDragOverStatusId(null);
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const fromId =
+                            draggedStatusId || e.dataTransfer.getData('text/plain');
+                          const fromIdx = statuses.findIndex((s) => s.id === fromId);
+                          setDraggedStatusId(null);
+                          setDragOverStatusId(null);
+                          if (fromIdx !== -1 && fromIdx !== idx) {
+                            moveStatus(fromIdx, idx);
+                          }
+                        }}
+                        onDragEnd={() => {
+                          setDraggedStatusId(null);
+                          setDragOverStatusId(null);
+                        }}
+                        className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 rounded-xl border transition-all ${
+                          isDragTarget
+                            ? 'border-gcal-blue ring-2 ring-gcal-blue/40 bg-gcal-blueTint/15'
+                            : 'border-gcal-borderLight bg-gcal-surface'
+                        } ${isDragging ? 'opacity-50' : ''}`}
+                      >
+                        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                          {statuses.length > 1 && (
+                            <GripVertical
+                              className="w-4 h-4 text-gcal-textSubtle shrink-0 cursor-grab active:cursor-grabbing"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span
+                            className="px-2.5 py-1 rounded-md text-[12px] font-semibold shrink-0"
+                            style={{
+                              backgroundColor: st.color,
+                              color: getReadableTextColor(st.color),
+                            }}
+                          >
+                            {st.label}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-medium text-gcal-text">
+                              {CATEGORY_META[st.category].label}
+                            </div>
+                            <div className="text-[11px] text-gcal-textSubtle">
+                              {CATEGORY_META[st.category].shortDesc}
+                            </div>
                           </div>
                         </div>
+                        <div className="flex items-center gap-1 shrink-0 self-end sm:self-auto">
+                          {statuses.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => moveStatus(idx, idx - 1)}
+                                title="Move up"
+                                aria-label={`Move ${st.label} up`}
+                                className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover disabled:opacity-30 disabled:pointer-events-none"
+                              >
+                                <ArrowUp className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === statuses.length - 1}
+                                onClick={() => moveStatus(idx, idx + 1)}
+                                title="Move down"
+                                aria-label={`Move ${st.label} down`}
+                                className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover disabled:opacity-30 disabled:pointer-events-none"
+                              >
+                                <ArrowDown className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingStatusId(st.id);
+                              setStatusLabel(st.label);
+                              setStatusCategory(st.category);
+                              setStatusColor(st.color);
+                              setStatusError('');
+                            }}
+                            className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover"
+                            aria-label={`Edit ${st.label}`}
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteStatus(st.id)}
+                            className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400"
+                            aria-label={`Delete ${st.label}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingStatusId(st.id);
-                            setStatusLabel(st.label);
-                            setStatusCategory(st.category);
-                            setStatusColor(st.color);
-                            setStatusError('');
-                          }}
-                          className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover"
-                          aria-label={`Edit ${st.label}`}
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteStatus(st.id)}
-                          className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400"
-                          aria-label={`Delete ${st.label}`}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </>
@@ -761,7 +902,18 @@ export function ManageModal({
                     return (
                       <div
                         key={subj.id}
-                        className="px-3.5 sm:px-4 py-2.5 rounded-xl border border-gcal-borderLight bg-gcal-surface space-y-2"
+                        ref={(el) => {
+                          if (el) {
+                            subjectRowRefs.current.set(subj.id, el);
+                          } else {
+                            subjectRowRefs.current.delete(subj.id);
+                          }
+                        }}
+                        className={`px-3.5 sm:px-4 py-2.5 rounded-xl border space-y-2 transition-colors ${
+                          highlightedSubjId === subj.id
+                            ? 'border-gcal-blue ring-2 ring-gcal-blue/30 bg-gcal-blueTint/15'
+                            : 'border-gcal-borderLight bg-gcal-surface'
+                        }`}
                       >
                         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3">
                           <div className="flex items-center gap-3 min-w-0 flex-1">

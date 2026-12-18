@@ -49,6 +49,7 @@ import {
   deleteSubjectAndSessions,
   reconcileRecurringSeries,
   renameSubject,
+  reorderStatuses,
   restoreSession,
   restoreSessions,
   revertStarterTemplate,
@@ -75,7 +76,7 @@ import type {
   Subject,
   ViewMode,
 } from './types';
-import { filterSubjectsBySemester, isDateInSemester } from './utils/attendance';
+import { filterSubjectsBySemester, isDateInSemester, sortStatuses } from './utils/attendance';
 import { pickNextSubjectColor } from './utils/colors';
 import { planSeriesReconciliation } from './utils/recurrence';
 import { isEditableEventTarget, resolveGlobalShortcut } from './utils/shortcuts';
@@ -208,9 +209,14 @@ export function App() {
   const [suggestionOverlapState, setSuggestionOverlapState] =
     useState<SuggestionOverlapState | null>(null);
   const [draftSelection, setDraftSelection] = useState<TimelineDraftSelection | null>(null);
-  const [manageState, setManageState] = useState<{ open: boolean; tab: ManageTab }>({
+  const [manageState, setManageState] = useState<{
+    open: boolean;
+    tab: ManageTab;
+    focusSubjectId?: string | null;
+  }>({
     open: false,
     tab: 'slots',
+    focusSubjectId: null,
   });
   const [roomsOpen, setRoomsOpen] = useState(false);
   const [roomsInitialRoomId, setRoomsInitialRoomId] = useState<string | null>(null);
@@ -1255,6 +1261,26 @@ export function App() {
     [isTourActive]
   );
 
+  const handleReorderStatusesAction = useCallback(
+    async (orderedIds: string[]) => {
+      if (!isTourActive) return reorderStatuses(orderedIds);
+      setTourDemoRaw((prev) => {
+        if (!prev) return prev;
+        const rank = new Map(orderedIds.map((id, idx) => [id, idx]));
+        let nextIdx = orderedIds.length;
+        const sorted = sortStatuses(prev.statuses);
+        return {
+          ...prev,
+          statuses: sorted.map((st) => ({
+            ...st,
+            sort_order: rank.get(st.id) ?? nextIdx++,
+          })),
+        };
+      });
+    },
+    [isTourActive]
+  );
+
   const handleSaveSlotTypeAction = useCallback(
     async (
       input: Omit<SlotType, 'id' | 'created_at'> & { id?: string }
@@ -2047,7 +2073,13 @@ export function App() {
           onRequestDisableSubject={(subj) => void handleDisableSubject(subj)}
           onEnableSubject={handleEnableSubject}
           onSelectSemester={handleSelectSemester}
-          onOpenManageTab={(tab) => setManageState({ open: true, tab })}
+          onOpenManageTab={(tab, focusSubjectId) =>
+            setManageState({
+              open: true,
+              tab,
+              focusSubjectId: focusSubjectId ?? null,
+            })
+          }
           onOpenSettings={() => setManageState({ open: true, tab: 'slots' })}
           onOpenBackup={() => setBackupOpen(true)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -2532,6 +2564,7 @@ export function App() {
       <ManageModal
         open={manageState.open}
         initialTab={manageState.tab}
+        focusSubjectId={manageState.focusSubjectId ?? null}
         todayStr={todayStr}
         subjects={displaySubjects}
         statuses={displayStatuses}
@@ -2539,11 +2572,14 @@ export function App() {
         semesters={displaySemesters}
         activeSemesterId={displayActiveSemester?.id ?? null}
         settings={displaySettings}
-        onClose={() => setManageState((s) => ({ ...s, open: false }))}
+        onClose={() =>
+          setManageState((s) => ({ ...s, open: false, focusSubjectId: null }))
+        }
         onSaveSlotType={handleSaveSlotTypeAction}
         onDeleteSlotType={handleDeleteSlotTypeAction}
         onSaveStatus={handleSaveStatusAction}
         onDeleteStatus={handleDeleteStatusAction}
+        onReorderStatuses={handleReorderStatusesAction}
         onAddSubject={handleAddSubjectAction}
         onRenameSubject={handleRenameSubjectAction}
         onUpdateSubjectColor={handleUpdateSubjectColorAction}

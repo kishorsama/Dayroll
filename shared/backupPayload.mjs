@@ -121,14 +121,23 @@ function sanitizeStatus(raw, seenIds) {
   const createdAt = Number(raw.created_at);
   if (!Number.isFinite(createdAt) || createdAt < 0) return null;
 
+  let sortOrder;
+  if (raw.sort_order !== undefined && raw.sort_order !== null) {
+    const num = Number(raw.sort_order);
+    if (!Number.isFinite(num) || num < 0) return null;
+    sortOrder = Math.floor(num);
+  }
+
   seenIds.add(raw.id);
-  return {
+  const clean = {
     id: raw.id,
     label: raw.label.trim(),
     category: raw.category,
     color: raw.color,
     created_at: createdAt,
   };
+  if (sortOrder !== undefined) clean.sort_order = sortOrder;
+  return clean;
 }
 
 function sanitizeSlotType(raw, seenIds) {

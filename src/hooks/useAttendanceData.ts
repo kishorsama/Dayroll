@@ -19,7 +19,9 @@ import {
   filterSessionsBySemester,
   filterSubjectsBySemester,
   findDuplicateStatusLabel,
+  getNextStatusSortOrder,
   pickAutoExcludedStatusLabel,
+  sortStatuses,
   sortSubjectsAlphabetically,
 } from '../utils/attendance';
 import { pickNextSubjectColor } from '../utils/colors';
@@ -28,7 +30,7 @@ import { planStarterTemplateSeed } from '../utils/starterTemplate';
 
 export function useAttendanceData() {
   const rawSubjects = useLiveQuery(() => db.subjects.toArray(), []);
-  const rawStatuses = useLiveQuery(() => db.statuses.orderBy('created_at').toArray(), []);
+  const rawStatuses = useLiveQuery(() => db.statuses.toArray(), []);
   const rawSlotTypes = useLiveQuery(() => db.slotTypes.orderBy('start_time').toArray(), []);
   const rawSessions = useLiveQuery(() => db.sessions.toArray(), []);
   const rawSemesters = useLiveQuery(() => db.semesters.orderBy('start_date').toArray(), []);
@@ -45,7 +47,10 @@ export function useAttendanceData() {
     () => (rawSubjects ? sortSubjectsAlphabetically(rawSubjects) : []),
     [rawSubjects]
   );
-  const statuses = rawStatuses ?? [];
+  const statuses = useMemo(
+    () => (rawStatuses ? sortStatuses(rawStatuses) : []),
+    [rawStatuses]
+  );
   const slotTypes = rawSlotTypes ?? [];
   const sessions = rawSessions ?? [];
   const semesters = rawSemesters ?? [];
@@ -224,11 +229,30 @@ export async function saveStatus(
     label: cleanLabel,
     category: input.category,
     color: input.color,
+    sort_order: getNextStatusSortOrder(existingStatuses),
     created_at: Date.now(),
   };
   await db.statuses.add(status);
   scheduleFileSync();
   return status;
+}
+
+export async function reorderStatuses(orderedIds: string[]): Promise<void> {
+  const allStatuses = await db.statuses.toArray();
+  const rank = new Map(orderedIds.map((id, idx) => [id, idx]));
+  let nextIdx = orderedIds.length;
+  const sorted = sortStatuses(allStatuses);
+  const updates: Status[] = [];
+  for (const st of sorted) {
+    const nextOrder = rank.get(st.id) ?? nextIdx++;
+    if (st.sort_order !== nextOrder) {
+      updates.push({ ...st, sort_order: nextOrder });
+    }
+  }
+  if (updates.length > 0) {
+    await db.statuses.bulkPut(updates);
+    scheduleFileSync();
+  }
 }
 
 export async function deleteStatus(id: string): Promise<void> {
@@ -339,6 +363,7 @@ export async function getOrCreateExcludedStatusId(
       label: pickAutoExcludedStatusLabel('off', existingStatuses),
       category: 'EXCLUDED',
       color: PENDING_STATUS_COLOR,
+      sort_order: getNextStatusSortOrder(existingStatuses),
       created_at: Date.now(),
     };
     await db.statuses.add(createdOff);
@@ -355,6 +380,7 @@ export async function getOrCreateExcludedStatusId(
     label: pickAutoExcludedStatusLabel('pending', existingStatuses),
     category: 'EXCLUDED',
     color: PENDING_STATUS_COLOR,
+    sort_order: getNextStatusSortOrder(existingStatuses),
     created_at: Date.now(),
   };
   await db.statuses.add(created);

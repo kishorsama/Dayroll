@@ -61,6 +61,55 @@ export function sortSubjectsAlphabetically<T extends Pick<Subject, 'name' | 'cre
   );
 }
 
+export function sortStatuses<T extends Pick<Status, 'sort_order' | 'created_at'>>(
+  statuses: readonly T[]
+): T[] {
+  return [...statuses].sort((a, b) => {
+    const aHasOrder = typeof a.sort_order === 'number' && Number.isFinite(a.sort_order);
+    const bHasOrder = typeof b.sort_order === 'number' && Number.isFinite(b.sort_order);
+    if (aHasOrder && bHasOrder && a.sort_order !== b.sort_order) {
+      return a.sort_order! - b.sort_order!;
+    }
+    if (aHasOrder !== bHasOrder) {
+      return aHasOrder ? -1 : 1;
+    }
+    return a.created_at - b.created_at;
+  });
+}
+
+export function getNextStatusSortOrder(
+  statuses: readonly Pick<Status, 'sort_order' | 'created_at'>[]
+): number {
+  if (statuses.length === 0) return 0;
+  let maxOrder = -1;
+  for (let i = 0; i < statuses.length; i += 1) {
+    const ord = statuses[i].sort_order;
+    const effective = typeof ord === 'number' && Number.isFinite(ord) ? ord : i;
+    if (effective > maxOrder) maxOrder = effective;
+  }
+  return maxOrder + 1;
+}
+
+export function reorderStatusIds(
+  statuses: readonly Pick<Status, 'id'>[],
+  fromIndex: number,
+  toIndex: number
+): string[] | null {
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= statuses.length ||
+    toIndex >= statuses.length ||
+    fromIndex === toIndex
+  ) {
+    return null;
+  }
+  const ids = statuses.map((s) => s.id);
+  const [moved] = ids.splice(fromIndex, 1);
+  ids.splice(toIndex, 0, moved);
+  return ids;
+}
+
 /**
  * Returns true if a session should be ignored in attendance calculations
  * because its subject is disabled globally ('all') or from a cutoff date forward ('from_date').

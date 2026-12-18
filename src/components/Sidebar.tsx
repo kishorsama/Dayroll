@@ -16,6 +16,7 @@ import {
   Settings,
   SlidersHorizontal,
   Sun,
+  Trash2,
   Users,
 } from 'lucide-react';
 import type { FileSyncState } from '../db/fileSync';
@@ -55,7 +56,7 @@ interface SidebarProps {
   onRequestDisableSubject: (subject: Subject) => void;
   onEnableSubject: (subject: Subject) => Promise<void>;
   onSelectSemester: (semesterId: string | null) => void | Promise<void>;
-  onOpenManageTab: (tab: ManageTab) => void;
+  onOpenManageTab: (tab: ManageTab, focusSubjectId?: string) => void;
   onOpenSettings: () => void;
   onOpenBackup: () => void;
   onOpenShortcuts: () => void;
@@ -382,12 +383,10 @@ export function Sidebar({
                             cur === subject.id ? null : subject.id
                           )
                         }
-                        title="Change subject color"
-                        aria-label={`Change color for ${subject.name}`}
-                        className={`w-5 h-5 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-surfaceAlt transition-opacity ${
-                          isColorMenuOpen
-                            ? 'opacity-100 bg-gcal-surfaceAlt'
-                            : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                        title="Subject options"
+                        aria-label={`Options for ${subject.name}`}
+                        className={`w-5 h-5 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-surfaceAlt transition-colors ${
+                          isColorMenuOpen ? 'bg-gcal-surfaceAlt text-gcal-text' : ''
                         }`}
                       >
                         <MoreVertical className="w-3.5 h-3.5" />
@@ -396,7 +395,7 @@ export function Sidebar({
                   </div>
 
                   {isColorMenuOpen && (
-                    <div className="mx-2 mb-1.5 mt-0.5 p-2 rounded-xl bg-gcal-elevated border border-gcal-borderLight shadow-sm">
+                    <div className="mx-2 mb-1.5 mt-0.5 p-2 rounded-xl bg-gcal-elevated border border-gcal-borderLight shadow-sm space-y-2">
                       <ColorSwatchPicker
                         swatches={SUBJECT_SWATCHES}
                         value={subjColor}
@@ -406,6 +405,20 @@ export function Sidebar({
                           setColorMenuSubjectId(null);
                         }}
                       />
+                      <div className="pt-1.5 border-t border-gcal-borderLight">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setColorMenuSubjectId(null);
+                            onOpenManageTab('subjects', subject.id);
+                            onCloseMobile();
+                          }}
+                          className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-[12px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 transition-colors text-left"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Delete subject</span>
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

@@ -35,6 +35,7 @@ export interface Status {
   label: string;
   category: StatusCategory;
   color: string;
+  sort_order?: number;
   created_at: number;
 }
 

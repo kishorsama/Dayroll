@@ -9,6 +9,7 @@ import type {
   Status,
   Subject,
 } from '../types';
+import { sortStatuses } from '../utils/attendance';
 import { normalizeSubjectColors, type MaybeColoredSubject } from '../utils/colors';
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -103,7 +104,7 @@ export async function exportBackupData(): Promise<BackupPayloadV1> {
       async () =>
         Promise.all([
           db.subjects.orderBy('created_at').toArray(),
-          db.statuses.orderBy('created_at').toArray(),
+          db.statuses.toArray().then(sortStatuses),
           db.slotTypes.orderBy('created_at').toArray(),
           db.sessions.toArray(),
           db.semesters.orderBy('start_date').toArray(),

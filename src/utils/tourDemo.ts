@@ -12,6 +12,7 @@ import {
   calculateSemesterSummaries,
   filterSessionsBySemester,
   filterSubjectsBySemester,
+  sortStatuses,
   sortSubjectsAlphabetically,
   type AttendanceSummary,
   type DailyAttendanceStats,
@@ -337,7 +338,7 @@ export function createInitialTourDemoSeed({
  */
 export function deriveTourDemoData(raw: TourDemoRawState): TourDemoData {
   const subjects = sortSubjectsAlphabetically(raw.subjects);
-  const statuses = [...raw.statuses].sort((a, b) => a.created_at - b.created_at);
+  const statuses = sortStatuses(raw.statuses);
   const slotTypes = [...raw.slotTypes].sort((a, b) =>
     a.start_time.localeCompare(b.start_time)
   );

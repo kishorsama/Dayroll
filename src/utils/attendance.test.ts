@@ -12,6 +12,7 @@ import {
   findOverlappingSemester,
   getAttendanceGrade,
   getAttendanceGradeThresholds,
+  getNextStatusSortOrder,
   getSemesterProgress,
   getTargetGuidance,
   isDateInSemester,
@@ -19,7 +20,9 @@ import {
   isSubjectInSemester,
   pickAutoExcludedStatusLabel,
   pickUniqueStatusLabel,
+  reorderStatusIds,
   resolveSubjectIdOnDateChange,
+  sortStatuses,
   sortSubjectsAlphabetically,
 } from './attendance';
 import {
@@ -634,6 +637,59 @@ describe('attendance calculation engine', () => {
     // Unique inherited creation label disambiguates when name is already taken
     expect(pickUniqueStatusLabel('Off', existing, 'EXCLUDED')).toBe('Off (Excluded)');
     expect(pickUniqueStatusLabel('Holiday', existing, 'EXCLUDED')).toBe('Holiday');
+  });
+
+  it('sorts, appends, and reorders statuses by sort_order with created_at fallback', () => {
+    const statuses: Status[] = [
+      { id: 'pending', label: 'Pending', category: 'EXCLUDED', color: '#5f6368', created_at: 10 },
+      { id: 'off', label: 'Off', category: 'EXCLUDED', color: '#5f6368', created_at: 20, sort_order: 2 },
+      { id: 'present', label: 'Present', category: 'ATTENDED', color: '#1e8e3e', created_at: 30, sort_order: 0 },
+      { id: 'absent', label: 'Absent', category: 'HELD_NOT_ATTENDED', color: '#d93025', created_at: 40, sort_order: 1 },
+    ];
+
+    // Items with explicit sort_order appear first in sort_order, followed by unnumbered items by created_at
+    expect(sortStatuses(statuses).map((s) => s.id)).toEqual([
+      'present',
+      'absent',
+      'off',
+      'pending',
+    ]);
+    expect(getNextStatusSortOrder(statuses)).toBe(3);
+    expect(getNextStatusSortOrder([])).toBe(0);
+
+    const ordered = sortStatuses(statuses);
+    expect(reorderStatusIds(ordered, 3, 1)).toEqual(['present', 'pending', 'absent', 'off']);
+    expect(reorderStatusIds(ordered, 0, 2)).toEqual(['absent', 'off', 'present', 'pending']);
+    expect(reorderStatusIds(ordered, 0, 0)).toBeNull();
+    expect(reorderStatusIds(ordered, -1, 1)).toBeNull();
+    expect(reorderStatusIds(ordered, 0, 10)).toBeNull();
+
+    // Backup payload sanitizer preserves valid sort_order and rejects negative sort_order
+    const cleanWithOrder = sanitizeBackupPayload({
+      version: 1,
+      subjects: [],
+      statuses: [
+        { id: 'st1', label: 'Present', category: 'ATTENDED', color: '#1e8e3e', sort_order: 0, created_at: 1 },
+        { id: 'st2', label: 'Absent', category: 'HELD_NOT_ATTENDED', color: '#d93025', sort_order: 2, created_at: 2 },
+      ],
+      slotTypes: [],
+      sessions: [],
+    });
+    expect(cleanWithOrder).not.toBeNull();
+    expect((cleanWithOrder!.statuses as Array<Record<string, unknown>>)[0].sort_order).toBe(0);
+    expect((cleanWithOrder!.statuses as Array<Record<string, unknown>>)[1].sort_order).toBe(2);
+
+    expect(
+      sanitizeBackupPayload({
+        version: 1,
+        subjects: [],
+        statuses: [
+          { id: 'st1', label: 'Present', category: 'ATTENDED', color: '#1e8e3e', sort_order: -1, created_at: 1 },
+        ],
+        slotTypes: [],
+        sessions: [],
+      })
+    ).toBeNull();
   });
 });
 
