@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { FileSyncState } from '../db/fileSync';
 import { DEFAULT_SETTINGS } from '../db/database';
-import { RoomsModal } from './RoomsModal';
+import { CollapsibleCardHeader, RoomsModal } from './RoomsModal';
 
 const signedOutSync: FileSyncState = {
   storage: 'cloud',
@@ -104,5 +104,69 @@ describe('RoomsModal lobby tabs', () => {
     expect(html).toContain('Share Setup Link');
     expect(html).toContain('Sign in to share setup');
     expect(html).not.toMatch(/id="rooms-lobby-tabpanel-share"[^>]*hidden/);
+  });
+
+  it('wraps collapsible member and suggestion headers in a full-width clickable button', () => {
+    const collapsedHtml = renderToStaticMarkup(
+      <CollapsibleCardHeader
+        collapsed={true}
+        labelTarget="James Bond"
+        onToggle={vi.fn()}
+      >
+        <span>James Bond</span>
+      </CollapsibleCardHeader>
+    );
+    expect(collapsedHtml).toMatch(
+      /^<button type="button" aria-expanded="false" aria-label="Expand James Bond"[^>]*w-full[^>]*>.*<span>James Bond<\/span>.*lucide-chevron-down.*<\/button>$/
+    );
+
+    const expandedHtml = renderToStaticMarkup(
+      <CollapsibleCardHeader
+        collapsed={false}
+        labelTarget="James Bond"
+        onToggle={vi.fn()}
+      >
+        <span>James Bond</span>
+      </CollapsibleCardHeader>
+    );
+    expect(expandedHtml).toMatch(
+      /^<button type="button" aria-expanded="true" aria-label="Minimize James Bond"[^>]*w-full[^>]*>.*<span>James Bond<\/span>.*lucide-chevron-up.*<\/button>$/
+    );
+
+    const lobbyWithSuggestionsHtml = renderRoomsModal({
+      isCloudReady: true,
+      currentUserId: 'u1',
+      suggestions: [
+        {
+          key: 'r1:u2:sess1',
+          kind: 'new',
+          roomId: 'r1',
+          roomName: 'Test Room',
+          sourceUser: {
+            id: 'u2',
+            username: '007',
+            displayName: 'James Bond',
+          },
+          sourceSessionId: 'sess1',
+          date: '2026-12-18',
+          start_time: '09:00',
+          end_time: '10:00',
+          points: 1,
+          sourceSubjectId: 's1',
+          sourceSubjectName: 'Math',
+          localSubjectId: 'ls1',
+          sourceStatusLabel: 'Present',
+          sourceStatusCategory: 'ATTENDED',
+          isExcluded: false,
+          fingerprint: 'fp1',
+          isTrusted: false,
+          trustPattern: null,
+          sourceUpdatedAt: 1_797_612_800_000,
+        },
+      ],
+    });
+    expect(lobbyWithSuggestionsHtml).toMatch(
+      /<button type="button" aria-expanded="false" aria-label="Expand pending suggestions"[^>]*>.*Pending Suggestions \(1\).*<\/button>/
+    );
   });
 });

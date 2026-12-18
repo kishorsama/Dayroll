@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -175,16 +175,20 @@ function formatSuggestionDateLabel(dateStr: string): string {
     : base;
 }
 
-function CollapseToggleButton({
+export function CollapsibleCardHeader({
   collapsed,
   labelTarget,
   surfaceClass = 'bg-gcal-surface',
+  buttonClassName = 'p-3.5 hover:bg-gcal-hover/40',
   onToggle,
+  children,
 }: {
   collapsed: boolean;
   labelTarget: string;
   surfaceClass?: string;
+  buttonClassName?: string;
   onToggle: () => void;
+  children: ReactNode;
 }) {
   const label = collapsed ? `Expand ${labelTarget}` : `Minimize ${labelTarget}`;
   return (
@@ -192,15 +196,21 @@ function CollapseToggleButton({
       type="button"
       aria-expanded={!collapsed}
       aria-label={label}
-      title={label}
       onClick={onToggle}
-      className={`w-7 h-7 rounded-full border border-gcal-border ${surfaceClass} hover:bg-gcal-hover text-gcal-textMuted inline-flex items-center justify-center shrink-0 transition-colors`}
+      className={`group w-full flex items-center justify-between gap-2 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gcal-blue/40 transition-colors ${buttonClassName}`}
     >
-      {collapsed ? (
-        <ChevronDown className="w-4 h-4" />
-      ) : (
-        <ChevronUp className="w-4 h-4" />
-      )}
+      <div className="min-w-0 flex-1">{children}</div>
+      <span
+        aria-hidden="true"
+        title={label}
+        className={`w-7 h-7 rounded-full border border-gcal-border ${surfaceClass} group-hover:bg-gcal-hover text-gcal-textMuted inline-flex items-center justify-center shrink-0 transition-colors`}
+      >
+        {collapsed ? (
+          <ChevronDown className="w-4 h-4" />
+        ) : (
+          <ChevronUp className="w-4 h-4" />
+        )}
+      </span>
     </button>
   );
 }
@@ -1571,9 +1581,19 @@ export function RoomsModal({
                         return (
                           <div
                             key={member.user.id}
-                            className="rounded-2xl border border-gcal-borderLight bg-gcal-surface p-3.5 space-y-2.5"
+                            className="rounded-2xl border border-gcal-borderLight bg-gcal-surface overflow-hidden"
                           >
-                            <div className="flex items-center justify-between gap-2">
+                            <CollapsibleCardHeader
+                              collapsed={isMemberCollapsed}
+                              labelTarget={member.user.displayName}
+                              surfaceClass="bg-gcal-shell"
+                              onToggle={() =>
+                                setExpandedInheritMemberIds((prev) => ({
+                                  ...prev,
+                                  [member.user.id]: !prev[member.user.id],
+                                }))
+                              }
+                            >
                               <div className="flex items-center gap-2.5 min-w-0">
                                 <UserAvatar user={member.user} size="sm" />
                                 <div className="min-w-0">
@@ -1608,22 +1628,10 @@ export function RoomsModal({
                                   </div>
                                 </div>
                               </div>
-
-                              <CollapseToggleButton
-                                collapsed={isMemberCollapsed}
-                                labelTarget={member.user.displayName}
-                                surfaceClass="bg-gcal-shell"
-                                onToggle={() =>
-                                  setExpandedInheritMemberIds((prev) => ({
-                                    ...prev,
-                                    [member.user.id]: !prev[member.user.id],
-                                  }))
-                                }
-                              />
-                            </div>
+                            </CollapsibleCardHeader>
 
                             {!isMemberCollapsed && (
-                              <>
+                              <div className="px-3.5 pb-3.5 space-y-2.5">
                                 {member.subjects.length === 0 ? (
                               <p className="text-[12px] text-gcal-textSubtle pl-1">
                                 This member hasn&apos;t synced any subjects yet.
@@ -1807,7 +1815,7 @@ export function RoomsModal({
                                 </div>
                               </div>
                             )}
-                              </>
+                              </div>
                             )}
                           </div>
                         );
@@ -2677,8 +2685,13 @@ export function RoomsModal({
 
               {/* Pending Suggestions from Members' Timelines */}
               {sortedSuggestions.length > 0 && (
-                <div className="p-3.5 sm:p-4 rounded-2xl bg-gcal-blueTint/25 border border-gcal-blue/25 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
+                <div className="rounded-2xl bg-gcal-blueTint/25 border border-gcal-blue/25 overflow-hidden">
+                  <CollapsibleCardHeader
+                    collapsed={suggestionsCollapsed}
+                    labelTarget="pending suggestions"
+                    buttonClassName="p-3.5 sm:p-4 hover:bg-gcal-blueTint/35"
+                    onToggle={() => setSuggestionsCollapsed((prev) => !prev)}
+                  >
                     <div className="flex items-center gap-2 min-w-0">
                       <CalendarClock className="w-4 h-4 text-gcal-blue shrink-0" />
                       <div className="min-w-0">
@@ -2690,16 +2703,14 @@ export function RoomsModal({
                         </div>
                       </div>
                     </div>
-                    <CollapseToggleButton
-                      collapsed={suggestionsCollapsed}
-                      labelTarget="pending suggestions"
-                      onToggle={() => setSuggestionsCollapsed((prev) => !prev)}
-                    />
-                  </div>
-                  {!suggestionsCollapsed &&
-                    renderSuggestionsList(sortedSuggestions, {
-                      showRoomName: true,
-                    })}
+                  </CollapsibleCardHeader>
+                  {!suggestionsCollapsed && (
+                    <div className="px-3.5 pb-3.5 sm:px-4 sm:pb-4">
+                      {renderSuggestionsList(sortedSuggestions, {
+                        showRoomName: true,
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
 
