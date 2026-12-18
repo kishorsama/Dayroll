@@ -321,6 +321,35 @@ describe('local-cloud-preview Node 18 Worker & D1 shim', () => {
       expect(evilHostRes.statusCode).toBe(403);
       expect(evilHostRes.body).toBe('Forbidden host');
 
+      // userinfo@evil Host header cannot bypass loopback check to trigger open redirect
+      const userinfoHostRes = await new Promise<{ statusCode: number; body: string }>(
+        (resolve, reject) => {
+          const req = http.request(
+            {
+              host: '127.0.0.1',
+              port,
+              path: '/',
+              method: 'GET',
+              headers: { Host: `localhost:${port}@evil.example` },
+            },
+            (res) => {
+              const chunks: Buffer[] = [];
+              res.on('data', (c) => chunks.push(c));
+              res.on('end', () =>
+                resolve({
+                  statusCode: res.statusCode ?? 0,
+                  body: Buffer.concat(chunks).toString('utf8'),
+                })
+              );
+            }
+          );
+          req.on('error', reject);
+          req.end();
+        }
+      );
+      expect(userinfoHostRes.statusCode).toBe(403);
+      expect(userinfoHostRes.body).toBe('Forbidden host');
+
       // Oversized body (> 10 MB Content-Length) rejected with 413 before buffering
       const tooLargeRes = await new Promise<{ statusCode: number; body: string }>((resolve, reject) => {
         const req = http.request(

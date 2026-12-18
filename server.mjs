@@ -3,13 +3,15 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAttendanceFileHandler } from './server/storage.mjs';
+import {
+  isAllowedHostHeader as validateHostHeader,
+  LOOPBACK_HOSTS,
+} from './shared/hostHeader.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(__dirname, 'dist');
 const PORT = Number(process.env.PORT || 4173);
 const HOST = process.env.HOST || '127.0.0.1';
-
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 const CSP_HEADER = [
   "default-src 'self'",
@@ -39,23 +41,8 @@ const MIME_TYPES = {
   '.woff2': 'font/woff2',
 };
 
-function extractHostname(hostHeader) {
-  if (!hostHeader || typeof hostHeader !== 'string') return '';
-  const trimmed = hostHeader.trim().toLowerCase();
-  if (trimmed.startsWith('[')) {
-    const closeIdx = trimmed.indexOf(']');
-    return closeIdx > 0 ? trimmed.slice(0, closeIdx + 1) : '';
-  }
-  const colonIdx = trimmed.indexOf(':');
-  return colonIdx === -1 ? trimmed : trimmed.slice(0, colonIdx);
-}
-
 export function isAllowedHostHeader(hostHeader, boundHost = HOST) {
-  if (!LOOPBACK_HOSTS.has(boundHost.toLowerCase())) {
-    return true;
-  }
-  const hostname = extractHostname(hostHeader);
-  return LOOPBACK_HOSTS.has(hostname);
+  return validateHostHeader(hostHeader, boundHost);
 }
 
 function applyStaticSecurityHeaders(res, ext, baseName) {

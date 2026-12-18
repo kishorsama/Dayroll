@@ -172,10 +172,17 @@ function sanitizeShareTimetable(raw, validSubjectIds, validSlotIds) {
   if (!isPlainObject(raw.seriesMeta) || !Array.isArray(raw.sessions)) return null;
   if (raw.sessions.length > MAX_SHARE_TIMETABLE_SESSIONS) return null;
 
+  const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
   const seriesMetaRaw = raw.seriesMeta;
-  const parsedSeriesMeta = {};
+  const parsedSeriesMeta = Object.create(null);
   for (const [seriesId, rawRule] of Object.entries(seriesMetaRaw)) {
     if (!isNonEmptyString(seriesId, 128)) return null;
+    if (
+      FORBIDDEN_RECORD_KEYS.has(seriesId) ||
+      FORBIDDEN_RECORD_KEYS.has(seriesId.trim())
+    ) {
+      return null;
+    }
     const rule = sanitizeRecurrenceRule(rawRule);
     if (!rule || rule === 'INVALID') return null;
     parsedSeriesMeta[seriesId] = rule;
@@ -221,6 +228,7 @@ function sanitizeShareTimetable(raw, validSubjectIds, validSlotIds) {
 
   const seriesMeta = {};
   for (const usedId of usedSeriesIds) {
+    if (FORBIDDEN_RECORD_KEYS.has(usedId)) return null;
     seriesMeta[usedId] = parsedSeriesMeta[usedId];
   }
 

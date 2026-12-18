@@ -217,7 +217,12 @@ export function ShareSetupPage({ shareCode }: ShareSetupPageProps) {
         if (s.date < existing.firstDate) existing.firstDate = s.date;
       } else {
         const rule =
-          s.recurrence_id && payload.timetable.seriesMeta[s.recurrence_id]
+          s.recurrence_id &&
+          Object.prototype.hasOwnProperty.call(
+            payload.timetable.seriesMeta,
+            s.recurrence_id
+          ) &&
+          payload.timetable.seriesMeta[s.recurrence_id]
             ? payload.timetable.seriesMeta[s.recurrence_id]
             : null;
         grouped.set(k, {

@@ -395,4 +395,57 @@ describe('/api/shares API', () => {
     await cleanupUserSharesOnAccountDelete(db, 'u1');
     expect(db.getShareCount()).toBe(0);
   });
+
+  it('rejects prototype-polluting keys in timetable.seriesMeta', async () => {
+    const db = createMockSharesD1();
+    await ensureUsersTable(db);
+    db.seedUser('u1', 'alice', 'Alice');
+    const aliceCookie = await createSessionCookieHeader(
+      { id: 'u1', username: 'alice', displayName: 'Alice', hasPassword: true },
+      TEST_SECRET,
+      true,
+      db
+    );
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+    for (const badKey of ['__proto__', 'constructor', 'prototype']) {
+      const rawJson = JSON.stringify({
+        ttlHours: 24,
+        payload: {
+          version: 1,
+          subjects: [{ id: 's1', name: 'DBMS', color: '#1a73e8' }],
+          timetable: {
+            seriesMeta: {},
+            sessions: [
+              {
+                date: '2026-12-18',
+                start_time: '09:00',
+                end_time: '10:00',
+                subject_id: 's1',
+                points: 1,
+                recurrence_id: badKey,
+              },
+            ],
+          },
+        },
+      }).replace(
+        '"seriesMeta":{}',
+        `"seriesMeta":{"${badKey}":{"frequency":"WEEKLY","interval":1,"weekdays":[5],"endType":"COUNT","count":2}}`
+      );
+
+      const res = await handleSharesRequest(
+        new Request(`${ORIGIN}/api/shares/mine`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: ORIGIN,
+            Cookie: aliceCookie,
+          },
+          body: rawJson,
+        }),
+        env
+      );
+      expect(res.status).toBe(400);
+    }
+  });
 });

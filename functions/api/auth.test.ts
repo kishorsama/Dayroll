@@ -1038,7 +1038,7 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     );
     expect(avatarRes.status).toBe(200);
     expect(avatarRes.headers.get('content-type')).toBe('image/png');
-    expect(avatarRes.headers.get('cache-control')).toBe('private, max-age=86400');
+    expect(avatarRes.headers.get('cache-control')).toBe('no-store');
     expect(avatarRes.headers.get('vary')).toBe('Cookie');
     const returnedBytes = new Uint8Array(await avatarRes.arrayBuffer());
     expect(Array.from(returnedBytes)).toEqual(Array.from(tinyPng));
@@ -1110,6 +1110,43 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
       env
     );
     expect(missingAvatarRes.status).toBe(404);
+
+    // Avatar URLs containing userinfo or explicit ports are also ignored
+    const startRes2 = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/google'),
+      env
+    );
+    const state2 = new URL(startRes2.headers.get('location')!).searchParams.get('state')!;
+    const stateCookie2 = extractCookiePair(startRes2.headers.get('set-cookie'));
+    const fetchSpy2 = vi.fn(async (input: RequestInfo | URL) => {
+      const urlStr = String(input);
+      if (urlStr.includes('oauth2.googleapis.com/token')) {
+        return new Response(JSON.stringify({ access_token: 'tok' }), { status: 200 });
+      }
+      if (urlStr.includes('openidconnect.googleapis.com/v1/userinfo')) {
+        return new Response(
+          JSON.stringify({
+            sub: 'google-sub-userinfo-port',
+            email: 'userinfo@example.com',
+            email_verified: true,
+            name: 'Userinfo Port',
+            picture: 'https://user@lh3.googleusercontent.com:8443/a/pic',
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+    vi.stubGlobal('fetch', fetchSpy2);
+    const cbRes2 = await handleAuthRequest(
+      new Request(
+        `https://example.workers.dev/api/auth/callback?code=ok&state=${encodeURIComponent(state2)}`,
+        { headers: { Cookie: stateCookie2 } }
+      ),
+      env
+    );
+    expect(cbRes2.status).toBe(302);
+    expect(fetchSpy2).toHaveBeenCalledTimes(2);
   });
 
   it('follows same-allowlist CDN redirects for Google avatars while blocking off-allowlist redirects', async () => {
@@ -1343,10 +1380,30 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
       .bind(`delete:u:${aliceUser.id}`)
       .run();
 
+    // Seed a failed login attempt to verify scoped login rate-limit cleanup on deletion
+    await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/login', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, 'CF-Connecting-IP': '198.51.100.42' },
+        body: JSON.stringify({ username: 'alice', password: 'wrong-password' }),
+      }),
+      env
+    );
+    expect(
+      await db
+        .prepare('SELECT key FROM auth_rate_limits WHERE key = ?')
+        .bind('login:ip:198.51.100.42:u:alice')
+        .first()
+    ).not.toBeNull();
+
     const deleteRes = await handleAuthRequest(
       new Request('https://example.workers.dev/api/auth/delete-account', {
         method: 'POST',
-        headers: { ...SAME_ORIGIN_HEADERS, Cookie: aliceCookie },
+        headers: {
+          ...SAME_ORIGIN_HEADERS,
+          'CF-Connecting-IP': '198.51.100.42',
+          Cookie: aliceCookie,
+        },
         body: JSON.stringify({ password: 'password123' }),
       }),
       env
@@ -1355,6 +1412,12 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     expect(await deleteRes.json()).toEqual({ ok: true });
     expect(deleteRes.headers.get('set-cookie')).toContain('att_session=;');
     expect(deleteRes.headers.get('set-cookie')).toContain('Max-Age=0');
+    expect(
+      await db
+        .prepare('SELECT key FROM auth_rate_limits WHERE key = ?')
+        .bind('login:ip:198.51.100.42:u:alice')
+        .first()
+    ).toBeNull();
 
     // Old cookie and login no longer work
     const meAfter = await handleAuthRequest(

@@ -532,5 +532,43 @@ describe('sharePayload & shareMerge', () => {
       expect(s.recurrence_rule).toEqual(WEEKLY_MON);
     }
   });
+
+  it('ignores inherited Object.prototype keys when resolving timetable seriesMeta', () => {
+    const incomingPayload = {
+      version: 1 as const,
+      subjects: [{ id: 'sh-dbms', name: 'DBMS', color: '#1a73e8', semester_id: null }],
+      timetable: {
+        seriesMeta: {},
+        sessions: [
+          {
+            date: '2027-01-04',
+            start_time: '09:00',
+            end_time: '10:00',
+            subject_id: 'sh-dbms',
+            points: 1,
+            recurrence_id: 'toString',
+          },
+        ],
+      },
+    };
+    const plan = analyzeShareImport(
+      incomingPayload,
+      createInitialRecipientSelection(incomingPayload),
+      {
+        subjects: [],
+        statuses: [],
+        slotTypes: [],
+        semesters: [],
+        sessions: [],
+        settings: mockState.getSettings(),
+      },
+      mockState.nextId,
+      1000
+    );
+
+    expect(plan.nonCollidingSessions).toHaveLength(1);
+    expect(plan.nonCollidingSessions[0].recurrenceKey).toBeNull();
+    expect(plan.nonCollidingSessions[0].recurrenceRule).toBeNull();
+  });
 });
 

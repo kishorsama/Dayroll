@@ -770,6 +770,7 @@ function isAllowedGoogleAvatarUrl(rawUrl: unknown): string | null {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return null;
+    if (parsed.port || parsed.username || parsed.password || parsed.hash) return null;
     const host = parsed.hostname.toLowerCase();
     if (
       host === 'lh3.googleusercontent.com' ||
@@ -1619,17 +1620,27 @@ async function handleDeleteAccount(
   await cleanupUserRoomsOnAccountDelete(db, userRow.id);
   await cleanupUserSharesOnAccountDelete(db, userRow.id);
 
-  const rateKeysToClear = [
+  const clientIp = getClientIp(request);
+  const rateKeysToClearSet = new Set<string>([
     rateKey,
     `regen:u:${userRow.id}`,
     `feedback:u:${userRow.id}`,
     `share_create:u:${userRow.id}`,
-    `login:u:${userRow.username}`,
-    `reset:u:${userRow.username}`,
-  ];
-  if (userRow.email) {
-    rateKeysToClear.push(`login:u:${userRow.email}`, `reset:u:${userRow.email}`);
+  ]);
+  for (const identifier of [userRow.username, userRow.email]) {
+    if (!identifier) continue;
+    rateKeysToClearSet.add(`login:u:${identifier}`);
+    rateKeysToClearSet.add(`reset:u:${identifier}`);
+    for (const ipScopeCandidate of [clientIp, null]) {
+      rateKeysToClearSet.add(
+        buildScopedAuthRateLimitKeys('login', ipScopeCandidate, identifier).scopedUserKey
+      );
+      rateKeysToClearSet.add(
+        buildScopedAuthRateLimitKeys('reset', ipScopeCandidate, identifier).scopedUserKey
+      );
+    }
   }
+  const rateKeysToClear = Array.from(rateKeysToClearSet);
 
   const deleteStatements: D1PreparedStatementLike[] = [
     db.prepare('DELETE FROM user_attendance WHERE user_id = ?').bind(userRow.id),
@@ -2148,7 +2159,7 @@ async function handleGetAvatar(
     status: 200,
     headers: {
       'Content-Type': avatar.mime_type,
-      'Cache-Control': 'private, max-age=86400',
+      'Cache-Control': 'no-store',
       Vary: 'Cookie',
     },
   });

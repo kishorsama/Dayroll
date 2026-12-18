@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import esbuild from 'esbuild';
 import { MAX_BACKUP_BYTES } from '../shared/backupPayload.mjs';
+import { isAllowedHostHeader } from '../shared/hostHeader.mjs';
 
 if (!globalThis.crypto?.subtle) {
   Object.defineProperty(globalThis, 'crypto', {
@@ -20,7 +21,6 @@ const WRANGLER_DIR = path.resolve(ROOT_DIR, '.wrangler');
 const DEFAULT_DB_FILE = path.resolve(WRANGLER_DIR, 'local-cloud-db.json');
 const PORT = Number(process.env.CLOUD_PREVIEW_PORT || process.env.PORT || 8787);
 const HOST = process.env.HOST || '127.0.0.1';
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 class PreviewPayloadTooLargeError extends Error {
   constructor() {
@@ -28,23 +28,8 @@ class PreviewPayloadTooLargeError extends Error {
   }
 }
 
-function extractHostname(hostHeader) {
-  if (!hostHeader || typeof hostHeader !== 'string') return '';
-  const trimmed = hostHeader.trim().toLowerCase();
-  if (trimmed.startsWith('[')) {
-    const closeIdx = trimmed.indexOf(']');
-    return closeIdx > 0 ? trimmed.slice(0, closeIdx + 1) : '';
-  }
-  const colonIdx = trimmed.indexOf(':');
-  return colonIdx === -1 ? trimmed : trimmed.slice(0, colonIdx);
-}
-
 export function isAllowedPreviewHostHeader(hostHeader, boundHost = HOST) {
-  if (!LOOPBACK_HOSTS.has(String(boundHost).toLowerCase())) {
-    return true;
-  }
-  const hostname = extractHostname(hostHeader);
-  return LOOPBACK_HOSTS.has(hostname);
+  return isAllowedHostHeader(hostHeader, boundHost);
 }
 
 const MIME_TYPES = {
@@ -1361,7 +1346,9 @@ export async function createLocalCloudPreviewServer(options = {}) {
       }
 
       const host = req.headers.host || `${boundHost}:${PORT}`;
-      const fullUrl = `http://${host}${req.url || '/'}`;
+      const rawReqUrl =
+        typeof req.url === 'string' && req.url.startsWith('/') ? req.url : '/';
+      const fullUrl = `http://${host}${rawReqUrl}`;
       const method = (req.method || 'GET').toUpperCase();
       const headers = new Headers();
       for (const [k, v] of Object.entries(req.headers)) {

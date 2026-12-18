@@ -856,7 +856,7 @@ async function handleGetInvitePreview(
       displayName: creatorRow?.display_name || creatorRow?.username || 'Room creator',
       username: creatorRow?.username || 'creator',
       avatarUrl:
-        viewer && creatorRow
+        membershipStatus === 'accepted' && creatorRow
           ? buildAvatarUrl(creatorRow.avatar_updated_at, creatorRow.id)
           : null,
     },
@@ -914,9 +914,11 @@ async function handleGetRoomDetail(
   roomId: string,
   user: AuthUser
 ): Promise<Response> {
-  const [access, memberRows, prefRows, inheritanceRows, statusInheritanceRows] =
+  const access = await getAcceptedRoomOrError(db, roomId, user.id);
+  if (access instanceof Response) return access;
+
+  const [memberRows, prefRows, inheritanceRows, statusInheritanceRows] =
     await Promise.all([
-      getAcceptedRoomOrError(db, roomId, user.id),
       queryAll<RoomMemberJoinedUserRow>(
         db
           .prepare(
@@ -970,7 +972,6 @@ async function handleGetRoomDetail(
       ),
     ]);
 
-  if (access instanceof Response) return access;
   const { room, membership } = access;
 
   const isCreator = room.creator_id === user.id;
@@ -1088,14 +1089,7 @@ async function handleReviewJoinRequest(
   targetUserId: string,
   user: AuthUser
 ): Promise<Response> {
-  const [access, bodyRes, targetRow] = await Promise.all([
-    getAcceptedRoomOrError(db, roomId, user.id),
-    readRoomJsonBody(request),
-    db
-      .prepare('SELECT status FROM room_members WHERE room_id = ? AND user_id = ?')
-      .bind(roomId, targetUserId)
-      .first<{ status: string }>(),
-  ]);
+  const access = await getAcceptedRoomOrError(db, roomId, user.id);
   if (access instanceof Response) return access;
   if (access.room.creator_id !== user.id) {
     return jsonResponse(
@@ -1103,6 +1097,14 @@ async function handleReviewJoinRequest(
       403
     );
   }
+
+  const [bodyRes, targetRow] = await Promise.all([
+    readRoomJsonBody(request),
+    db
+      .prepare('SELECT status FROM room_members WHERE room_id = ? AND user_id = ?')
+      .bind(roomId, targetUserId)
+      .first<{ status: string }>(),
+  ]);
 
   if (bodyRes.unsupportedMedia) {
     return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
@@ -1199,6 +1201,21 @@ async function handleRemoveMember(
     );
   }
 
+  const targetMember = await db
+    .prepare('SELECT role, status FROM room_members WHERE room_id = ? AND user_id = ?')
+    .bind(roomId, targetUserId)
+    .first<{ role: string; status: string }>();
+
+  if (!targetMember) {
+    return jsonResponse({ error: 'Membership not found.' }, 404);
+  }
+  if (!isCreator && targetMember.status === 'rejected') {
+    return jsonResponse(
+      { error: 'Rejected join requests cannot be withdrawn.' },
+      403
+    );
+  }
+
   await runBatch(db, [
     db
       .prepare('DELETE FROM room_suggestion_states WHERE room_id = ? AND (viewer_user_id = ? OR source_user_id = ?)')
@@ -1249,10 +1266,7 @@ async function handleUpdateRoom(
   roomId: string,
   user: AuthUser
 ): Promise<Response> {
-  const [access, bodyRes] = await Promise.all([
-    getAcceptedRoomOrError(db, roomId, user.id),
-    readRoomJsonBody(request),
-  ]);
+  const access = await getAcceptedRoomOrError(db, roomId, user.id);
   if (access instanceof Response) return access;
   if (access.room.creator_id !== user.id) {
     return jsonResponse(
@@ -1260,6 +1274,7 @@ async function handleUpdateRoom(
       403
     );
   }
+  const bodyRes = await readRoomJsonBody(request);
 
   if (bodyRes.unsupportedMedia) {
     return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
@@ -1315,8 +1330,10 @@ async function handleSaveInheritances(
   roomId: string,
   user: AuthUser
 ): Promise<Response> {
-  const [access, bodyRes, acceptedMemberRows, existingInheritances] = await Promise.all([
-    getAcceptedRoomOrError(db, roomId, user.id),
+  const access = await getAcceptedRoomOrError(db, roomId, user.id);
+  if (access instanceof Response) return access;
+
+  const [bodyRes, acceptedMemberRows, existingInheritances] = await Promise.all([
     readRoomJsonBody(request),
     queryAll<{ user_id: string }>(
       db
@@ -1337,7 +1354,6 @@ async function handleSaveInheritances(
         .bind(roomId, user.id)
     ),
   ]);
-  if (access instanceof Response) return access;
 
   if (bodyRes.unsupportedMedia) {
     return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
@@ -1557,41 +1573,38 @@ async function handleSaveMemberPreferences(
   targetUserId: string,
   user: AuthUser
 ): Promise<Response> {
-  const [access, targetMember, bodyRes, existing] = await Promise.all([
-    getAcceptedRoomOrError(db, roomId, user.id),
-    targetUserId === user.id
-      ? Promise.resolve(null)
-      : db
-          .prepare("SELECT status FROM room_members WHERE room_id = ? AND user_id = ? AND status = 'accepted'")
-          .bind(roomId, targetUserId)
-          .first<{ status: string }>(),
-    readRoomJsonBody(request),
-    targetUserId === user.id
-      ? Promise.resolve(null)
-      : db
-          .prepare(
-            `SELECT is_muted, is_trusted, trust_pattern_json, sessions_since_ms
-             FROM room_member_preferences
-             WHERE room_id = ? AND viewer_user_id = ? AND target_user_id = ?`
-          )
-          .bind(roomId, user.id, targetUserId)
-          .first<{
-            is_muted: number;
-            is_trusted: number;
-            trust_pattern_json: string | null;
-            sessions_since_ms?: number | null;
-          }>(),
-  ]);
-
+  const access = await getAcceptedRoomOrError(db, roomId, user.id);
   if (access instanceof Response) return access;
 
   if (targetUserId === user.id) {
     return jsonResponse({ error: 'Cannot set member preferences on yourself.' }, 400);
   }
 
+  const targetMember = await db
+    .prepare("SELECT status FROM room_members WHERE room_id = ? AND user_id = ? AND status = 'accepted'")
+    .bind(roomId, targetUserId)
+    .first<{ status: string }>();
+
   if (!targetMember) {
     return jsonResponse({ error: 'Target member is not accepted in this room.' }, 404);
   }
+
+  const [bodyRes, existing] = await Promise.all([
+    readRoomJsonBody(request),
+    db
+      .prepare(
+        `SELECT is_muted, is_trusted, trust_pattern_json, sessions_since_ms
+         FROM room_member_preferences
+         WHERE room_id = ? AND viewer_user_id = ? AND target_user_id = ?`
+      )
+      .bind(roomId, user.id, targetUserId)
+      .first<{
+        is_muted: number;
+        is_trusted: number;
+        trust_pattern_json: string | null;
+        sessions_since_ms?: number | null;
+      }>(),
+  ]);
 
   if (bodyRes.unsupportedMedia) {
     return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);

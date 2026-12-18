@@ -1971,6 +1971,34 @@ describe('Cloudflare D1 /api/rooms handler', () => {
     );
     expect(reJoinAfterReject.status).toBe(403);
 
+    // Rejected user cannot self-delete their rejected row to bypass the re-join block
+    const selfRemoveRejected = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/members/u2`, {
+        method: 'DELETE',
+        headers: { Cookie: cookieBob, Origin: ORIGIN },
+      }),
+      env
+    );
+    expect(selfRemoveRejected.status).toBe(403);
+    const reJoinAfterSelfRemove = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/join`, {
+        method: 'POST',
+        headers: { Cookie: cookieBob, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: room.code }),
+      }),
+      env
+    );
+    expect(reJoinAfterSelfRemove.status).toBe(403);
+
+    // Non-member receives 404/403 from detail/mutation handlers without room access
+    const outsiderDetail = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}`, {
+        headers: { Cookie: cookieBob },
+      }),
+      env
+    );
+    expect(outsiderDetail.status).toBe(403);
+
     // Seed u3 as accepted peer with invalid color strings in snapshot -> falls back safely
     db.seedUser('u3', 'claire', 'Claire');
     db.setAvatarUpdatedAt('u3', '2026-12-18T01:00:00.000Z');
@@ -2310,7 +2338,7 @@ describe('Cloudflare D1 /api/rooms handler', () => {
     expect(guestBody.viewer.authenticated).toBe(false);
     expect(guestBody.viewer.membershipStatus).toBe('none');
 
-    // Authenticated non-member gets inviter avatarUrl and membershipStatus: 'none'
+    // Authenticated non-member does not receive inviter avatarUrl/userId before acceptance
     const bobBeforeRes = await handleRoomsRequest(
       new Request(`${ORIGIN}/api/rooms/invite/${room.code.replace('-', '').toLowerCase()}`, {
         headers: { Cookie: cookieBob },
@@ -2325,10 +2353,10 @@ describe('Cloudflare D1 /api/rooms handler', () => {
     };
     expect(bobBeforeBody.viewer.authenticated).toBe(true);
     expect(bobBeforeBody.viewer.membershipStatus).toBe('none');
-    expect(bobBeforeBody.inviter.avatarUrl).toContain('userId=u1');
+    expect(bobBeforeBody.inviter.avatarUrl).toBeNull();
     expect(bobBeforeBody.room.id).toBeNull();
 
-    // Bob requests to join -> invite preview reports pending
+    // Bob requests to join -> invite preview reports pending and still hides avatarUrl
     await handleRoomsRequest(
       new Request(`${ORIGIN}/api/rooms/join`, {
         method: 'POST',
@@ -2345,12 +2373,14 @@ describe('Cloudflare D1 /api/rooms handler', () => {
     );
     const bobPendingBody = (await bobPendingRes.json()) as {
       room: { id: string | null; memberCount: number };
+      inviter: { avatarUrl: string | null };
       viewer: { membershipStatus: string };
     };
     expect(bobPendingBody.viewer.membershipStatus).toBe('pending');
+    expect(bobPendingBody.inviter.avatarUrl).toBeNull();
     expect(bobPendingBody.room.id).toBeNull();
 
-    // Alice accepts Bob -> invite preview reports accepted + room.id + updated memberCount
+    // Alice accepts Bob -> invite preview reports accepted + room.id + inviter avatarUrl + updated memberCount
     await handleRoomsRequest(
       new Request(`${ORIGIN}/api/rooms/${room.id}/requests/u2`, {
         method: 'POST',
@@ -2367,10 +2397,12 @@ describe('Cloudflare D1 /api/rooms handler', () => {
     );
     const bobAcceptedBody = (await bobAcceptedRes.json()) as {
       room: { id: string | null; memberCount: number };
+      inviter: { avatarUrl: string | null };
       viewer: { membershipStatus: string };
     };
     expect(bobAcceptedBody.viewer.membershipStatus).toBe('accepted');
     expect(bobAcceptedBody.room.id).toBe(room.id);
+    expect(bobAcceptedBody.inviter.avatarUrl).toContain('userId=u1');
     expect(bobAcceptedBody.room.memberCount).toBe(2);
 
     // Invalid invite codes return 404 and IP rate-limit after repeated guesses

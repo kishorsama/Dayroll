@@ -180,11 +180,17 @@ describe('local JSON file storage handler & static server hardening', () => {
   });
 
   it('guards static server against malformed URI crashes, DNS rebinding hosts, and attaches CSP headers', async () => {
-    // DNS rebinding check on loopback
+    // DNS rebinding & Host parser-differential checks
     expect(isAllowedHostHeader('127.0.0.1:4173', '127.0.0.1')).toBe(true);
     expect(isAllowedHostHeader('localhost:4173', '127.0.0.1')).toBe(true);
     expect(isAllowedHostHeader('[::1]:4173', '127.0.0.1')).toBe(true);
     expect(isAllowedHostHeader('evil.example:4173', '127.0.0.1')).toBe(false);
+    expect(isAllowedHostHeader('localhost:4173@evil.example', '127.0.0.1')).toBe(false);
+    expect(isAllowedHostHeader('localhost:4173/evil', '127.0.0.1')).toBe(false);
+    expect(isAllowedHostHeader('localhost:4173@evil.example', '0.0.0.0')).toBe(false);
+    expect(isAllowedHostHeader('192.168.1.5:4173', '0.0.0.0')).toBe(true);
+    expect(isAllowedHostHeader('evil.example:4173', 'app.internal')).toBe(false);
+    expect(isAllowedHostHeader('app.internal:4173', 'app.internal')).toBe(true);
 
     const distDir = path.join(tempDir, 'dist');
     await fs.mkdir(distDir, { recursive: true });

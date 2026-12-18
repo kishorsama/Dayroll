@@ -769,7 +769,14 @@ export function analyzeShareImport(
 
       let recurrenceKey: string | null = null;
       let recurrenceRule: RecurrenceRule | null = null;
-      if (rawSess.recurrence_id && payload.timetable.seriesMeta[rawSess.recurrence_id]) {
+      if (
+        rawSess.recurrence_id &&
+        Object.prototype.hasOwnProperty.call(
+          payload.timetable.seriesMeta,
+          rawSess.recurrence_id
+        ) &&
+        payload.timetable.seriesMeta[rawSess.recurrence_id]
+      ) {
         let localRecId = mappedSeriesIds.get(rawSess.recurrence_id);
         if (!localRecId) {
           localRecId = createIdFn();
