@@ -4,6 +4,7 @@ import { AppTourOverlay, type TourStep } from './components/AppTourOverlay';
 import { BackupModal } from './components/BackupModal';
 import { CloudSyncModal } from './components/CloudSyncModal';
 import { DashboardView } from './components/DashboardView';
+import { FeedbackModal } from './components/FeedbackModal';
 import { GoToDateModal } from './components/GoToDateModal';
 import {
   HorizontalTimeline,
@@ -236,6 +237,7 @@ export function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [goToDateOpen, setGoToDateOpen] = useState(false);
   const [installModalOpen, setInstallModalOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [updateBannerVisible, setUpdateBannerVisible] = useState(false);
   const [undoToast, setUndoToast] = useState<UndoToastItem | null>(null);
   const pwaInstall = usePwaInstall();
@@ -358,6 +360,7 @@ export function App() {
       shortcutsOpen ||
       goToDateOpen ||
       installModalOpen ||
+      feedbackOpen ||
       tourState.open
   );
 
@@ -1624,6 +1627,9 @@ export function App() {
           case 'manage':
             setManageState((s) => ({ ...s, open: false }));
             break;
+          case 'feedback':
+            setFeedbackOpen(false);
+            break;
           case 'rooms':
             setRoomsOpen(false);
             setRoomsInitialRoomId(null);
@@ -1737,6 +1743,7 @@ export function App() {
         cloudSyncOpen,
         roomsOpen,
         manageOpen: manageState.open,
+        feedbackOpen,
         goToDateOpen,
         shortcutsOpen,
         monthOverflowOpen: viewMode === 'month' && monthOverflowOpen,
@@ -1747,6 +1754,7 @@ export function App() {
     [
       backupOpen,
       cloudSyncOpen,
+      feedbackOpen,
       goToDateOpen,
       installModalOpen,
       isDrawerLayout,
@@ -1795,6 +1803,7 @@ export function App() {
           shortcutsOpen ||
           goToDateOpen ||
           installModalOpen ||
+          feedbackOpen ||
           welcomeOpen ||
           tourState.open
       );
@@ -1824,6 +1833,9 @@ export function App() {
             e.preventDefault();
             setRoomsOpen(false);
             setRoomsInitialRoomId(null);
+          } else if (feedbackOpen) {
+            e.preventDefault();
+            setFeedbackOpen(false);
           } else if (manageState.open) {
             e.preventDefault();
             setManageState((s) => ({ ...s, open: false }));
@@ -1970,6 +1982,7 @@ export function App() {
     cloudSyncOpen,
     dismissOnboarding,
     displaySessions,
+    feedbackOpen,
     goToDateOpen,
     handleChangeView,
     handleNextPeriod,
@@ -2598,6 +2611,8 @@ export function App() {
           await handleApplyStarterStatuses();
         }}
         onOpenInstallGuide={() => setInstallModalOpen(true)}
+        onOpenFeedback={() => setFeedbackOpen(true)}
+        isCloudAuthenticated={Boolean(fileSync.user)}
       />
 
       {/* Rooms & Clubs Modal */}
@@ -2738,6 +2753,17 @@ export function App() {
         onClose={() => setInstallModalOpen(false)}
         onInstalled={() => {
           setInstallModalOpen(false);
+        }}
+      />
+
+      {/* Authenticated Feedback Modal */}
+      <FeedbackModal
+        open={feedbackOpen}
+        user={fileSync.user}
+        onClose={() => setFeedbackOpen(false)}
+        onOpenCloudSignIn={() => {
+          setCloudSyncIntent('default');
+          setCloudSyncOpen(true);
         }}
       />
 

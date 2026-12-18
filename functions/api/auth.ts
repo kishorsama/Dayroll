@@ -30,6 +30,7 @@ export interface CloudEnv {
   AUTH_SECRET?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
+  DISCORD_FEEDBACK_WEBHOOK?: string;
 }
 
 export interface AuthUser {
@@ -176,8 +177,25 @@ const CREATE_ATTENDANCE_TABLE_SQL = `
   )
 `;
 
+const CREATE_FEEDBACK_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS user_feedback (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    username TEXT NOT NULL,
+    category TEXT NOT NULL,
+    message TEXT NOT NULL,
+    app_context TEXT,
+    status TEXT NOT NULL DEFAULT 'new',
+    created_at TEXT NOT NULL
+  )
+`;
+
+const CREATE_FEEDBACK_INDEX_SQL =
+  'CREATE INDEX IF NOT EXISTS idx_user_feedback_user_created ON user_feedback(user_id, created_at)';
+
 const initializedAuthDbs = new WeakSet<object>();
 const initializedAttendanceDbs = new WeakSet<object>();
+const initializedFeedbackDbs = new WeakSet<object>();
 
 export function jsonResponse(
   body: unknown,
@@ -218,6 +236,13 @@ export async function ensureAttendanceTable(db: D1DatabaseLike): Promise<void> {
   if (initializedAttendanceDbs.has(db)) return;
   await db.prepare(CREATE_ATTENDANCE_TABLE_SQL).run();
   initializedAttendanceDbs.add(db);
+}
+
+export async function ensureFeedbackTable(db: D1DatabaseLike): Promise<void> {
+  if (initializedFeedbackDbs.has(db)) return;
+  await db.prepare(CREATE_FEEDBACK_TABLE_SQL).run();
+  await db.prepare(CREATE_FEEDBACK_INDEX_SQL).run();
+  initializedFeedbackDbs.add(db);
 }
 
 function getCrypto(): Crypto {
@@ -1558,11 +1583,13 @@ async function handleDeleteAccount(
   }
 
   await ensureAttendanceTable(db);
+  await ensureFeedbackTable(db);
   await cleanupUserRoomsOnAccountDelete(db, userRow.id);
 
   const rateKeysToClear = [
     rateKey,
     `regen:u:${userRow.id}`,
+    `feedback:u:${userRow.id}`,
     `login:u:${userRow.username}`,
     `reset:u:${userRow.username}`,
   ];
@@ -1572,6 +1599,7 @@ async function handleDeleteAccount(
 
   const deleteStatements: D1PreparedStatementLike[] = [
     db.prepare('DELETE FROM user_attendance WHERE user_id = ?').bind(userRow.id),
+    db.prepare('DELETE FROM user_feedback WHERE user_id = ?').bind(userRow.id),
     db.prepare('DELETE FROM user_avatars WHERE user_id = ?').bind(userRow.id),
     db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').bind(userRow.id),
     db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').bind(userRow.id),

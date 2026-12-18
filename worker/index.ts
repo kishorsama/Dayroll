@@ -1,5 +1,6 @@
 import { handleAuthRequest, jsonResponse, type CloudEnv } from '../functions/api/auth';
 import { onRequest as onDataRequest } from '../functions/api/data';
+import { handleFeedbackRequest } from '../functions/api/feedback';
 import { handleRoomsRequest } from '../functions/api/rooms';
 import {
   enforceHttpsRequest,
@@ -32,6 +33,7 @@ export default {
       const url = new URL(request.url);
       isApi =
         url.pathname === '/api/data' ||
+        url.pathname === '/api/feedback' ||
         url.pathname.startsWith('/api/auth/') ||
         url.pathname === '/api/rooms' ||
         url.pathname.startsWith('/api/rooms/');
@@ -45,6 +47,12 @@ export default {
 
       if (url.pathname === '/api/data') {
         return withSecurityHeaders(await onDataRequest({ request, env }), {
+          isApi: true,
+          isHttps,
+        });
+      }
+      if (url.pathname === '/api/feedback') {
+        return withSecurityHeaders(await handleFeedbackRequest(request, env), {
           isApi: true,
           isHttps,
         });

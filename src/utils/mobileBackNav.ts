@@ -13,6 +13,7 @@ export type BackLayer =
   | 'cloud-sync'
   | 'rooms'
   | 'manage'
+  | 'feedback'
   | 'go-to-date'
   | 'shortcuts'
   | 'month-overflow'
@@ -30,6 +31,7 @@ export interface ActiveBackLayersInput {
   cloudSyncOpen: boolean;
   roomsOpen?: boolean;
   manageOpen: boolean;
+  feedbackOpen?: boolean;
   goToDateOpen: boolean;
   shortcutsOpen: boolean;
   monthOverflowOpen: boolean;
@@ -54,6 +56,7 @@ export function computeActiveBackLayers(input: ActiveBackLayersInput): BackLayer
   if (input.cloudSyncOpen) layers.push('cloud-sync');
   if (input.roomsOpen) layers.push('rooms');
   if (input.manageOpen) layers.push('manage');
+  if (input.feedbackOpen) layers.push('feedback');
   if (input.goToDateOpen) layers.push('go-to-date');
   if (input.shortcutsOpen) layers.push('shortcuts');
   if (input.monthOverflowOpen) layers.push('month-overflow');

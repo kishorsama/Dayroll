@@ -68,6 +68,7 @@ function createEmptyDbData() {
     auth_sessions: [],
     auth_rate_limits: [],
     user_attendance: [],
+    user_feedback: [],
     rooms: [],
     room_members: [],
     room_member_preferences: [],
@@ -651,6 +652,25 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
       return { success: true, mutated: true };
     }
 
+    if (sql.startsWith('INSERT INTO user_feedback')) {
+      const [id, user_id, username, category, message, app_context, created_at] = bound;
+      state.user_feedback.push({
+        id,
+        user_id,
+        username,
+        category,
+        message,
+        app_context,
+        status: 'new',
+        created_at,
+      });
+      return { success: true, meta: { changes: 1 }, mutated: true };
+    }
+    if (sql.startsWith('DELETE FROM user_feedback WHERE user_id = ?')) {
+      state.user_feedback = state.user_feedback.filter((f) => f.user_id !== bound[0]);
+      return { success: true, mutated: true };
+    }
+
     if (sql.startsWith('INSERT INTO rooms')) {
       const [id, name, description, code, creator_id, created_at, updated_at] = bound;
       if (state.rooms.some((r) => r.code === code)) {
@@ -1225,6 +1245,8 @@ export async function createLocalCloudPreviewServer(options = {}) {
     GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID ?? devVars.GOOGLE_CLIENT_ID,
     GOOGLE_CLIENT_SECRET:
       process.env.GOOGLE_CLIENT_SECRET ?? devVars.GOOGLE_CLIENT_SECRET,
+    DISCORD_FEEDBACK_WEBHOOK:
+      process.env.DISCORD_FEEDBACK_WEBHOOK ?? devVars.DISCORD_FEEDBACK_WEBHOOK,
   };
 
   const boundHost = options.host ?? HOST;
