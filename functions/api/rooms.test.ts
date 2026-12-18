@@ -7,7 +7,7 @@ import {
   type D1PreparedStatementLike,
 } from './auth';
 import { handleRoomsRequest } from './rooms';
-import { cleanupUserRoomsOnAccountDelete } from './roomsSchema';
+import { cleanupUserRoomsOnAccountDelete, ensureRoomsTables } from './roomsSchema';
 
 beforeAll(() => {
   if (!globalThis.crypto?.subtle) {
@@ -2419,6 +2419,136 @@ describe('Cloudflare D1 /api/rooms handler', () => {
       expect(lastStatus).toBe(404);
     }
     expect(lastStatus).toBe(429);
+  });
+
+  it('batches rooms DDL sequentially, tolerates duplicate-column races, and retries transient D1 overload errors', async () => {
+    let batchCalls = 0;
+    let activeCalls = 0;
+    let maxConcurrentCalls = 0;
+    let failedOnce = false;
+    const executedSql: string[] = [];
+
+    const makeMockStmt = (query: string): D1PreparedStatementLike => ({
+      bind() {
+        return makeMockStmt(query);
+      },
+      async first() {
+        return null;
+      },
+      async all<T>() {
+        activeCalls += 1;
+        maxConcurrentCalls = Math.max(maxConcurrentCalls, activeCalls);
+        await Promise.resolve();
+        activeCalls -= 1;
+        executedSql.push(query);
+        if (query.includes('PRAGMA table_info(rooms)')) {
+          return { results: [{ name: 'id' }, { name: 'name' }] as unknown as T[] };
+        }
+        if (
+          query.includes('PRAGMA table_info(room_member_preferences)') ||
+          query.includes('PRAGMA table_info(room_subject_inheritances)')
+        ) {
+          return { results: [{ name: 'room_id' }] as unknown as T[] };
+        }
+        return { results: [] };
+      },
+      async run() {
+        activeCalls += 1;
+        maxConcurrentCalls = Math.max(maxConcurrentCalls, activeCalls);
+        await Promise.resolve();
+        activeCalls -= 1;
+        executedSql.push(query);
+        if (query.includes('ALTER TABLE rooms ADD COLUMN icon TEXT')) {
+          throw new Error('duplicate column name: icon');
+        }
+        return { success: true };
+      },
+    });
+
+    const mockDb: D1DatabaseLike = {
+      prepare(query: string) {
+        return makeMockStmt(query);
+      },
+      async batch(statements: D1PreparedStatementLike[]) {
+        batchCalls += 1;
+        if (!failedOnce) {
+          failedOnce = true;
+          throw new Error('D1 DB is overloaded. Requests queued for too long.');
+        }
+        const results = [];
+        for (const stmt of statements) {
+          results.push(await stmt.run());
+        }
+        return results;
+      },
+    };
+
+    await ensureRoomsTables(mockDb);
+
+    // 1 failed batch + 1 tables batch + 1 indexes batch
+    expect(batchCalls).toBe(3);
+    expect(maxConcurrentCalls).toBe(1);
+    expect(executedSql.some((q) => q.includes('CREATE TABLE IF NOT EXISTS rooms'))).toBe(true);
+    expect(executedSql.some((q) => q.includes('ALTER TABLE rooms ADD COLUMN icon_color TEXT'))).toBe(
+      true
+    );
+    expect(
+      executedSql.some((q) => q.includes('CREATE INDEX IF NOT EXISTS idx_room_members_user'))
+    ).toBe(true);
+
+    // Subsequent call on warm isolate hits WeakSet cache with no extra batch calls
+    await ensureRoomsTables(mockDb);
+    expect(batchCalls).toBe(3);
+  });
+
+  it('handles concurrent cold-start /api/rooms, /api/rooms/feed, and /api/rooms/invite requests reliably', async () => {
+    const db = createMockRoomsD1();
+    db.seedUser('u1', 'alice', 'Alice Sharma');
+    const baseRun = db.prepare.bind(db);
+    let transientThrown = false;
+    const flakyColdDb: D1DatabaseLike = {
+      prepare(query: string) {
+        const stmt = baseRun(query);
+        if (query.includes('CREATE TABLE IF NOT EXISTS rooms')) {
+          return {
+            ...stmt,
+            async run() {
+              if (!transientThrown) {
+                transientThrown = true;
+                throw new Error('SQLITE_BUSY: database is locked');
+              }
+              return stmt.run();
+            },
+          };
+        }
+        return stmt;
+      },
+    };
+
+    const cookieAlice = await createSessionCookieHeader(
+      { id: 'u1', username: 'alice', email: null, displayName: 'Alice Sharma' },
+      TEST_SECRET,
+      true,
+      flakyColdDb
+    );
+    const env = { DB: flakyColdDb, AUTH_SECRET: TEST_SECRET };
+
+    const [listRes, feedRes, inviteRes] = await Promise.all([
+      handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms`, { headers: { Cookie: cookieAlice } }),
+        env
+      ),
+      handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/feed`, { headers: { Cookie: cookieAlice } }),
+        env
+      ),
+      handleRoomsRequest(new Request(`${ORIGIN}/api/rooms/invite/BADCODE9`), env),
+    ]);
+
+    expect(listRes.status).toBe(200);
+    expect(feedRes.status).toBe(200);
+    // Invite lookup ran cleanly past initialization (returns 404 for unknown code, never 500)
+    expect(inviteRes.status).toBe(404);
   });
 });
 

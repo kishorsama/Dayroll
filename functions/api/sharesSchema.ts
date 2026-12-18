@@ -1,4 +1,4 @@
-import type { D1DatabaseLike } from './auth';
+import { runBatch, runSchemaInitStep, type D1DatabaseLike } from './auth';
 
 const CREATE_SETUP_SHARES_TABLE_SQL = `
   CREATE TABLE IF NOT EXISTS setup_shares (
@@ -16,28 +16,16 @@ const CREATE_SETUP_SHARES_INDEX_SQL =
   'CREATE INDEX IF NOT EXISTS idx_setup_shares_expires ON setup_shares(expires_at)';
 
 const initializedSharesDbs = new WeakSet<object>();
-const initializingSharesDbs = new WeakMap<object, Promise<void>>();
 
 export async function ensureSharesTable(db: D1DatabaseLike): Promise<void> {
   if (initializedSharesDbs.has(db)) return;
-  const inflight = initializingSharesDbs.get(db);
-  if (inflight) {
-    await inflight;
-    return;
-  }
-
-  const initPromise = (async () => {
-    await db.prepare(CREATE_SETUP_SHARES_TABLE_SQL).run();
-    await db.prepare(CREATE_SETUP_SHARES_INDEX_SQL).run();
-    initializedSharesDbs.add(db);
-  })();
-
-  initializingSharesDbs.set(db, initPromise);
-  try {
-    await initPromise;
-  } finally {
-    initializingSharesDbs.delete(db);
-  }
+  await runSchemaInitStep(() =>
+    runBatch(db, [
+      db.prepare(CREATE_SETUP_SHARES_TABLE_SQL),
+      db.prepare(CREATE_SETUP_SHARES_INDEX_SQL),
+    ])
+  );
+  initializedSharesDbs.add(db);
 }
 
 export async function cleanupUserSharesOnAccountDelete(

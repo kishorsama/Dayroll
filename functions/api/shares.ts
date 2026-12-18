@@ -418,8 +418,10 @@ export async function handleSharesRequest(
   const segments = path.replace(/^\/api\/shares\/?/, '').split('/').filter(Boolean);
 
   try {
-    await Promise.all([ensureUsersTable(env.DB), ensureSharesTable(env.DB)]);
-  } catch {
+    await ensureUsersTable(env.DB);
+    await ensureSharesTable(env.DB);
+  } catch (err) {
+    console.error('[shares] Database initialization failed:', err);
     return finish(
       jsonResponse({ error: 'Failed to initialize share database table.' }, 500)
     );

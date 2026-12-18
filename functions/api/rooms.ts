@@ -2248,8 +2248,10 @@ export async function handleRoomsRequest(
       );
     }
     try {
-      await Promise.all([ensureUsersTable(env.DB), ensureRoomsTables(env.DB)]);
-    } catch {
+      await ensureUsersTable(env.DB);
+      await ensureRoomsTables(env.DB);
+    } catch (err) {
+      console.error('[rooms] Invite database initialization failed:', err);
       return finish(
         jsonResponse({ error: 'Failed to initialize rooms database tables.' }, 500)
       );
@@ -2273,12 +2275,11 @@ export async function handleRoomsRequest(
   }
 
   try {
-    await Promise.all([
-      ensureUsersTable(env.DB),
-      ensureAttendanceTable(env.DB),
-      ensureRoomsTables(env.DB),
-    ]);
-  } catch {
+    await ensureUsersTable(env.DB);
+    await ensureAttendanceTable(env.DB);
+    await ensureRoomsTables(env.DB);
+  } catch (err) {
+    console.error('[rooms] Database initialization failed:', err);
     return finish(jsonResponse({ error: 'Failed to initialize rooms database tables.' }, 500));
   }
 

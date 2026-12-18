@@ -1,4 +1,11 @@
-import type { D1DatabaseLike, D1PreparedStatementLike } from './auth';
+import {
+  runBatch,
+  runSchemaInitStep,
+  type D1DatabaseLike,
+  type D1PreparedStatementLike,
+} from './auth';
+
+export { runBatch };
 
 const CREATE_ROOMS_TABLE_SQL = `
   CREATE TABLE IF NOT EXISTS rooms (
@@ -90,74 +97,86 @@ const CREATE_INDEXES_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_room_suggestions_viewer ON room_suggestion_states(viewer_user_id, room_id)',
 ];
 
+const ROOM_TABLE_STATEMENTS = [
+  CREATE_ROOMS_TABLE_SQL,
+  CREATE_ROOM_MEMBERS_TABLE_SQL,
+  CREATE_ROOM_PREFERENCES_TABLE_SQL,
+  CREATE_ROOM_INHERITANCES_TABLE_SQL,
+  CREATE_ROOM_STATUS_INHERITANCES_TABLE_SQL,
+  CREATE_ROOM_SUGGESTIONS_TABLE_SQL,
+];
+
+const ROOM_COLUMN_MIGRATIONS: ReadonlyArray<{
+  table: string;
+  columns: ReadonlyArray<{ name: string; sql: string }>;
+}> = [
+  {
+    table: 'rooms',
+    columns: [
+      { name: 'icon', sql: 'ALTER TABLE rooms ADD COLUMN icon TEXT' },
+      { name: 'icon_color', sql: 'ALTER TABLE rooms ADD COLUMN icon_color TEXT' },
+    ],
+  },
+  {
+    table: 'room_member_preferences',
+    columns: [
+      {
+        name: 'sessions_since_ms',
+        sql: 'ALTER TABLE room_member_preferences ADD COLUMN sessions_since_ms INTEGER',
+      },
+    ],
+  },
+  {
+    table: 'room_subject_inheritances',
+    columns: [
+      {
+        name: 'sessions_since_ms',
+        sql: 'ALTER TABLE room_subject_inheritances ADD COLUMN sessions_since_ms INTEGER',
+      },
+    ],
+  },
+];
+
 const initializedRoomsDbs = new WeakSet<object>();
-const initializingRoomsDbs = new WeakMap<object, Promise<void>>();
+
+function isDuplicateColumnError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /duplicate column name/i.test(msg);
+}
 
 export async function ensureRoomsTables(db: D1DatabaseLike): Promise<void> {
   if (initializedRoomsDbs.has(db)) return;
-  const inflight = initializingRoomsDbs.get(db);
-  if (inflight) {
-    await inflight;
-    return;
-  }
 
-  const initPromise = (async () => {
-    await Promise.all([
-      db.prepare(CREATE_ROOMS_TABLE_SQL).run(),
-      db.prepare(CREATE_ROOM_MEMBERS_TABLE_SQL).run(),
-      db.prepare(CREATE_ROOM_PREFERENCES_TABLE_SQL).run(),
-      db.prepare(CREATE_ROOM_INHERITANCES_TABLE_SQL).run(),
-      db.prepare(CREATE_ROOM_STATUS_INHERITANCES_TABLE_SQL).run(),
-      db.prepare(CREATE_ROOM_SUGGESTIONS_TABLE_SQL).run(),
-    ]);
+  await runSchemaInitStep(async () => {
+    await runBatch(
+      db,
+      ROOM_TABLE_STATEMENTS.map((sql) => db.prepare(sql))
+    );
 
-    const [roomCols, prefCols, inhCols] = await Promise.all([
-      queryAll<{ name?: string }>(db.prepare('PRAGMA table_info(rooms)')),
-      queryAll<{ name?: string }>(
-        db.prepare('PRAGMA table_info(room_member_preferences)')
-      ),
-      queryAll<{ name?: string }>(
-        db.prepare('PRAGMA table_info(room_subject_inheritances)')
-      ),
-    ]);
-
-    const migrations: Promise<unknown>[] = [];
-    if (roomCols.length > 0 && !roomCols.some((c) => c.name === 'icon')) {
-      migrations.push(db.prepare('ALTER TABLE rooms ADD COLUMN icon TEXT').run());
-    }
-    if (roomCols.length > 0 && !roomCols.some((c) => c.name === 'icon_color')) {
-      migrations.push(
-        db.prepare('ALTER TABLE rooms ADD COLUMN icon_color TEXT').run()
+    for (const spec of ROOM_COLUMN_MIGRATIONS) {
+      const cols = await queryAll<{ name?: string }>(
+        db.prepare(`PRAGMA table_info(${spec.table})`)
       );
-    }
-    if (prefCols.length > 0 && !prefCols.some((c) => c.name === 'sessions_since_ms')) {
-      migrations.push(
-        db
-          .prepare('ALTER TABLE room_member_preferences ADD COLUMN sessions_since_ms INTEGER')
-          .run()
-      );
-    }
-    if (inhCols.length > 0 && !inhCols.some((c) => c.name === 'sessions_since_ms')) {
-      migrations.push(
-        db
-          .prepare('ALTER TABLE room_subject_inheritances ADD COLUMN sessions_since_ms INTEGER')
-          .run()
-      );
-    }
-    if (migrations.length > 0) {
-      await Promise.all(migrations);
+      if (cols.length === 0) continue;
+      for (const col of spec.columns) {
+        if (cols.some((c) => c.name === col.name)) continue;
+        try {
+          await db.prepare(col.sql).run();
+        } catch (err) {
+          if (!isDuplicateColumnError(err)) {
+            throw err;
+          }
+        }
+      }
     }
 
-    await Promise.all(CREATE_INDEXES_SQL.map((idxSql) => db.prepare(idxSql).run()));
-    initializedRoomsDbs.add(db);
-  })();
+    await runBatch(
+      db,
+      CREATE_INDEXES_SQL.map((idxSql) => db.prepare(idxSql))
+    );
+  });
 
-  initializingRoomsDbs.set(db, initPromise);
-  try {
-    await initPromise;
-  } finally {
-    initializingRoomsDbs.delete(db);
-  }
+  initializedRoomsDbs.add(db);
 }
 
 export async function queryAll<T = Record<string, unknown>>(
@@ -168,20 +187,6 @@ export async function queryAll<T = Record<string, unknown>>(
   }
   const result = await stmt.all<T>();
   return Array.isArray(result?.results) ? result.results : [];
-}
-
-export async function runBatch(
-  db: D1DatabaseLike,
-  statements: D1PreparedStatementLike[]
-): Promise<void> {
-  if (statements.length === 0) return;
-  if (typeof db.batch === 'function') {
-    await db.batch(statements);
-    return;
-  }
-  for (const stmt of statements) {
-    await stmt.run();
-  }
 }
 
 export async function cleanupUserRoomsOnAccountDelete(

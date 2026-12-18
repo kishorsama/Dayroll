@@ -195,10 +195,49 @@ const CREATE_FEEDBACK_INDEX_SQL =
   'CREATE INDEX IF NOT EXISTS idx_user_feedback_user_created ON user_feedback(user_id, created_at)';
 
 const initializedAuthDbs = new WeakSet<object>();
-const initializingAuthDbs = new WeakMap<object, Promise<void>>();
 const initializedAttendanceDbs = new WeakSet<object>();
-const initializingAttendanceDbs = new WeakMap<object, Promise<void>>();
 const initializedFeedbackDbs = new WeakSet<object>();
+
+export async function runBatch(
+  db: D1DatabaseLike,
+  statements: D1PreparedStatementLike[]
+): Promise<void> {
+  if (statements.length === 0) return;
+  if (typeof db.batch === 'function') {
+    await db.batch(statements);
+    return;
+  }
+  for (const stmt of statements) {
+    await stmt.run();
+  }
+}
+
+function isTransientD1InitError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /overloaded|sqlite_busy|database is locked|queued for too long|internal error/i.test(
+    msg
+  );
+}
+
+/**
+ * Retries transient D1 lock/overload errors during cold-start schema initialization
+ * without sharing request-bound promises across Worker invocations.
+ */
+export async function runSchemaInitStep(fn: () => Promise<void>): Promise<void> {
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await fn();
+      return;
+    } catch (err) {
+      if (attempt >= maxAttempts || !isTransientD1InitError(err)) {
+        throw err;
+      }
+      const delayMs = 35 * attempt + Math.floor(Math.random() * 25);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
 
 export function jsonResponse(
   body: unknown,
@@ -227,53 +266,34 @@ export function isGoogleConfigured(env?: CloudEnv): boolean {
 
 export async function ensureUsersTable(db: D1DatabaseLike): Promise<void> {
   if (initializedAuthDbs.has(db)) return;
-  const inflight = initializingAuthDbs.get(db);
-  if (inflight) {
-    await inflight;
-    return;
-  }
-  const initPromise = Promise.all([
-    db.prepare(CREATE_USERS_TABLE_SQL).run(),
-    db.prepare(CREATE_RECOVERY_TABLE_SQL).run(),
-    db.prepare(CREATE_SESSIONS_TABLE_SQL).run(),
-    db.prepare(CREATE_RATE_LIMITS_TABLE_SQL).run(),
-    db.prepare(CREATE_AVATARS_TABLE_SQL).run(),
-  ]).then(() => {
-    initializedAuthDbs.add(db);
-  });
-  initializingAuthDbs.set(db, initPromise);
-  try {
-    await initPromise;
-  } finally {
-    initializingAuthDbs.delete(db);
-  }
+  await runSchemaInitStep(() =>
+    runBatch(db, [
+      db.prepare(CREATE_USERS_TABLE_SQL),
+      db.prepare(CREATE_RECOVERY_TABLE_SQL),
+      db.prepare(CREATE_SESSIONS_TABLE_SQL),
+      db.prepare(CREATE_RATE_LIMITS_TABLE_SQL),
+      db.prepare(CREATE_AVATARS_TABLE_SQL),
+    ])
+  );
+  initializedAuthDbs.add(db);
 }
 
 export async function ensureAttendanceTable(db: D1DatabaseLike): Promise<void> {
   if (initializedAttendanceDbs.has(db)) return;
-  const inflight = initializingAttendanceDbs.get(db);
-  if (inflight) {
-    await inflight;
-    return;
-  }
-  const initPromise = db
-    .prepare(CREATE_ATTENDANCE_TABLE_SQL)
-    .run()
-    .then(() => {
-      initializedAttendanceDbs.add(db);
-    });
-  initializingAttendanceDbs.set(db, initPromise);
-  try {
-    await initPromise;
-  } finally {
-    initializingAttendanceDbs.delete(db);
-  }
+  await runSchemaInitStep(async () => {
+    await db.prepare(CREATE_ATTENDANCE_TABLE_SQL).run();
+  });
+  initializedAttendanceDbs.add(db);
 }
 
 export async function ensureFeedbackTable(db: D1DatabaseLike): Promise<void> {
   if (initializedFeedbackDbs.has(db)) return;
-  await db.prepare(CREATE_FEEDBACK_TABLE_SQL).run();
-  await db.prepare(CREATE_FEEDBACK_INDEX_SQL).run();
+  await runSchemaInitStep(() =>
+    runBatch(db, [
+      db.prepare(CREATE_FEEDBACK_TABLE_SQL),
+      db.prepare(CREATE_FEEDBACK_INDEX_SQL),
+    ])
+  );
   initializedFeedbackDbs.add(db);
 }
 

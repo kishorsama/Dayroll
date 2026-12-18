@@ -1350,7 +1350,10 @@ export function RoomsModal({
                   </div>
                   <button
                     type="button"
-                    onClick={() => void loadRoomDetail(selectedRoomId, false, { force: true })}
+                    onClick={() => {
+                      void onRefresh();
+                      void loadRoomDetail(selectedRoomId, false, { force: true });
+                    }}
                     className="h-8 px-3 rounded-full bg-red-600 text-white text-[12px] font-medium hover:bg-red-700 shrink-0"
                   >
                     Retry

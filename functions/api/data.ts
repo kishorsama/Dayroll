@@ -264,7 +264,8 @@ export async function onRequest(context: PagesFunctionContext): Promise<Response
 
   try {
     await ensureAttendanceTable(env.DB);
-  } catch {
+  } catch (err) {
+    console.error('[data] Database initialization failed:', err);
     return finish(
       jsonResponse({ error: 'Failed to initialize D1 storage table.' }, 500)
     );
