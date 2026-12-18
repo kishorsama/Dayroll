@@ -144,6 +144,36 @@ function formatSuggestionDateLabel(dateStr: string): string {
     : base;
 }
 
+function CollapseToggleButton({
+  collapsed,
+  labelTarget,
+  surfaceClass = 'bg-gcal-surface',
+  onToggle,
+}: {
+  collapsed: boolean;
+  labelTarget: string;
+  surfaceClass?: string;
+  onToggle: () => void;
+}) {
+  const label = collapsed ? `Expand ${labelTarget}` : `Minimize ${labelTarget}`;
+  return (
+    <button
+      type="button"
+      aria-expanded={!collapsed}
+      aria-label={label}
+      title={label}
+      onClick={onToggle}
+      className={`w-7 h-7 rounded-full border border-gcal-border ${surfaceClass} hover:bg-gcal-hover text-gcal-textMuted inline-flex items-center justify-center shrink-0 transition-colors`}
+    >
+      {collapsed ? (
+        <ChevronDown className="w-4 h-4" />
+      ) : (
+        <ChevronUp className="w-4 h-4" />
+      )}
+    </button>
+  );
+}
+
 export function RoomsModal({
   open,
   isCloudReady,
@@ -208,7 +238,10 @@ export function RoomsModal({
   const [expandedPatternUserId, setExpandedPatternUserId] = useState<string | null>(null);
   const [confirmDanger, setConfirmDanger] = useState<'leave' | 'delete' | null>(null);
   const [busySuggestionKey, setBusySuggestionKey] = useState<string | null>(null);
-  const [suggestionsCollapsed, setSuggestionsCollapsed] = useState(false);
+  const [suggestionsCollapsed, setSuggestionsCollapsed] = useState(true);
+  const [expandedInheritMemberIds, setExpandedInheritMemberIds] = useState<
+    Record<string, boolean>
+  >({});
   const suggestionsRef = useRef(suggestions);
   suggestionsRef.current = suggestions;
 
@@ -327,6 +360,7 @@ export function RoomsModal({
         setDetail(fetched);
         hydrateInheritanceDraft(fetched);
         if (!preserveTab) {
+          setExpandedInheritMemberIds({});
           const hasRoomSuggestions = suggestionsRef.current.some(
             (s) => s.roomId === roomId
           );
@@ -359,6 +393,8 @@ export function RoomsModal({
       setStatusMessage(null);
       setExpandedPatternUserId(null);
       setConfirmDanger(null);
+      setSuggestionsCollapsed(true);
+      setExpandedInheritMemberIds({});
       return;
     }
     if (initialRoomId) {
@@ -983,11 +1019,11 @@ export function RoomsModal({
               )}
 
               {/* Room Sub-tabs */}
-              <div className="flex items-center gap-1 border-b border-gcal-border">
+              <div className="flex items-center gap-1 border-b border-gcal-border overflow-x-auto no-scrollbar">
                 <button
                   type="button"
                   onClick={() => setDetailTab('subjects')}
-                  className={`px-3.5 py-2 text-[13px] font-medium border-b-2 transition-colors inline-flex items-center gap-1.5 ${
+                  className={`px-3 sm:px-3.5 py-2 text-[13px] font-medium border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                     detailTab === 'subjects'
                       ? 'border-gcal-blue text-gcal-blue'
                       : 'border-transparent text-gcal-textMuted hover:text-gcal-text'
@@ -1007,7 +1043,7 @@ export function RoomsModal({
                 <button
                   type="button"
                   onClick={() => setDetailTab('members')}
-                  className={`px-3.5 py-2 text-[13px] font-medium border-b-2 transition-colors inline-flex items-center gap-1.5 ${
+                  className={`px-3 sm:px-3.5 py-2 text-[13px] font-medium border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                     detailTab === 'members'
                       ? 'border-gcal-blue text-gcal-blue'
                       : 'border-transparent text-gcal-textMuted hover:text-gcal-text'
@@ -1025,7 +1061,7 @@ export function RoomsModal({
                 <button
                   type="button"
                   onClick={() => setDetailTab('suggestions')}
-                  className={`px-3.5 py-2 text-[13px] font-medium border-b-2 transition-colors inline-flex items-center gap-1.5 ${
+                  className={`px-3 sm:px-3.5 py-2 text-[13px] font-medium border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                     detailTab === 'suggestions'
                       ? 'border-gcal-blue text-gcal-blue'
                       : 'border-transparent text-gcal-textMuted hover:text-gcal-text'
@@ -1043,7 +1079,7 @@ export function RoomsModal({
                 <button
                   type="button"
                   onClick={() => setDetailTab('settings')}
-                  className={`px-3.5 py-2 text-[13px] font-medium border-b-2 transition-colors inline-flex items-center gap-1.5 ${
+                  className={`px-3 sm:px-3.5 py-2 text-[13px] font-medium border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                     detailTab === 'settings'
                       ? 'border-gcal-blue text-gcal-blue'
                       : 'border-transparent text-gcal-textMuted hover:text-gcal-text'
@@ -1081,12 +1117,22 @@ export function RoomsModal({
                       {otherMembers.map((member) => {
                         const isMuted = Boolean(member.preference?.isMuted);
                         const isTrusted = !isMuted && Boolean(member.preference?.isTrusted);
+                        const isMemberCollapsed = !expandedInheritMemberIds[member.user.id];
+                        const selectedSubjCount = member.subjects.filter(
+                          (subj) => inheritanceDraft[`${member.user.id}:${subj.id}`]?.selected
+                        ).length;
+                        const selectedStatusCount = (member.statuses ?? []).filter(
+                          (st) =>
+                            statusInheritanceDraft[`${member.user.id}:${st.id}`]?.selected
+                        ).length;
+                        const totalSelectedForMember =
+                          selectedSubjCount + selectedStatusCount;
                         return (
                           <div
                             key={member.user.id}
                             className="rounded-2xl border border-gcal-borderLight bg-gcal-surface p-3.5 space-y-2.5"
                           >
-                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-2.5 min-w-0">
                                 <UserAvatar user={member.user} size="sm" />
                                 <div className="min-w-0">
@@ -1112,14 +1158,32 @@ export function RoomsModal({
                                       </span>
                                     )}
                                   </div>
-                                  <div className="text-[11px] text-gcal-textSubtle">
-                                    @{member.user.username}
+                                  <div className="text-[11px] text-gcal-textSubtle truncate">
+                                    @{member.user.username} · {member.subjects.length} subject
+                                    {member.subjects.length === 1 ? '' : 's'}
+                                    {totalSelectedForMember > 0
+                                      ? ` (${totalSelectedForMember} selected)`
+                                      : ''}
                                   </div>
                                 </div>
                               </div>
+
+                              <CollapseToggleButton
+                                collapsed={isMemberCollapsed}
+                                labelTarget={member.user.displayName}
+                                surfaceClass="bg-gcal-shell"
+                                onToggle={() =>
+                                  setExpandedInheritMemberIds((prev) => ({
+                                    ...prev,
+                                    [member.user.id]: !prev[member.user.id],
+                                  }))
+                                }
+                              />
                             </div>
 
-                            {member.subjects.length === 0 ? (
+                            {!isMemberCollapsed && (
+                              <>
+                                {member.subjects.length === 0 ? (
                               <p className="text-[12px] text-gcal-textSubtle pl-1">
                                 This member hasn&apos;t synced any subjects yet.
                               </p>
@@ -1297,6 +1361,8 @@ export function RoomsModal({
                                   })}
                                 </div>
                               </div>
+                            )}
+                              </>
                             )}
                           </div>
                         );
@@ -2004,29 +2070,11 @@ export function RoomsModal({
                         </div>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      aria-expanded={!suggestionsCollapsed}
-                      aria-label={
-                        suggestionsCollapsed
-                          ? 'Expand pending suggestions'
-                          : 'Minimize pending suggestions'
-                      }
-                      onClick={() => setSuggestionsCollapsed((prev) => !prev)}
-                      className="h-7 px-2.5 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[11px] font-medium text-gcal-text inline-flex items-center gap-1 shrink-0 transition-colors"
-                    >
-                      {suggestionsCollapsed ? (
-                        <>
-                          <span>Show</span>
-                          <ChevronDown className="w-3.5 h-3.5 text-gcal-textMuted" />
-                        </>
-                      ) : (
-                        <>
-                          <span>Minimize</span>
-                          <ChevronUp className="w-3.5 h-3.5 text-gcal-textMuted" />
-                        </>
-                      )}
-                    </button>
+                    <CollapseToggleButton
+                      collapsed={suggestionsCollapsed}
+                      labelTarget="pending suggestions"
+                      onToggle={() => setSuggestionsCollapsed((prev) => !prev)}
+                    />
                   </div>
                   {!suggestionsCollapsed &&
                     renderSuggestionsList(sortedSuggestions, {
