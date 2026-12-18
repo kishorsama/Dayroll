@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   BellOff,
+  Calendar,
   CalendarClock,
   Check,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   Copy,
   KeyRound,
@@ -27,6 +30,7 @@ import {
 import type {
   RoomDetail,
   RoomMemberDetail,
+  RoomSuggestion,
   RoomSummary,
   SlotType,
   Status,
@@ -39,12 +43,19 @@ import {
   formatStatusCategoryHint,
   pickUniqueStatusLabel,
 } from '../utils/attendance';
+import { DEFAULT_SUBJECT_COLOR } from '../utils/colors';
 import {
   countActiveTrustPatternSlots,
   createEmptyTrustPattern,
   formatRoomCode,
   normalizeRoomCode,
 } from '../utils/rooms';
+import {
+  formatDurationCompact,
+  formatShortDateLabel,
+  parseLocalDate,
+  parseTimeToMinutes,
+} from '../utils/time';
 import { UserAvatar } from './UserAvatar';
 
 interface RoomsModalProps {
@@ -54,6 +65,7 @@ interface RoomsModalProps {
   initialRoomId?: string | null;
   rooms: RoomSummary[];
   pendingRooms: RoomSummary[];
+  suggestions: RoomSuggestion[];
   localSubjects: Subject[];
   localStatuses: Status[];
   slotTypes: SlotType[];
@@ -64,6 +76,11 @@ interface RoomsModalProps {
   onOpenCloudSignIn: () => void;
   onOpenSlotTypesSettings: () => void;
   onRefresh: () => Promise<void>;
+  onAcceptSuggestion: (suggestion: RoomSuggestion) => Promise<void>;
+  onRejectSuggestion: (suggestion: RoomSuggestion) => Promise<void>;
+  onApplySuggestionUpdate: (suggestion: RoomSuggestion) => Promise<void>;
+  onDismissSuggestionUpdate: (suggestion: RoomSuggestion) => Promise<void>;
+  onJumpToSuggestionDate: (dateStr: string) => void;
   onCreateRoom: (name: string, description?: string) => Promise<RoomSummary>;
   onJoinRoom: (
     code: string
@@ -106,7 +123,7 @@ interface RoomsModalProps {
   ) => Promise<void>;
 }
 
-type DetailTab = 'subjects' | 'members' | 'settings';
+type DetailTab = 'subjects' | 'members' | 'suggestions' | 'settings';
 
 const WEEKDAY_LABELS: Record<WeekdayIndex, string> = {
   0: 'Sun',
@@ -118,6 +135,15 @@ const WEEKDAY_LABELS: Record<WeekdayIndex, string> = {
   6: 'Sat',
 };
 
+function formatSuggestionDateLabel(dateStr: string): string {
+  const date = parseLocalDate(dateStr);
+  const weekday = WEEKDAY_LABELS[date.getDay() as WeekdayIndex] ?? '';
+  const base = `${weekday}, ${formatShortDateLabel(dateStr)}`;
+  return date.getFullYear() !== new Date().getFullYear()
+    ? `${base} ${date.getFullYear()}`
+    : base;
+}
+
 export function RoomsModal({
   open,
   isCloudReady,
@@ -125,6 +151,7 @@ export function RoomsModal({
   initialRoomId = null,
   rooms,
   pendingRooms,
+  suggestions,
   localSubjects,
   localStatuses,
   slotTypes,
@@ -135,6 +162,11 @@ export function RoomsModal({
   onOpenCloudSignIn,
   onOpenSlotTypesSettings,
   onRefresh,
+  onAcceptSuggestion,
+  onRejectSuggestion,
+  onApplySuggestionUpdate,
+  onDismissSuggestionUpdate,
+  onJumpToSuggestionDate,
   onCreateRoom,
   onJoinRoom,
   onFetchRoomDetail,
@@ -175,6 +207,45 @@ export function RoomsModal({
   // Expanded pattern editor per member ID
   const [expandedPatternUserId, setExpandedPatternUserId] = useState<string | null>(null);
   const [confirmDanger, setConfirmDanger] = useState<'leave' | 'delete' | null>(null);
+  const [busySuggestionKey, setBusySuggestionKey] = useState<string | null>(null);
+  const [suggestionsCollapsed, setSuggestionsCollapsed] = useState(false);
+  const suggestionsRef = useRef(suggestions);
+  suggestionsRef.current = suggestions;
+
+  const localSubjectMap = useMemo(
+    () => new Map(localSubjects.map((s) => [s.id, s])),
+    [localSubjects]
+  );
+  const localStatusMap = useMemo(
+    () => new Map(localStatuses.map((s) => [s.id, s])),
+    [localStatuses]
+  );
+
+  const sortedSuggestions = useMemo(
+    () =>
+      [...suggestions].sort((a, b) =>
+        a.date !== b.date
+          ? a.date.localeCompare(b.date)
+          : a.start_time.localeCompare(b.start_time)
+      ),
+    [suggestions]
+  );
+
+  const suggestionCountByRoomId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of suggestions) {
+      counts.set(s.roomId, (counts.get(s.roomId) ?? 0) + 1);
+    }
+    return counts;
+  }, [suggestions]);
+
+  const detailRoomSuggestions = useMemo(
+    () =>
+      detail
+        ? sortedSuggestions.filter((s) => s.roomId === detail.room.id)
+        : [],
+    [detail, sortedSuggestions]
+  );
 
   const orderedWeekdays: WeekdayIndex[] = useMemo(
     () =>
@@ -256,10 +327,15 @@ export function RoomsModal({
         setDetail(fetched);
         hydrateInheritanceDraft(fetched);
         if (!preserveTab) {
+          const hasRoomSuggestions = suggestionsRef.current.some(
+            (s) => s.roomId === roomId
+          );
           if (!fetched.room.onboardingCompleted) {
             setDetailTab('subjects');
           } else if (fetched.joinRequests.length > 0) {
             setDetailTab('members');
+          } else if (hasRoomSuggestions) {
+            setDetailTab('suggestions');
           } else {
             setDetailTab('members');
           }
@@ -298,6 +374,207 @@ export function RoomsModal({
   if (!open) return null;
 
   const displayedError = localError || error;
+
+  const runSuggestionAction = async (
+    key: string,
+    fn: () => Promise<void>
+  ): Promise<void> => {
+    setBusySuggestionKey(key);
+    setLocalError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Failed to process suggestion.'
+      );
+    } finally {
+      setBusySuggestionKey(null);
+    }
+  };
+
+  const renderSuggestionsList = (
+    items: RoomSuggestion[],
+    options: { showRoomName: boolean }
+  ) => (
+    <div className="space-y-2">
+      {items.map((item) => {
+        const localSubj = localSubjectMap.get(item.localSubjectId);
+        const subjName = localSubj?.name ?? item.sourceSubjectName;
+        const subjColor = localSubj?.color ?? DEFAULT_SUBJECT_COLOR;
+        const mappedStatus = item.localStatusId
+          ? localStatusMap.get(item.localStatusId)
+          : undefined;
+        const sMin = parseTimeToMinutes(item.start_time);
+        const eMin = parseTimeToMinutes(item.end_time);
+        const isBusy = busySuggestionKey === item.key;
+
+        const kindMeta =
+          item.kind === 'delete'
+            ? {
+                label: 'Removed by sharer',
+                badgeClass:
+                  'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300',
+              }
+            : item.kind === 'update'
+              ? {
+                  label: 'Schedule update',
+                  badgeClass:
+                    'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200',
+                }
+              : {
+                  label: 'New session',
+                  badgeClass: 'bg-gcal-blueTint text-gcal-blue',
+                };
+
+        return (
+          <div
+            key={item.key}
+            className="p-3 rounded-2xl border border-gcal-borderLight bg-gcal-surface space-y-2"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <span
+                  className="w-3 h-3 rounded-full shrink-0 mt-1"
+                  style={{ backgroundColor: subjColor }}
+                />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[13px] font-medium text-gcal-text truncate">
+                      {subjName}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${kindMeta.badgeClass}`}
+                    >
+                      {kindMeta.label}
+                    </span>
+                  </div>
+                  <div className="text-[12px] text-gcal-textMuted tabular-nums mt-0.5">
+                    {formatSuggestionDateLabel(item.date)} · {item.start_time} –{' '}
+                    {item.end_time} · {formatDurationCompact(sMin, eMin)}
+                  </div>
+                </div>
+              </div>
+
+              {mappedStatus ? (
+                <span className="px-2 py-0.5 rounded-full bg-gcal-shell border border-gcal-borderLight text-[10px] font-medium text-gcal-text inline-flex items-center gap-1 shrink-0">
+                  <span
+                    className="w-1.5 h-1.5 rounded-full"
+                    style={{ backgroundColor: mappedStatus.color }}
+                  />
+                  {mappedStatus.label}
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-full bg-gcal-shell border border-gcal-borderLight text-[10px] font-medium text-gcal-textMuted shrink-0">
+                  {item.isExcluded
+                    ? item.sourceStatusLabel || 'Excluded'
+                    : `Sharer: ${item.sourceStatusLabel}`}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 text-[11px] text-gcal-textSubtle min-w-0">
+              <UserAvatar user={item.sourceUser} size="xs" />
+              <span className="truncate">
+                From {item.sourceUser.displayName} (@{item.sourceUser.username})
+                {options.showRoomName ? ` · ${item.roomName}` : ''}
+              </span>
+            </div>
+
+            {item.note && (
+              <p className="text-[11px] text-gcal-textMuted bg-gcal-shell px-2.5 py-1.5 rounded-lg">
+                {item.note}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <button
+                type="button"
+                disabled={busySuggestionKey !== null}
+                onClick={() => onJumpToSuggestionDate(item.date)}
+                className="h-7 px-2.5 rounded-full border border-gcal-border bg-gcal-shell hover:bg-gcal-hover text-[11px] font-medium text-gcal-text inline-flex items-center gap-1 disabled:opacity-50"
+              >
+                <Calendar className="w-3 h-3 text-gcal-blue" />
+                <span>View on timeline</span>
+              </button>
+
+              <div className="flex items-center gap-1.5">
+                {item.kind === 'delete' ? (
+                  <button
+                    type="button"
+                    disabled={busySuggestionKey !== null}
+                    onClick={() =>
+                      void runSuggestionAction(item.key, () =>
+                        onDismissSuggestionUpdate(item)
+                      )
+                    }
+                    className="h-7 px-3 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[11px] font-medium disabled:opacity-50"
+                  >
+                    {isBusy ? 'Saving...' : 'Got it'}
+                  </button>
+                ) : item.kind === 'update' ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busySuggestionKey !== null}
+                      onClick={() =>
+                        void runSuggestionAction(item.key, () =>
+                          onDismissSuggestionUpdate(item)
+                        )
+                      }
+                      className="h-7 px-2.5 rounded-full border border-gcal-border text-[11px] font-medium text-gcal-textMuted hover:bg-gcal-hover disabled:opacity-50"
+                    >
+                      Keep mine
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busySuggestionKey !== null}
+                      onClick={() =>
+                        void runSuggestionAction(item.key, () =>
+                          onApplySuggestionUpdate(item)
+                        )
+                      }
+                      className="h-7 px-3 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>{isBusy ? 'Applying...' : 'Apply update'}</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busySuggestionKey !== null}
+                      onClick={() =>
+                        void runSuggestionAction(item.key, () =>
+                          onRejectSuggestion(item)
+                        )
+                      }
+                      className="h-7 px-2.5 rounded-full border border-gcal-border text-[11px] font-medium text-gcal-textMuted hover:bg-gcal-hover disabled:opacity-50"
+                    >
+                      Dismiss
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busySuggestionKey !== null}
+                      onClick={() =>
+                        void runSuggestionAction(item.key, () =>
+                          onAcceptSuggestion(item)
+                        )
+                      }
+                      className="h-7 px-3 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>{isBusy ? 'Adding...' : 'Accept'}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
 
   const handleCopyCode = async (roomId: string, code: string) => {
     try {
@@ -741,6 +1018,24 @@ export function RoomsModal({
                   {detail.joinRequests.length > 0 && (
                     <span className="px-1.5 py-[1px] rounded-full bg-amber-500 text-white text-[10px] font-semibold">
                       {detail.joinRequests.length}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setDetailTab('suggestions')}
+                  className={`px-3.5 py-2 text-[13px] font-medium border-b-2 transition-colors inline-flex items-center gap-1.5 ${
+                    detailTab === 'suggestions'
+                      ? 'border-gcal-blue text-gcal-blue'
+                      : 'border-transparent text-gcal-textMuted hover:text-gcal-text'
+                  }`}
+                >
+                  <CalendarClock className="w-3.5 h-3.5" />
+                  <span>Suggestions ({detailRoomSuggestions.length})</span>
+                  {detailRoomSuggestions.length > 0 && (
+                    <span className="px-1.5 py-[1px] rounded-full bg-gcal-blue text-gcal-onBlue text-[10px] font-semibold">
+                      {detailRoomSuggestions.length}
                     </span>
                   )}
                 </button>
@@ -1497,7 +1792,29 @@ export function RoomsModal({
                 </div>
               )}
 
-              {/* TAB 3: ROOM INFO & ADMIN */}
+              {/* TAB 3: ROOM PENDING SUGGESTIONS */}
+              {detailTab === 'suggestions' && (
+                <div className="space-y-3">
+                  <div className="text-[12px] text-gcal-textMuted px-1">
+                    Sessions and updates shared from members&apos; timelines in{' '}
+                    <strong className="font-medium text-gcal-text">
+                      {detail.room.name}
+                    </strong>{' '}
+                    waiting for your review.
+                  </div>
+                  {detailRoomSuggestions.length === 0 ? (
+                    <p className="text-[13px] text-gcal-textSubtle text-center py-6 border border-dashed border-gcal-borderLight rounded-2xl">
+                      No pending suggestions from this room right now.
+                    </p>
+                  ) : (
+                    renderSuggestionsList(detailRoomSuggestions, {
+                      showRoomName: false,
+                    })
+                  )}
+                </div>
+              )}
+
+              {/* TAB 4: ROOM INFO & ADMIN */}
               {detailTab === 'settings' && (
                 <div className="space-y-3">
                   {detail.room.role === 'creator' ? (
@@ -1672,6 +1989,52 @@ export function RoomsModal({
                 </div>
               )}
 
+              {/* Pending Suggestions from Members' Timelines */}
+              {sortedSuggestions.length > 0 && (
+                <div className="p-3.5 sm:p-4 rounded-2xl bg-gcal-blueTint/25 border border-gcal-blue/25 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <CalendarClock className="w-4 h-4 text-gcal-blue shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-medium text-gcal-text">
+                          Pending Suggestions ({sortedSuggestions.length})
+                        </div>
+                        <div className="text-[11px] text-gcal-textMuted truncate">
+                          Sessions from members&apos; timelines waiting for your review
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      aria-expanded={!suggestionsCollapsed}
+                      aria-label={
+                        suggestionsCollapsed
+                          ? 'Expand pending suggestions'
+                          : 'Minimize pending suggestions'
+                      }
+                      onClick={() => setSuggestionsCollapsed((prev) => !prev)}
+                      className="h-7 px-2.5 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[11px] font-medium text-gcal-text inline-flex items-center gap-1 shrink-0 transition-colors"
+                    >
+                      {suggestionsCollapsed ? (
+                        <>
+                          <span>Show</span>
+                          <ChevronDown className="w-3.5 h-3.5 text-gcal-textMuted" />
+                        </>
+                      ) : (
+                        <>
+                          <span>Minimize</span>
+                          <ChevronUp className="w-3.5 h-3.5 text-gcal-textMuted" />
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  {!suggestionsCollapsed &&
+                    renderSuggestionsList(sortedSuggestions, {
+                      showRoomName: true,
+                    })}
+                </div>
+              )}
+
               {/* Join or Create Room Card */}
               <div className="p-3.5 sm:p-4 rounded-2xl bg-gcal-surfaceAlt/70 border border-gcal-borderLight space-y-3">
                 <div
@@ -1819,6 +2182,12 @@ export function RoomsModal({
                             <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-semibold">
                               {room.pendingRequestCount} join request
                               {room.pendingRequestCount === 1 ? '' : 's'}
+                            </span>
+                          )}
+                          {(suggestionCountByRoomId.get(room.id) ?? 0) > 0 && (
+                            <span className="px-2 py-0.5 rounded-full bg-gcal-blueTint text-gcal-blue text-[10px] font-semibold">
+                              {suggestionCountByRoomId.get(room.id)} suggestion
+                              {suggestionCountByRoomId.get(room.id) === 1 ? '' : 's'}
                             </span>
                           )}
                         </div>

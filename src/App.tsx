@@ -2623,6 +2623,7 @@ export function App() {
         initialRoomId={roomsInitialRoomId}
         rooms={roomsHook.rooms}
         pendingRooms={roomsHook.pendingRooms}
+        suggestions={roomsHook.suggestions}
         localSubjects={subjects}
         localStatuses={statuses}
         slotTypes={slotTypes}
@@ -2639,6 +2640,16 @@ export function App() {
         }}
         onOpenSlotTypesSettings={() => setManageState({ open: true, tab: 'slots' })}
         onRefresh={roomsHook.refreshRooms}
+        onAcceptSuggestion={handleAcceptSuggestionAction}
+        onRejectSuggestion={handleRejectSuggestionAction}
+        onApplySuggestionUpdate={handleApplySuggestionUpdateAction}
+        onDismissSuggestionUpdate={handleDismissSuggestionUpdateAction}
+        onJumpToSuggestionDate={(dateStr) => {
+          setRoomsOpen(false);
+          setRoomsInitialRoomId(null);
+          setAnchorDate(parseLocalDate(dateStr));
+          handleChangeView('grid');
+        }}
         onCreateRoom={roomsHook.createRoom}
         onJoinRoom={roomsHook.joinRoom}
         onFetchRoomDetail={roomsHook.fetchRoomDetail}
