@@ -57,12 +57,26 @@ function sanitizeContext(rawContext: unknown): string | null {
     : serialized.slice(0, MAX_CONTEXT_LENGTH);
 }
 
+const DISCORD_WEBHOOK_HOSTS = new Set(['discord.com', 'discordapp.com']);
+const DISCORD_WEBHOOK_PATH_RE = /^\/api\/webhooks\/\d+\/[A-Za-z0-9._-]+$/;
+
 function getValidDiscordWebhookUrl(raw?: string): string | null {
   const trimmed = raw?.trim();
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return null;
+    if (!DISCORD_WEBHOOK_HOSTS.has(parsed.hostname)) return null;
+    if (parsed.port || parsed.username || parsed.password) return null;
+    if (!DISCORD_WEBHOOK_PATH_RE.test(parsed.pathname)) return null;
+    if (parsed.hash) return null;
+    let hasInvalidParam = false;
+    parsed.searchParams.forEach((value, key) => {
+      if (key !== 'thread_id' || !/^\d+$/.test(value)) {
+        hasInvalidParam = true;
+      }
+    });
+    if (hasInvalidParam) return null;
     return parsed.toString();
   } catch {
     return null;
@@ -109,6 +123,7 @@ async function sendDiscordFeedbackPing(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        allowed_mentions: { parse: [] },
         embeds: [
           {
             title: meta.label,

@@ -329,10 +329,49 @@ describe('POST /api/feedback', () => {
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('https://discord.com/api/webhooks/123/abc');
     const webhookBody = JSON.parse(String(init.body)) as {
+      allowed_mentions?: { parse: string[] };
       embeds: Array<{ title: string; description: string }>;
     };
+    expect(webhookBody.allowed_mentions).toEqual({ parse: [] });
     expect(webhookBody.embeds[0].title).toBe('Feature Idea');
     expect(webhookBody.embeds[0].description).toBe('Please add dark mode contrast presets.');
+  });
+
+  it('ignores non-Discord or malformed webhook URLs without calling fetch', async () => {
+    const invalidUrls = [
+      'http://discord.com/api/webhooks/123/abc',
+      'https://evil.example/api/webhooks/123/abc',
+      'https://discord.com/api/v10/users/@me',
+      'https://user:pass@discord.com/api/webhooks/123/abc',
+      'https://discord.com:8443/api/webhooks/123/abc',
+      'https://discord.com/api/webhooks/123/abc?redirect=https://evil.example',
+    ];
+
+    for (const badUrl of invalidUrls) {
+      const db = createMockFeedbackD1();
+      db.seedUser({ id: 'u1', username: 'kishor', displayName: 'Kishor' });
+      const cookie = await createAuthCookie(db);
+
+      const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const res = await handleFeedbackRequest(
+        new Request('https://example.workers.dev/api/feedback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie },
+          body: JSON.stringify({ category: 'bug', message: 'Check webhook guard' }),
+        }),
+        {
+          DB: db,
+          AUTH_SECRET: TEST_SECRET,
+          DISCORD_FEEDBACK_WEBHOOK: badUrl,
+        }
+      );
+
+      expect(res.status).toBe(201);
+      expect(await res.json()).toMatchObject({ ok: true, discordNotified: false });
+      expect(fetchMock).not.toHaveBeenCalled();
+    }
   });
 
   it('still succeeds with 201 if the Discord webhook fails', async () => {
