@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@floating-ui/react": "^0.26.28",
+    "@mdi/js": "^7.4.47",
     "dexie": "^4.0.10",
     "dexie-react-hooks": "^1.1.7",
     "lucide-react": "^0.468.0",

@@ -5,6 +5,8 @@ const CREATE_ROOMS_TABLE_SQL = `
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     description TEXT,
+    icon TEXT,
+    icon_color TEXT,
     code TEXT UNIQUE NOT NULL,
     creator_id TEXT NOT NULL,
     created_at TEXT NOT NULL,
@@ -109,7 +111,8 @@ export async function ensureRoomsTables(db: D1DatabaseLike): Promise<void> {
       db.prepare(CREATE_ROOM_SUGGESTIONS_TABLE_SQL).run(),
     ]);
 
-    const [prefCols, inhCols] = await Promise.all([
+    const [roomCols, prefCols, inhCols] = await Promise.all([
+      queryAll<{ name?: string }>(db.prepare('PRAGMA table_info(rooms)')),
       queryAll<{ name?: string }>(
         db.prepare('PRAGMA table_info(room_member_preferences)')
       ),
@@ -119,6 +122,14 @@ export async function ensureRoomsTables(db: D1DatabaseLike): Promise<void> {
     ]);
 
     const migrations: Promise<unknown>[] = [];
+    if (roomCols.length > 0 && !roomCols.some((c) => c.name === 'icon')) {
+      migrations.push(db.prepare('ALTER TABLE rooms ADD COLUMN icon TEXT').run());
+    }
+    if (roomCols.length > 0 && !roomCols.some((c) => c.name === 'icon_color')) {
+      migrations.push(
+        db.prepare('ALTER TABLE rooms ADD COLUMN icon_color TEXT').run()
+      );
+    }
     if (prefCols.length > 0 && !prefCols.some((c) => c.name === 'sessions_since_ms')) {
       migrations.push(
         db

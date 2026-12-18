@@ -520,16 +520,57 @@ export function useRooms({
   );
 
   const createRoom = useCallback(
-    async (name: string, description?: string): Promise<RoomSummary> => {
+    async (
+      name: string,
+      description?: string,
+      options?: { icon?: string | null; iconColor?: string | null }
+    ): Promise<RoomSummary> => {
       const res = await apiJson<{ room: RoomSummary }>('/api/rooms', {
         method: 'POST',
-        body: JSON.stringify({ name, description }),
+        body: JSON.stringify({
+          name,
+          description,
+          icon: options?.icon ?? null,
+          iconColor: options?.iconColor ?? null,
+        }),
       });
       setRooms((prev) => [res.room, ...prev.filter((r) => r.id !== res.room.id)]);
       scheduleBackgroundRefresh(50);
       return res.room;
     },
     [scheduleBackgroundRefresh]
+  );
+
+  const updateRoomAppearance = useCallback(
+    async (
+      roomId: string,
+      appearance: { icon: string | null; iconColor: string | null }
+    ): Promise<{ icon: string | null; iconColor: string | null }> => {
+      const res = await apiJson<{
+        icon: string | null;
+        iconColor: string | null;
+      }>(`/api/rooms/${encodeURIComponent(roomId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          icon: appearance.icon,
+          iconColor: appearance.iconColor,
+        }),
+      });
+      const nextIcon = res.icon ?? null;
+      const nextIconColor = res.iconColor ?? null;
+      setRooms((prev) =>
+        prev.map((r) =>
+          r.id === roomId ? { ...r, icon: nextIcon, iconColor: nextIconColor } : r
+        )
+      );
+      patchCachedRoomDetail(roomId, (prev) => ({
+        ...prev,
+        room: { ...prev.room, icon: nextIcon, iconColor: nextIconColor },
+      }));
+      scheduleBackgroundRefresh(50);
+      return { icon: nextIcon, iconColor: nextIconColor };
+    },
+    [patchCachedRoomDetail, scheduleBackgroundRefresh]
   );
 
   const joinRoom = useCallback(
@@ -1109,6 +1150,7 @@ export function useRooms({
     error,
     refreshRooms,
     createRoom,
+    updateRoomAppearance,
     joinRoom,
     fetchRoomDetail,
     getCachedRoomDetail,

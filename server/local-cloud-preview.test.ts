@@ -122,12 +122,18 @@ describe('local-cloud-preview Node 18 Worker & D1 shim', () => {
           Origin: baseUrl,
           Cookie: aliceCookie,
         },
-        body: JSON.stringify({ name: 'Sem 6 Preview' }),
+        body: JSON.stringify({
+          name: 'Sem 6 Preview',
+          icon: 'mdi:school',
+          iconColor: '#1a73e8',
+        }),
       });
       expect(createRoom.status).toBe(201);
       const { room } = (await createRoom.json()) as {
-        room: { id: string; code: string };
+        room: { id: string; code: string; icon?: string | null; iconColor?: string | null };
       };
+      expect(room.icon).toBe('mdi:school');
+      expect(room.iconColor).toBe('#1a73e8');
 
       // Bob joins with code
       const joinBob = await fetch(`${baseUrl}/api/rooms/join`, {
@@ -162,8 +168,11 @@ describe('local-cloud-preview Node 18 Worker & D1 shim', () => {
       });
       expect(detailRes.status).toBe(200);
       const detail = (await detailRes.json()) as {
+        room: { icon?: string | null; iconColor?: string | null };
         members: Array<{ user: { id: string }; subjects: Array<{ id: string; name: string }> }>;
       };
+      expect(detail.room.icon).toBe('mdi:school');
+      expect(detail.room.iconColor).toBe('#1a73e8');
       const aliceMember = detail.members.find((m) => m.subjects.length > 0)!;
       expect(aliceMember.subjects[0].name).toBe('DBMS');
 

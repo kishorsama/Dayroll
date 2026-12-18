@@ -58,6 +58,8 @@ import {
   parseLocalDate,
   parseTimeToMinutes,
 } from '../utils/time';
+import { RoomIconBadge } from './RoomIconBadge';
+import { RoomIconPicker, type RoomIconValue } from './RoomIconPicker';
 import { UserAvatar } from './UserAvatar';
 
 interface RoomsModalProps {
@@ -83,7 +85,15 @@ interface RoomsModalProps {
   onApplySuggestionUpdate: (suggestion: RoomSuggestion) => Promise<void>;
   onDismissSuggestionUpdate: (suggestion: RoomSuggestion) => Promise<void>;
   onJumpToSuggestionDate: (dateStr: string) => void;
-  onCreateRoom: (name: string, description?: string) => Promise<RoomSummary>;
+  onCreateRoom: (
+    name: string,
+    description?: string,
+    options?: { icon?: string | null; iconColor?: string | null }
+  ) => Promise<RoomSummary>;
+  onUpdateRoomAppearance?: (
+    roomId: string,
+    appearance: { icon: string | null; iconColor: string | null }
+  ) => Promise<{ icon: string | null; iconColor: string | null }>;
   onJoinRoom: (
     code: string
   ) => Promise<{ roomId: string; roomName: string; message?: string }>;
@@ -201,6 +211,7 @@ export function RoomsModal({
   onDismissSuggestionUpdate,
   onJumpToSuggestionDate,
   onCreateRoom,
+  onUpdateRoomAppearance,
   onJoinRoom,
   onFetchRoomDetail,
   onGetCachedRoomDetail,
@@ -222,6 +233,11 @@ export function RoomsModal({
   const [lobbyAction, setLobbyAction] = useState<'join' | 'create'>('join');
   const [createName, setCreateName] = useState('');
   const [createDesc, setCreateDesc] = useState('');
+  const [createAppearance, setCreateAppearance] = useState<RoomIconValue>({
+    icon: null,
+    iconColor: null,
+  });
+  const [updatingAppearance, setUpdatingAppearance] = useState(false);
   const [joinCode, setJoinCode] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -734,9 +750,13 @@ export function RoomsModal({
     }
     setActionBusy(true);
     try {
-      const created = await onCreateRoom(trimmed, createDesc.trim() || undefined);
+      const created = await onCreateRoom(trimmed, createDesc.trim() || undefined, {
+        icon: createAppearance.icon,
+        iconColor: createAppearance.iconColor,
+      });
       setCreateName('');
       setCreateDesc('');
+      setCreateAppearance({ icon: null, iconColor: null });
       setStatusMessage(
         `Created "${created.name}". Share code ${created.code ?? ''} with your classmates.`
       );
@@ -1076,7 +1096,15 @@ export function RoomsModal({
                 <ArrowLeft className="w-4 h-4" />
               </button>
             )}
-            <Users className="w-5 h-5 text-gcal-blue shrink-0" />
+            {selectedRoomId ? (
+              <RoomIconBadge
+                icon={detail?.room.icon ?? selectedRoomSummary?.icon}
+                iconColor={detail?.room.iconColor ?? selectedRoomSummary?.iconColor}
+                size="sm"
+              />
+            ) : (
+              <Users className="w-5 h-5 text-gcal-blue shrink-0" />
+            )}
             <div className="min-w-0">
               <h2
                 id="rooms-modal-title"
@@ -2252,6 +2280,65 @@ export function RoomsModal({
                 <div className="space-y-3">
                   {detail.room.role === 'creator' ? (
                     <>
+                      {onUpdateRoomAppearance && (
+                        <div className="p-4 rounded-2xl border border-gcal-borderLight bg-gcal-surface flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <RoomIconBadge
+                              icon={detail.room.icon}
+                              iconColor={detail.room.iconColor}
+                              size="md"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-[13px] font-medium text-gcal-text">
+                                Room symbol &amp; emoji
+                              </div>
+                              <div className="text-[11px] text-gcal-textSubtle">
+                                Choose a Material symbol, built-in emoji, and badge tint
+                                visible to all room members.
+                              </div>
+                            </div>
+                          </div>
+                          <RoomIconPicker
+                            variant="button"
+                            buttonLabel={updatingAppearance ? 'Saving...' : 'Change icon'}
+                            disabled={updatingAppearance}
+                            value={{
+                              icon: detail.room.icon ?? null,
+                              iconColor: detail.room.iconColor ?? null,
+                            }}
+                            onChange={async (next) => {
+                              const roomId = detail.room.id;
+                              setUpdatingAppearance(true);
+                              setLocalError(null);
+                              detailMutationSeqRef.current += 1;
+                              try {
+                                const saved = await onUpdateRoomAppearance(roomId, next);
+                                setDetail((prev) =>
+                                  prev && prev.room.id === roomId
+                                    ? {
+                                        ...prev,
+                                        room: {
+                                          ...prev.room,
+                                          icon: saved.icon,
+                                          iconColor: saved.iconColor,
+                                        },
+                                      }
+                                    : prev
+                                );
+                              } catch (err) {
+                                setLocalError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Failed to update room icon.'
+                                );
+                              } finally {
+                                setUpdatingAppearance(false);
+                              }
+                            }}
+                          />
+                        </div>
+                      )}
+
                       <div className="p-4 rounded-2xl border border-gcal-borderLight bg-gcal-surface flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div>
                           <div className="text-[13px] font-medium text-gcal-text">
@@ -2535,14 +2622,21 @@ export function RoomsModal({
                 ) : (
                   <form onSubmit={(e) => void handleCreateSubmit(e)} className="space-y-2.5">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-2">
-                      <input
-                        type="text"
-                        value={createName}
-                        onChange={(e) => setCreateName(e.target.value)}
-                        placeholder="Room / club name (e.g. Sem 6 CSE-A)"
-                        disabled={actionBusy}
-                        className="w-full h-11 sm:h-10 px-3.5 sm:px-3 rounded-xl border border-gcal-border bg-gcal-surface text-[14px] sm:text-[13px] placeholder:text-gcal-textSubtle text-gcal-text focus:outline-none focus:border-gcal-blue"
-                      />
+                      <div className="flex items-center gap-2">
+                        <RoomIconPicker
+                          value={createAppearance}
+                          onChange={setCreateAppearance}
+                          disabled={actionBusy}
+                        />
+                        <input
+                          type="text"
+                          value={createName}
+                          onChange={(e) => setCreateName(e.target.value)}
+                          placeholder="Room / club name (e.g. Sem 6 CSE-A)"
+                          disabled={actionBusy}
+                          className="min-w-0 flex-1 h-11 sm:h-10 px-3.5 sm:px-3 rounded-xl border border-gcal-border bg-gcal-surface text-[14px] sm:text-[13px] placeholder:text-gcal-textSubtle text-gcal-text focus:outline-none focus:border-gcal-blue"
+                        />
+                      </div>
                       <input
                         type="text"
                         value={createDesc}
@@ -2599,11 +2693,17 @@ export function RoomsModal({
                       }}
                       className="p-3.5 rounded-2xl border border-gcal-borderLight bg-gcal-surface hover:bg-gcal-hover/50 transition-colors cursor-pointer flex items-center justify-between gap-3"
                     >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[14px] font-medium text-gcal-text truncate">
-                            {room.name}
-                          </span>
+                      <div className="min-w-0 flex-1 flex items-center gap-3">
+                        <RoomIconBadge
+                          icon={room.icon}
+                          iconColor={room.iconColor}
+                          size="md"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[14px] font-medium text-gcal-text truncate">
+                              {room.name}
+                            </span>
                           {room.role === 'creator' && (
                             <span className="px-1.5 py-0.5 rounded bg-gcal-blueTint text-gcal-blue text-[10px] font-semibold">
                               Creator
@@ -2640,6 +2740,7 @@ export function RoomsModal({
                             </>
                           )}
                         </div>
+                        </div>
                       </div>
                       <span className="text-[12px] font-medium text-gcal-blue shrink-0">
                         Open →
@@ -2660,12 +2761,19 @@ export function RoomsModal({
                       key={room.id}
                       className="px-3.5 py-2.5 rounded-xl border border-gcal-borderLight bg-gcal-shell/60 flex items-center justify-between gap-2"
                     >
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-medium text-gcal-text truncate">
-                          {room.name}
-                        </div>
-                        <div className="text-[11px] text-gcal-textSubtle">
-                          Pending approval from room creator
+                      <div className="min-w-0 flex items-center gap-2.5">
+                        <RoomIconBadge
+                          icon={room.icon}
+                          iconColor={room.iconColor}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-medium text-gcal-text truncate">
+                            {room.name}
+                          </div>
+                          <div className="text-[11px] text-gcal-textSubtle">
+                            Pending approval from room creator
+                          </div>
                         </div>
                       </div>
                       <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 text-[11px] font-medium shrink-0">

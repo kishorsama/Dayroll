@@ -33,6 +33,8 @@ interface MockRoom {
   id: string;
   name: string;
   description: string | null;
+  icon: string | null;
+  icon_color: string | null;
   code: string;
   creator_id: string;
   created_at: string;
@@ -430,8 +432,27 @@ function createMockRoomsD1(): D1DatabaseLike & {
         return { success: true };
       }
       if (query.includes('INSERT INTO rooms')) {
-        const [id, name, description, code, creatorId, createdAt, updatedAt] =
-          bound as [string, string, string | null, string, string, string, string];
+        const [
+          id,
+          name,
+          description,
+          icon,
+          iconColor,
+          code,
+          creatorId,
+          createdAt,
+          updatedAt,
+        ] = bound as [
+          string,
+          string,
+          string | null,
+          string | null,
+          string | null,
+          string,
+          string,
+          string,
+          string,
+        ];
         for (const r of rooms.values()) {
           if (r.code === code) throw new Error('UNIQUE constraint failed: rooms.code');
         }
@@ -439,11 +460,28 @@ function createMockRoomsD1(): D1DatabaseLike & {
           id,
           name,
           description,
+          icon: icon ?? null,
+          icon_color: iconColor ?? null,
           code,
           creator_id: creatorId,
           created_at: createdAt,
           updated_at: updatedAt,
         });
+        return { success: true };
+      }
+      if (query.includes('UPDATE rooms SET icon = ?')) {
+        const [icon, iconColor, updatedAt, roomId] = bound as [
+          string | null,
+          string | null,
+          string,
+          string,
+        ];
+        const r = rooms.get(roomId);
+        if (r) {
+          r.icon = icon ?? null;
+          r.icon_color = iconColor ?? null;
+          r.updated_at = updatedAt;
+        }
         return { success: true };
       }
       if (query.includes('UPDATE rooms SET code = ?')) {
@@ -1997,6 +2035,165 @@ describe('Cloudflare D1 /api/rooms handler', () => {
     };
     expect(listBody.rooms).toHaveLength(50);
     expect(listBody.rooms.find((r) => r.id === room.id)?.memberCount).toBe(2);
+  });
+
+  it('validates, stores, lists, and updates curated MDI symbols, emojis, and tint colors', async () => {
+    const db = createMockRoomsD1();
+    await ensureUsersTable(db);
+    db.seedUser('u1', 'alice', 'Alice');
+    db.seedUser('u2', 'bob', 'Bob');
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+    const cookieAlice = await makeCookie(db, 'u1', 'alice', 'Alice');
+    const cookieBob = await makeCookie(db, 'u2', 'bob', 'Bob');
+
+    // Rejects arbitrary uncurated keyboard emojis, unknown MDI names, and invalid colors
+    const badEmoji = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Bad Emoji', icon: 'emoji:🫠' }),
+      }),
+      env
+    );
+    expect(badEmoji.status).toBe(400);
+
+    const badMdi = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Bad MDI', icon: 'mdi:not-a-real-icon' }),
+      }),
+      env
+    );
+    expect(badMdi.status).toBe(400);
+
+    const badColor = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Bad Color',
+          icon: 'mdi:school',
+          iconColor: 'red',
+        }),
+      }),
+      env
+    );
+    expect(badColor.status).toBe(400);
+
+    // Accepts curated MDI icon + 3-digit hex color (normalized to 6-digit lowercase)
+    const createMdiRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'CSE Coding Club',
+          icon: 'mdi:laptop',
+          iconColor: '#1A7',
+        }),
+      }),
+      env
+    );
+    expect(createMdiRes.status).toBe(201);
+    const { room: mdiRoom } = (await createMdiRes.json()) as {
+      room: { id: string; code: string; icon: string | null; iconColor: string | null };
+    };
+    expect(mdiRoom.icon).toBe('mdi:laptop');
+    expect(mdiRoom.iconColor).toBe('#11aa77');
+
+    // Accepts curated emoji icon
+    const createEmojiRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Music Room',
+          icon: 'emoji:🎸',
+        }),
+      }),
+      env
+    );
+    expect(createEmojiRes.status).toBe(201);
+    const { room: emojiRoom } = (await createEmojiRes.json()) as {
+      room: { id: string; icon: string | null; iconColor: string | null };
+    };
+    expect(emojiRoom.icon).toBe('emoji:🎸');
+    expect(emojiRoom.iconColor).toBeNull();
+
+    // Bob joins and Alice accepts so Bob can view room detail and attempt PATCH
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/join`, {
+        method: 'POST',
+        headers: { Cookie: cookieBob, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: mdiRoom.code }),
+      }),
+      env
+    );
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${mdiRoom.id}/requests/u2`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'accept' }),
+      }),
+      env
+    );
+
+    // Non-creator cannot PATCH room icon
+    const nonCreatorPatch = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${mdiRoom.id}`, {
+        method: 'PATCH',
+        headers: { Cookie: cookieBob, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ icon: 'emoji:🔥' }),
+      }),
+      env
+    );
+    expect(nonCreatorPatch.status).toBe(403);
+
+    // Creator can update room icon and color via PATCH
+    const creatorPatch = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${mdiRoom.id}`, {
+        method: 'PATCH',
+        headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ icon: 'emoji:🚀', iconColor: '#5e35b1' }),
+      }),
+      env
+    );
+    expect(creatorPatch.status).toBe(200);
+    const patchBody = (await creatorPatch.json()) as {
+      ok: boolean;
+      icon: string | null;
+      iconColor: string | null;
+    };
+    expect(patchBody).toEqual({
+      ok: true,
+      icon: 'emoji:🚀',
+      iconColor: '#5e35b1',
+    });
+
+    // GET /api/rooms and GET /api/rooms/:id reflect updated icon & color
+    const detailRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${mdiRoom.id}`, {
+        headers: { Cookie: cookieBob },
+      }),
+      env
+    );
+    expect(detailRes.status).toBe(200);
+    const detailBody = (await detailRes.json()) as {
+      room: { icon: string | null; iconColor: string | null };
+    };
+    expect(detailBody.room.icon).toBe('emoji:🚀');
+    expect(detailBody.room.iconColor).toBe('#5e35b1');
+
+    const listRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms`, { headers: { Cookie: cookieAlice } }),
+      env
+    );
+    const listBody = (await listRes.json()) as {
+      rooms: Array<{ id: string; icon: string | null; iconColor: string | null }>;
+    };
+    expect(listBody.rooms.find((r) => r.id === mdiRoom.id)?.icon).toBe('emoji:🚀');
+    expect(listBody.rooms.find((r) => r.id === emojiRoom.id)?.icon).toBe('emoji:🎸');
   });
 });
 

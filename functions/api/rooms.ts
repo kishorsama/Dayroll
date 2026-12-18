@@ -1,4 +1,8 @@
 import { isValidHexColor } from '../../shared/backupPayload.mjs';
+import {
+  normalizeRoomIconColorInput,
+  normalizeRoomIconInput,
+} from '../../shared/roomIcons.mjs';
 import type {
   RoomDetail,
   RoomJoinRequest,
@@ -61,6 +65,8 @@ interface RoomRow {
   id: string;
   name: string;
   description: string | null;
+  icon?: string | null;
+  icon_color?: string | null;
   code: string;
   creator_id: string;
   created_at: string;
@@ -452,7 +458,7 @@ async function handleListRooms(db: D1DatabaseLike, user: AuthUser): Promise<Resp
   const memberRows = await queryAll<RoomMemberListRow>(
     db
       .prepare(
-        `SELECT r.id, r.name, r.description, r.code, r.creator_id, r.created_at, r.updated_at,
+        `SELECT r.id, r.name, r.description, r.icon, r.icon_color, r.code, r.creator_id, r.created_at, r.updated_at,
                 m.role, m.status AS membership_status, m.onboarding_completed, m.joined_at
          FROM room_members m
          JOIN rooms r ON r.id = m.room_id
@@ -509,6 +515,8 @@ async function handleListRooms(db: D1DatabaseLike, user: AuthUser): Promise<Resp
           id: row.id,
           name: row.name,
           description: row.description ?? null,
+          icon: row.icon ?? null,
+          iconColor: row.icon_color ?? null,
           code: isAccepted ? formatRoomCode(row.code) : null,
           creatorId: row.creator_id,
           role: (row.role === 'creator' ? 'creator' : 'member') as 'creator' | 'member',
@@ -573,6 +581,17 @@ async function handleCreateRoom(
   const rawDesc = typeof body.description === 'string' ? body.description.trim() : '';
   const description = rawDesc ? rawDesc.slice(0, 200) : null;
 
+  const iconCheck = normalizeRoomIconInput(body.icon);
+  if (!iconCheck.ok) {
+    return jsonResponse({ error: iconCheck.error }, 400);
+  }
+  const colorCheck = normalizeRoomIconColorInput(body.iconColor);
+  if (!colorCheck.ok) {
+    return jsonResponse({ error: colorCheck.error }, 400);
+  }
+  const roomIcon = iconCheck.value;
+  const roomIconColor = colorCheck.value;
+
   if ((await countUserRooms(db, user.id)) >= MAX_ROOMS_PER_USER) {
     return jsonResponse(
       { error: `Room limit reached (maximum ${MAX_ROOMS_PER_USER} rooms per account).` },
@@ -589,10 +608,20 @@ async function handleCreateRoom(
       await runBatch(db, [
         db
           .prepare(
-            `INSERT INTO rooms (id, name, description, code, creator_id, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`
+            `INSERT INTO rooms (id, name, description, icon, icon_color, code, creator_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
-          .bind(roomId, rawName, description, code, user.id, nowIso, nowIso),
+          .bind(
+            roomId,
+            rawName,
+            description,
+            roomIcon,
+            roomIconColor,
+            code,
+            user.id,
+            nowIso,
+            nowIso
+          ),
         db
           .prepare(
             `INSERT INTO room_members (room_id, user_id, role, status, onboarding_completed, joined_at, accepted_at)
@@ -605,6 +634,8 @@ async function handleCreateRoom(
         id: roomId,
         name: rawName,
         description,
+        icon: roomIcon,
+        iconColor: roomIconColor,
         code: formatRoomCode(code),
         creatorId: user.id,
         role: 'creator',
@@ -660,7 +691,7 @@ async function handleJoinRoom(
 
   const room = await db
     .prepare(
-      `SELECT id, name, description, code, creator_id, created_at, updated_at
+      `SELECT id, name, description, icon, icon_color, code, creator_id, created_at, updated_at
        FROM rooms WHERE code = ?`
     )
     .bind(normalizedCode)
@@ -739,7 +770,7 @@ async function getAcceptedRoomOrError(
   const [room, membership] = await Promise.all([
     db
       .prepare(
-        'SELECT id, name, description, code, creator_id, created_at, updated_at FROM rooms WHERE id = ?'
+        'SELECT id, name, description, icon, icon_color, code, creator_id, created_at, updated_at FROM rooms WHERE id = ?'
       )
       .bind(roomId)
       .first<RoomRow>(),
@@ -910,6 +941,8 @@ async function handleGetRoomDetail(
       id: room.id,
       name: room.name,
       description: room.description ?? null,
+      icon: room.icon ?? null,
+      iconColor: room.icon_color ?? null,
       code: formatRoomCode(room.code),
       creatorId: room.creator_id,
       role: membership.role === 'creator' ? 'creator' : 'member',
@@ -1090,6 +1123,72 @@ async function handleDeleteRoom(
   ]);
 
   return jsonResponse({ ok: true });
+}
+
+async function handleUpdateRoom(
+  request: Request,
+  db: D1DatabaseLike,
+  roomId: string,
+  user: AuthUser
+): Promise<Response> {
+  const [access, bodyRes] = await Promise.all([
+    getAcceptedRoomOrError(db, roomId, user.id),
+    readRoomJsonBody(request),
+  ]);
+  if (access instanceof Response) return access;
+  if (access.room.creator_id !== user.id) {
+    return jsonResponse(
+      { error: 'Only the room creator can update room appearance.' },
+      403
+    );
+  }
+
+  if (bodyRes.unsupportedMedia) {
+    return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
+  }
+  if (bodyRes.tooLarge) {
+    return jsonResponse({ error: 'Request body too large.' }, 413);
+  }
+  const body = bodyRes.data;
+  if (!body) {
+    return jsonResponse({ error: 'Invalid JSON request body.' }, 400);
+  }
+
+  const hasIcon = Object.prototype.hasOwnProperty.call(body, 'icon');
+  const hasColor = Object.prototype.hasOwnProperty.call(body, 'iconColor');
+  if (!hasIcon && !hasColor) {
+    return jsonResponse({ error: 'Provide icon or iconColor to update.' }, 400);
+  }
+
+  let nextIcon = access.room.icon ?? null;
+  if (hasIcon) {
+    const iconCheck = normalizeRoomIconInput(body.icon);
+    if (!iconCheck.ok) {
+      return jsonResponse({ error: iconCheck.error }, 400);
+    }
+    nextIcon = iconCheck.value;
+  }
+
+  let nextIconColor = access.room.icon_color ?? null;
+  if (hasColor) {
+    const colorCheck = normalizeRoomIconColorInput(body.iconColor);
+    if (!colorCheck.ok) {
+      return jsonResponse({ error: colorCheck.error }, 400);
+    }
+    nextIconColor = colorCheck.value;
+  }
+
+  const nowIso = new Date().toISOString();
+  await db
+    .prepare('UPDATE rooms SET icon = ?, icon_color = ?, updated_at = ? WHERE id = ?')
+    .bind(nextIcon, nextIconColor, nowIso, roomId)
+    .run();
+
+  return jsonResponse({
+    ok: true,
+    icon: nextIcon,
+    iconColor: nextIconColor,
+  });
 }
 
 async function handleSaveInheritances(
@@ -1463,7 +1562,7 @@ async function handleGetFeed(db: D1DatabaseLike, user: AuthUser): Promise<Respon
   const roomMemberships = await queryAll<RoomMemberListRow>(
     db
       .prepare(
-        `SELECT r.id, r.name, r.description, r.code, r.creator_id, r.created_at, r.updated_at,
+        `SELECT r.id, r.name, r.description, r.icon, r.icon_color, r.code, r.creator_id, r.created_at, r.updated_at,
                 m.role, m.status AS membership_status, m.onboarding_completed, m.joined_at
          FROM room_members m
          JOIN rooms r ON r.id = m.room_id
@@ -2053,6 +2152,9 @@ export async function handleRoomsRequest(
     if (!roomId) return finish(jsonResponse({ error: 'Invalid room ID.' }, 400));
     if (method === 'GET') {
       return finish(await handleGetRoomDetail(env.DB, roomId, user));
+    }
+    if (method === 'PATCH') {
+      return finish(await handleUpdateRoom(request, env.DB, roomId, user));
     }
     if (method === 'DELETE') {
       return finish(await handleDeleteRoom(env.DB, roomId, user));

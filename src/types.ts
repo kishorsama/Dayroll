@@ -126,6 +126,8 @@ export interface RoomSummary {
   id: string;
   name: string;
   description: string | null;
+  icon?: string | null;
+  iconColor?: string | null;
   code: string | null;
   creatorId: string;
   role: RoomRole;

@@ -672,11 +672,41 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
     }
 
     if (sql.startsWith('INSERT INTO rooms')) {
-      const [id, name, description, code, creator_id, created_at, updated_at] = bound;
+      const [
+        id,
+        name,
+        description,
+        icon,
+        icon_color,
+        code,
+        creator_id,
+        created_at,
+        updated_at,
+      ] = bound;
       if (state.rooms.some((r) => r.code === code)) {
         throw new Error('UNIQUE constraint failed: rooms.code');
       }
-      state.rooms.push({ id, name, description, code, creator_id, created_at, updated_at });
+      state.rooms.push({
+        id,
+        name,
+        description,
+        icon: icon ?? null,
+        icon_color: icon_color ?? null,
+        code,
+        creator_id,
+        created_at,
+        updated_at,
+      });
+      return { success: true, mutated: true };
+    }
+    if (sql.startsWith('UPDATE rooms SET icon = ?')) {
+      const [icon, icon_color, updated_at, roomId] = bound;
+      const r = state.rooms.find((rm) => rm.id === roomId);
+      if (r) {
+        r.icon = icon ?? null;
+        r.icon_color = icon_color ?? null;
+        r.updated_at = updated_at;
+      }
       return { success: true, mutated: true };
     }
     if (sql.startsWith('UPDATE rooms SET code = ?')) {

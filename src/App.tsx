@@ -2744,6 +2744,7 @@ export function App() {
           handleChangeView('grid');
         }}
         onCreateRoom={roomsHook.createRoom}
+        onUpdateRoomAppearance={roomsHook.updateRoomAppearance}
         onJoinRoom={roomsHook.joinRoom}
         onFetchRoomDetail={roomsHook.fetchRoomDetail}
         onGetCachedRoomDetail={roomsHook.getCachedRoomDetail}
