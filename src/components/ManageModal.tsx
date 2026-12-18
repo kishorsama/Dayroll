@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
   Calendar,
   Check,
   Download,
@@ -18,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { handleInternalLinkClick } from '../utils/appRoute';
+import { computeEdgeAutoScrollDelta } from '../utils/pointerDrag';
 import { usePwaInstall } from '../utils/pwaInstall';
 import type {
   AppSettings,
@@ -153,6 +152,11 @@ export function ManageModal({
   const [statusError, setStatusError] = useState('');
   const [draggedStatusId, setDraggedStatusId] = useState<string | null>(null);
   const [dragOverStatusId, setDragOverStatusId] = useState<string | null>(null);
+  const modalBodyRef = useRef<HTMLDivElement>(null);
+  const statusRowRefs = useRef(new Map<string, HTMLDivElement>());
+  const statusesRef = useRef(statuses);
+  statusesRef.current = statuses;
+  const statusDragCleanupRef = useRef<(() => void) | null>(null);
 
   // Subject form state
   const [newSubj, setNewSubj] = useState('');
@@ -194,11 +198,14 @@ export function ManageModal({
       }
       setHighlightedSubjId(focusSubjectId ?? null);
     } else {
+      statusDragCleanupRef.current?.();
       setHighlightedSubjId(null);
       setDraggedStatusId(null);
       setDragOverStatusId(null);
     }
   }, [open, initialTab, activeSemesterId, focusSubjectId]);
+
+  useEffect(() => () => statusDragCleanupRef.current?.(), []);
 
   useEffect(() => {
     if (!open || tab !== 'subjects' || !highlightedSubjId) return;
@@ -375,7 +382,10 @@ export function ManageModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto gcal-scroll p-4 sm:p-5 space-y-5">
+        <div
+          ref={modalBodyRef}
+          className="flex-1 overflow-y-auto gcal-scroll p-4 sm:p-5 space-y-5"
+        >
           {/* SLOT TYPES TAB */}
           {tab === 'slots' && (
             <>
@@ -614,7 +624,7 @@ export function ManageModal({
               <div className="space-y-2">
                 {statuses.length > 1 && (
                   <p className="text-[11px] text-gcal-textSubtle px-0.5">
-                    Drag or use arrows to reorder — this controls the order in the sidebar and session popover.
+                    Drag the 6-dot handle to reorder — this controls the order in the sidebar and session popover.
                   </p>
                 )}
                 {statuses.length === 0 ? (
@@ -636,65 +646,209 @@ export function ManageModal({
                 ) : (
                   statuses.map((st, idx) => {
                     const isDragging = draggedStatusId === st.id;
+                    const draggedIdx = draggedStatusId
+                      ? statuses.findIndex((s) => s.id === draggedStatusId)
+                      : -1;
                     const isDragTarget =
                       dragOverStatusId === st.id &&
                       draggedStatusId !== null &&
                       draggedStatusId !== st.id;
                     const moveStatus = (fromIndex: number, toIndex: number) => {
-                      const nextIds = reorderStatusIds(statuses, fromIndex, toIndex);
+                      const nextIds = reorderStatusIds(statusesRef.current, fromIndex, toIndex);
                       if (nextIds) {
                         void onReorderStatuses(nextIds);
                       }
                     };
+
+                    const findTargetStatusId = (clientY: number): string => {
+                      const list = statusesRef.current;
+                      let closestId = st.id;
+                      let closestDist = Infinity;
+                      for (const item of list) {
+                        const rowEl = statusRowRefs.current.get(item.id);
+                        if (!rowEl) continue;
+                        const rect = rowEl.getBoundingClientRect();
+                        if (clientY >= rect.top && clientY <= rect.bottom) {
+                          return item.id;
+                        }
+                        const midY = rect.top + rect.height / 2;
+                        const dist = Math.abs(clientY - midY);
+                        if (dist < closestDist) {
+                          closestDist = dist;
+                          closestId = item.id;
+                        }
+                      }
+                      return closestId;
+                    };
+
+                    const handleStartStatusDrag = (
+                      e: React.PointerEvent<HTMLButtonElement>
+                    ) => {
+                      if (statuses.length <= 1) return;
+                      if (e.pointerType === 'mouse' && e.button !== 0) return;
+                      if (e.isPrimary === false) return;
+                      e.preventDefault();
+                      statusDragCleanupRef.current?.();
+
+                      const pointerId = e.pointerId;
+                      let latestClientX = e.clientX;
+                      let latestClientY = e.clientY;
+                      let currentOverId = st.id;
+                      let rafId: number | null = null;
+                      let cleaned = false;
+
+                      try {
+                        e.currentTarget.setPointerCapture(pointerId);
+                      } catch {
+                        // ignore if unsupported in environment
+                      }
+
+                      setDraggedStatusId(st.id);
+                      setDragOverStatusId(st.id);
+                      document.body.style.cursor = 'grabbing';
+
+                      const stopAutoScroll = () => {
+                        if (rafId !== null) {
+                          window.cancelAnimationFrame(rafId);
+                          rafId = null;
+                        }
+                      };
+
+                      const cleanup = () => {
+                        if (cleaned) return;
+                        cleaned = true;
+                        stopAutoScroll();
+                        window.removeEventListener('pointermove', onPointerMove);
+                        window.removeEventListener('pointerup', onPointerUp);
+                        window.removeEventListener('pointercancel', onPointerCancel);
+                        window.removeEventListener('keydown', onKeyDown);
+                        document.body.style.cursor = '';
+                        if (statusDragCleanupRef.current === cleanup) {
+                          statusDragCleanupRef.current = null;
+                        }
+                      };
+
+                      const stepAutoScroll = () => {
+                        rafId = null;
+                        if (cleaned) return;
+                        const scroller = modalBodyRef.current;
+                        if (!scroller) return;
+                        const { dy } = computeEdgeAutoScrollDelta({
+                          clientX: latestClientX,
+                          clientY: latestClientY,
+                          containerRect: scroller.getBoundingClientRect(),
+                        });
+                        if (dy === 0) return;
+                        const prevTop = scroller.scrollTop;
+                        scroller.scrollTop += dy;
+                        if (scroller.scrollTop !== prevTop) {
+                          const nextOver = findTargetStatusId(latestClientY);
+                          if (nextOver !== currentOverId) {
+                            currentOverId = nextOver;
+                            setDragOverStatusId(nextOver);
+                          }
+                          rafId = window.requestAnimationFrame(stepAutoScroll);
+                        }
+                      };
+
+                      const onPointerMove = (ev: PointerEvent) => {
+                        if (ev.pointerId !== pointerId) return;
+                        latestClientX = ev.clientX;
+                        latestClientY = ev.clientY;
+                        const nextOver = findTargetStatusId(ev.clientY);
+                        if (nextOver !== currentOverId) {
+                          currentOverId = nextOver;
+                          setDragOverStatusId(nextOver);
+                        }
+                        if (rafId === null && modalBodyRef.current) {
+                          const { dy } = computeEdgeAutoScrollDelta({
+                            clientX: ev.clientX,
+                            clientY: ev.clientY,
+                            containerRect: modalBodyRef.current.getBoundingClientRect(),
+                          });
+                          if (dy !== 0) {
+                            rafId = window.requestAnimationFrame(stepAutoScroll);
+                          }
+                        }
+                      };
+
+                      const onPointerUp = (ev: PointerEvent) => {
+                        if (ev.pointerId !== pointerId) return;
+                        const targetId = findTargetStatusId(ev.clientY);
+                        cleanup();
+                        const list = statusesRef.current;
+                        const fromIdx = list.findIndex((s) => s.id === st.id);
+                        const toIdx = list.findIndex((s) => s.id === targetId);
+                        setDraggedStatusId(null);
+                        setDragOverStatusId(null);
+                        if (fromIdx !== -1 && toIdx !== -1 && fromIdx !== toIdx) {
+                          moveStatus(fromIdx, toIdx);
+                        }
+                      };
+
+                      const onPointerCancel = (ev: PointerEvent) => {
+                        if (ev.pointerId !== pointerId) return;
+                        cleanup();
+                        setDraggedStatusId(null);
+                        setDragOverStatusId(null);
+                      };
+
+                      const onKeyDown = (ev: KeyboardEvent) => {
+                        if (ev.key === 'Escape') {
+                          cleanup();
+                          setDraggedStatusId(null);
+                          setDragOverStatusId(null);
+                        }
+                      };
+
+                      statusDragCleanupRef.current = cleanup;
+                      window.addEventListener('pointermove', onPointerMove);
+                      window.addEventListener('pointerup', onPointerUp);
+                      window.addEventListener('pointercancel', onPointerCancel);
+                      window.addEventListener('keydown', onKeyDown);
+                    };
+
                     return (
                       <div
                         key={st.id}
-                        draggable={statuses.length > 1}
-                        onDragStart={(e) => {
-                          setDraggedStatusId(st.id);
-                          e.dataTransfer.effectAllowed = 'move';
-                          e.dataTransfer.setData('text/plain', st.id);
-                        }}
-                        onDragOver={(e) => {
-                          if (!draggedStatusId) return;
-                          e.preventDefault();
-                          e.dataTransfer.dropEffect = 'move';
-                          if (dragOverStatusId !== st.id) {
-                            setDragOverStatusId(st.id);
+                        ref={(el) => {
+                          if (el) {
+                            statusRowRefs.current.set(st.id, el);
+                          } else {
+                            statusRowRefs.current.delete(st.id);
                           }
                         }}
-                        onDragLeave={() => {
-                          if (dragOverStatusId === st.id) {
-                            setDragOverStatusId(null);
-                          }
-                        }}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          const fromId =
-                            draggedStatusId || e.dataTransfer.getData('text/plain');
-                          const fromIdx = statuses.findIndex((s) => s.id === fromId);
-                          setDraggedStatusId(null);
-                          setDragOverStatusId(null);
-                          if (fromIdx !== -1 && fromIdx !== idx) {
-                            moveStatus(fromIdx, idx);
-                          }
-                        }}
-                        onDragEnd={() => {
-                          setDraggedStatusId(null);
-                          setDragOverStatusId(null);
-                        }}
-                        className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 rounded-xl border transition-all ${
+                        className={`flex items-center justify-between gap-2.5 sm:gap-3 px-3 sm:px-4 py-2.5 rounded-xl border transition-all select-none ${
                           isDragTarget
-                            ? 'border-gcal-blue ring-2 ring-gcal-blue/40 bg-gcal-blueTint/15'
+                            ? draggedIdx !== -1 && idx < draggedIdx
+                              ? 'border-t-2 border-t-gcal-blue border-gcal-blue/60 ring-2 ring-gcal-blue/30 bg-gcal-blueTint/15'
+                              : 'border-b-2 border-b-gcal-blue border-gcal-blue/60 ring-2 ring-gcal-blue/30 bg-gcal-blueTint/15'
                             : 'border-gcal-borderLight bg-gcal-surface'
-                        } ${isDragging ? 'opacity-50' : ''}`}
+                        } ${isDragging ? 'opacity-50 scale-[0.99]' : ''}`}
                       >
-                        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
                           {statuses.length > 1 && (
-                            <GripVertical
-                              className="w-4 h-4 text-gcal-textSubtle shrink-0 cursor-grab active:cursor-grabbing"
-                              aria-hidden="true"
-                            />
+                            <button
+                              type="button"
+                              onPointerDown={handleStartStatusDrag}
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowUp' && idx > 0) {
+                                  e.preventDefault();
+                                  moveStatus(idx, idx - 1);
+                                } else if (
+                                  e.key === 'ArrowDown' &&
+                                  idx < statuses.length - 1
+                                ) {
+                                  e.preventDefault();
+                                  moveStatus(idx, idx + 1);
+                                }
+                              }}
+                              title="Drag to reorder (or use Arrow Up/Down keys)"
+                              aria-label={`Reorder ${st.label}`}
+                              className="w-7 h-8 -ml-1 rounded-lg flex items-center justify-center text-gcal-textSubtle hover:text-gcal-text hover:bg-gcal-hover shrink-0 touch-none cursor-grab active:cursor-grabbing"
+                            >
+                              <GripVertical className="w-4 h-4" aria-hidden="true" />
+                            </button>
                           )}
                           <span
                             className="px-2.5 py-1 rounded-md text-[12px] font-semibold shrink-0"
@@ -706,39 +860,15 @@ export function ManageModal({
                             {st.label}
                           </span>
                           <div className="min-w-0">
-                            <div className="text-[13px] font-medium text-gcal-text">
+                            <div className="text-[13px] font-medium text-gcal-text truncate">
                               {CATEGORY_META[st.category].label}
                             </div>
-                            <div className="text-[11px] text-gcal-textSubtle">
+                            <div className="text-[11px] text-gcal-textSubtle line-clamp-2">
                               {CATEGORY_META[st.category].shortDesc}
                             </div>
                           </div>
                         </div>
-                        <div className="flex items-center gap-1 shrink-0 self-end sm:self-auto">
-                          {statuses.length > 1 && (
-                            <>
-                              <button
-                                type="button"
-                                disabled={idx === 0}
-                                onClick={() => moveStatus(idx, idx - 1)}
-                                title="Move up"
-                                aria-label={`Move ${st.label} up`}
-                                className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover disabled:opacity-30 disabled:pointer-events-none"
-                              >
-                                <ArrowUp className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={idx === statuses.length - 1}
-                                onClick={() => moveStatus(idx, idx + 1)}
-                                title="Move down"
-                                aria-label={`Move ${st.label} down`}
-                                className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover disabled:opacity-30 disabled:pointer-events-none"
-                              >
-                                <ArrowDown className="w-4 h-4" />
-                              </button>
-                            </>
-                          )}
+                        <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
                             onClick={() => {
