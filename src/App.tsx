@@ -2798,6 +2798,9 @@ export function App() {
         subjects={subjects}
         statuses={statuses}
         slotTypes={slotTypes}
+        semesters={semesters}
+        activeSemesterId={activeSemester?.id ?? null}
+        settings={settings}
         semestersCount={semesters.length}
         onClose={() => setBackupOpen(false)}
         onOpenSyncModal={() => {

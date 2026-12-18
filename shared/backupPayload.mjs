@@ -8,15 +8,15 @@ const VALID_FREQUENCIES = new Set(['DAILY', 'WEEKLY', 'MONTHLY']);
 const VALID_MONTHLY_MODES = new Set(['DAY_OF_MONTH', 'ORDINAL_WEEKDAY']);
 const VALID_END_TYPES = new Set(['NEVER', 'DATE', 'COUNT']);
 
-function isPlainObject(value) {
+export function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function isNonEmptyString(value, maxLen = 512) {
+export function isNonEmptyString(value, maxLen = 512) {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= maxLen;
 }
 
-function isOptionalStringOrNull(value, maxLen = 512) {
+export function isOptionalStringOrNull(value, maxLen = 512) {
   return value === undefined || value === null || (typeof value === 'string' && value.length <= maxLen);
 }
 
@@ -40,7 +40,7 @@ export function isValidTimeStr(value) {
   return typeof value === 'string' && /^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/.test(value);
 }
 
-function sanitizeRecurrenceRule(raw) {
+export function sanitizeRecurrenceRule(raw) {
   if (raw === undefined || raw === null) return raw === null ? null : undefined;
   if (!isPlainObject(raw)) return 'INVALID';
   if (!VALID_FREQUENCIES.has(raw.frequency) || !VALID_END_TYPES.has(raw.endType)) {

@@ -4,24 +4,33 @@ import { initAnalytics, trackPageView } from '../utils/analytics';
 import {
   APP_NAVIGATE_EVENT,
   buildRoomInvitePath,
+  buildSharePath,
   navigateApp,
   parseInviteCodeFromPath,
+  parseShareCodeFromPath,
   resolveAppRoute,
   type AppRoute,
 } from '../utils/appRoute';
 import { LegalPage } from './LegalPage';
 import { RoomInvitePage } from './RoomInvitePage';
+import { ShareSetupPage } from './ShareSetupPage';
 
 const POST_AUTH_INTENT_KEY = 'dayroll_post_auth_intent';
 
-function readRouteState(): { route: AppRoute; inviteCode: string | null } {
+function readRouteState(): {
+  route: AppRoute;
+  inviteCode: string | null;
+  shareCode: string | null;
+} {
   if (typeof window === 'undefined') {
-    return { route: 'app', inviteCode: null };
+    return { route: 'app', inviteCode: null, shareCode: null };
   }
   const route = resolveAppRoute(window.location.pathname);
   const inviteCode =
     route === 'invite' ? parseInviteCodeFromPath(window.location.pathname) : null;
-  return { route, inviteCode };
+  const shareCode =
+    route === 'share' ? parseShareCodeFromPath(window.location.pathname) : null;
+  return { route, inviteCode, shareCode };
 }
 
 const ROUTE_PAGE_META: Record<AppRoute, { path: string; title: string }> = {
@@ -29,16 +38,17 @@ const ROUTE_PAGE_META: Record<AppRoute, { path: string; title: string }> = {
   privacy: { path: '/privacy', title: 'Privacy Policy — Dayroll' },
   terms: { path: '/terms', title: 'Terms of Service — Dayroll' },
   invite: { path: '/invite', title: 'Room Invite — Dayroll' },
+  share: { path: '/share', title: 'Shared Setup — Dayroll' },
 };
 
 export function AppRouter() {
-  const [{ route, inviteCode }, setRouteState] = useState(readRouteState);
+  const [{ route, inviteCode, shareCode }, setRouteState] = useState(readRouteState);
 
   useEffect(() => {
     initAnalytics();
   }, []);
 
-  // Restore /invite/:code after Google OAuth redirects back to "/"
+  // Restore /invite/:code or /share/:code after Google OAuth redirects back to "/"
   useEffect(() => {
     if (typeof window === 'undefined' || route !== 'app') return;
     try {
@@ -48,6 +58,12 @@ export function AppRouter() {
         sessionStorage.removeItem(POST_AUTH_INTENT_KEY);
         if (code) {
           navigateApp(buildRoomInvitePath(code));
+        }
+      } else if (intent && intent.startsWith('share:')) {
+        const code = intent.slice('share:'.length).trim();
+        sessionStorage.removeItem(POST_AUTH_INTENT_KEY);
+        if (code) {
+          navigateApp(buildSharePath(code));
         }
       }
     } catch {
@@ -76,6 +92,10 @@ export function AppRouter() {
 
   if (route === 'invite' && inviteCode) {
     return <RoomInvitePage inviteCode={inviteCode} />;
+  }
+
+  if (route === 'share' && shareCode) {
+    return <ShareSetupPage shareCode={shareCode} />;
   }
 
   return <App />;

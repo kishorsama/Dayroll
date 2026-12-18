@@ -263,4 +263,118 @@ export interface SuggestionStack {
   items: RoomSuggestion[];
 }
 
+export type ShareTtlHours = 24 | 168 | 720;
+
+export interface ShareSubject {
+  id: string;
+  name: string;
+  color: string;
+  semester_id?: string | null;
+}
+
+export interface ShareStatus {
+  id: string;
+  label: string;
+  category: StatusCategory;
+  color: string;
+  sort_order?: number;
+}
+
+export interface ShareSlotType {
+  id: string;
+  name: string;
+  start_time: string;
+  end_time: string;
+  weighting_mode: WeightingMode;
+  default_duration_hours: number;
+}
+
+export interface ShareSemester {
+  id: string;
+  name: string;
+  start_date: string;
+  end_date: string;
+}
+
+export type ShareSettingsPatch = Partial<
+  Pick<
+    AppSettings,
+    | 'timeline_start_hour'
+    | 'timeline_end_hour'
+    | 'target_percentage'
+    | 'week_starts_on'
+    | 'active_semester_id'
+  >
+>;
+
+export interface ShareTimetableSession {
+  date: string;
+  start_time: string;
+  end_time: string;
+  subject_id: string;
+  slot_type_id?: string | null;
+  points: number;
+  recurrence_id?: string | null;
+}
+
+export interface ShareTimetable {
+  seriesMeta: Record<string, RecurrenceRule>;
+  sessions: ShareTimetableSession[];
+}
+
+export interface SharePayloadV1 {
+  version: 1;
+  title?: string;
+  description?: string;
+  subjects?: ShareSubject[];
+  statuses?: ShareStatus[];
+  slotTypes?: ShareSlotType[];
+  semesters?: ShareSemester[];
+  settings?: ShareSettingsPatch;
+  timetable?: ShareTimetable;
+}
+
+export interface SharePayloadCounts {
+  subjects: number;
+  statuses: number;
+  slotTypes: number;
+  semesters: number;
+  settings: number;
+  timetableSessions: number;
+  timetableSeries: number;
+}
+
+export interface ActiveShareSummary {
+  code: string;
+  title: string | null;
+  description: string | null;
+  createdAt: string;
+  expiresAt: string;
+  counts: SharePayloadCounts;
+  payload: SharePayloadV1;
+}
+
+export interface PublicSharePreview {
+  share: {
+    code: string;
+    title: string | null;
+    description: string | null;
+    createdAt: string;
+    expiresAt: string;
+    counts: SharePayloadCounts;
+    payload: SharePayloadV1;
+  };
+  sender: {
+    displayName: string;
+    username: string;
+    avatarUrl?: string | null;
+  };
+  viewer: {
+    authenticated: boolean;
+    googleEnabled: boolean;
+    isSelf: boolean;
+  };
+}
+
+
 

@@ -43,6 +43,7 @@ import type {
 } from '../types';
 import {
   formatStatusCategoryHint,
+  isPendingStatus,
   pickUniqueStatusLabel,
 } from '../utils/attendance';
 import { buildRoomInviteUrl, parseInviteCodeFromPath } from '../utils/appRoute';
@@ -402,7 +403,7 @@ export function RoomsModal({
     const nextStatuses: Record<string, { selected: boolean; localStatusId: string }> = {};
     for (const member of roomDetail.members) {
       if (member.user.id === activeUserId) continue;
-      for (const st of member.statuses ?? []) {
+      for (const st of (member.statuses ?? []).filter((s) => !isPendingStatus(s))) {
         const key = `${member.user.id}:${st.id}`;
         const savedLocalId = existingStatusMap.get(key);
         const normLabel = st.label.trim().toLowerCase();
@@ -872,7 +873,7 @@ export function RoomsModal({
 
       for (const member of detail.members) {
         if (member.user.id === currentUserId) continue;
-        for (const st of member.statuses ?? []) {
+        for (const st of (member.statuses ?? []).filter((s) => !isPendingStatus(s))) {
           const key = `${member.user.id}:${st.id}`;
           const draft = statusInheritanceDraft[key];
           if (!draft?.selected) continue;
@@ -1460,7 +1461,10 @@ export function RoomsModal({
                         const selectedSubjCount = member.subjects.filter(
                           (subj) => inheritanceDraft[`${member.user.id}:${subj.id}`]?.selected
                         ).length;
-                        const selectedStatusCount = (member.statuses ?? []).filter(
+                        const shareableMemberStatuses = (member.statuses ?? []).filter(
+                          (st) => !isPendingStatus(st)
+                        );
+                        const selectedStatusCount = shareableMemberStatuses.filter(
                           (st) =>
                             statusInheritanceDraft[`${member.user.id}:${st.id}`]?.selected
                         ).length;
@@ -1609,7 +1613,7 @@ export function RoomsModal({
                               </div>
                             )}
 
-                            {(member.statuses ?? []).length > 0 && (
+                            {shareableMemberStatuses.length > 0 && (
                               <div className="pt-2 border-t border-gcal-borderLight space-y-1.5">
                                 <div className="flex items-center justify-between gap-2 px-1">
                                   <span className="text-[11px] font-medium text-gcal-textMuted">
@@ -1620,7 +1624,7 @@ export function RoomsModal({
                                   </span>
                                 </div>
                                 <div className="space-y-1.5">
-                                  {(member.statuses ?? []).map((st) => {
+                                  {shareableMemberStatuses.map((st) => {
                                     const stKey = `${member.user.id}:${st.id}`;
                                     const stDraft = statusInheritanceDraft[stKey] ?? {
                                       selected: false,

@@ -45,6 +45,7 @@ interface CloudSyncModalProps {
   fileSync: FileSyncState;
   initialIntent?: 'default' | 'delete';
   postAuthInviteCode?: string | null;
+  postAuthShareCode?: string | null;
   onDismissLockedChange?: (locked: boolean) => void;
   onClose: () => void;
 }
@@ -56,6 +57,7 @@ export function CloudSyncModal({
   fileSync,
   initialIntent = 'default',
   postAuthInviteCode = null,
+  postAuthShareCode = null,
   onDismissLockedChange,
   onClose,
 }: CloudSyncModalProps) {
@@ -651,7 +653,9 @@ export function CloudSyncModal({
                             ? 'delete'
                             : postAuthInviteCode
                               ? `invite:${postAuthInviteCode}`
-                              : null;
+                              : postAuthShareCode
+                                ? `share:${postAuthShareCode}`
+                                : null;
                         if (nextIntent) {
                           try {
                             sessionStorage.setItem(POST_AUTH_INTENT_KEY, nextIntent);

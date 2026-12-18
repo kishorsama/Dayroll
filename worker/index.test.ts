@@ -98,6 +98,26 @@ describe('Cloudflare Worker entrypoint', () => {
     expect(crossOriginRoom.status).toBe(403);
   });
 
+  it('routes /api/shares through the Worker with security headers and CSRF defense', async () => {
+    const res = await worker.fetch(
+      new Request('https://example.workers.dev/api/shares/ABCD-EFGH'),
+      { AUTH_SECRET: TEST_SECRET }
+    );
+    expect(res.status).toBe(503);
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+
+    const crossOriginShare = await worker.fetch(
+      new Request('https://example.workers.dev/api/shares/mine', {
+        method: 'PUT',
+        headers: { Origin: 'https://evil.example' },
+        body: '{}',
+      }),
+      { AUTH_SECRET: TEST_SECRET }
+    );
+    expect(crossOriginShare.status).toBe(403);
+  });
+
   it('routes /api/feedback through the Worker with security headers and CSRF defense', async () => {
     const res = await worker.fetch(
       new Request('https://example.workers.dev/api/feedback', {

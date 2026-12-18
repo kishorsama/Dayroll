@@ -245,6 +245,55 @@ describe('local-cloud-preview Node 18 Worker & D1 shim', () => {
       });
       expect(stalePut.status).toBe(409);
 
+      // Alice creates, updates, views publicly as Bob, and revokes a setup share link
+      const createShareRes = await fetch(`${baseUrl}/api/shares/mine`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: baseUrl,
+          Cookie: aliceCookie,
+        },
+        body: JSON.stringify({
+          ttlHours: 168,
+          payload: {
+            version: 1,
+            title: 'Sem 8 Pack',
+            subjects: [
+              { id: 'sub-1', name: 'DBMS', color: '#1a73e8', semester_id: null },
+            ],
+            settings: { target_percentage: 80 },
+          },
+        }),
+      });
+      expect(createShareRes.status).toBe(200);
+      const createShareJson = (await createShareRes.json()) as {
+        active: { code: string; title: string | null };
+      };
+      expect(createShareJson.active.code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+
+      const publicShareRes = await fetch(
+        `${baseUrl}/api/shares/${encodeURIComponent(createShareJson.active.code)}`
+      );
+      expect(publicShareRes.status).toBe(200);
+      const publicShareJson = (await publicShareRes.json()) as {
+        share: { title: string; counts: { subjects: number } };
+        sender: { username: string; avatarUrl: string | null };
+      };
+      expect(publicShareJson.share.title).toBe('Sem 8 Pack');
+      expect(publicShareJson.share.counts.subjects).toBe(1);
+      expect(publicShareJson.sender.username).toBe('alice');
+      expect(publicShareJson.sender.avatarUrl).toBeNull();
+
+      const revokeShareRes = await fetch(`${baseUrl}/api/shares/mine`, {
+        method: 'DELETE',
+        headers: { Origin: baseUrl, Cookie: aliceCookie },
+      });
+      expect(revokeShareRes.status).toBe(200);
+      const afterRevokeRes = await fetch(
+        `${baseUrl}/api/shares/${encodeURIComponent(createShareJson.active.code)}`
+      );
+      expect(afterRevokeRes.status).toBe(404);
+
       // Non-loopback Host header is rejected with 403 (prevents HTTPS open redirect)
       const evilHostRes = await new Promise<{ statusCode: number; body: string }>((resolve, reject) => {
         const req = http.request(

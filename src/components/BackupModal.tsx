@@ -10,15 +10,23 @@ import {
   X,
 } from 'lucide-react';
 import { MAX_BACKUP_BYTES } from '../../shared/backupPayload.mjs';
-import { exportBackupData, importBackupData } from '../db/database';
+import { DEFAULT_SETTINGS, exportBackupData, importBackupData } from '../db/database';
 import { scheduleFileSync, type FileSyncState } from '../db/fileSync';
-import type { Session, SlotType, Status, Subject } from '../types';
+import type {
+  AppSettings,
+  Semester,
+  Session,
+  SlotType,
+  Status,
+  Subject,
+} from '../types';
 import {
   ATTENDANCE_PRESET_TEMPLATES,
   downloadJsonFile,
   downloadPresetTemplate,
 } from '../utils/presetTemplates';
 import { formatLocalDate } from '../utils/time';
+import { ShareSetupSection } from './ShareSetupSection';
 
 interface BackupModalProps {
   open: boolean;
@@ -27,6 +35,9 @@ interface BackupModalProps {
   subjects: Subject[];
   statuses: Status[];
   slotTypes: SlotType[];
+  semesters?: Semester[];
+  activeSemesterId?: string | null;
+  settings?: AppSettings;
   semestersCount?: number;
   onClose: () => void;
   onOpenSyncModal: () => void;
@@ -43,6 +54,9 @@ export function BackupModal({
   subjects,
   statuses,
   slotTypes,
+  semesters = [],
+  activeSemesterId = null,
+  settings = DEFAULT_SETTINGS,
   semestersCount = 0,
   onClose,
   onOpenSyncModal,
@@ -187,7 +201,7 @@ export function BackupModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md max-h-[90vh] overflow-y-auto gcal-scroll rounded-[28px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 p-5"
+        className="w-full max-w-lg max-h-[90vh] overflow-y-auto gcal-scroll rounded-[28px] bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.04] dark:ring-white/10 p-5"
         role="dialog"
         aria-modal="true"
         onClick={(e) => e.stopPropagation()}
@@ -346,6 +360,20 @@ export function BackupModal({
               Restore from JSON backup (replaces current data)
             </button>
           </div>
+
+          <ShareSetupSection
+            open={open}
+            fileSync={fileSync}
+            subjects={subjects}
+            statuses={statuses}
+            slotTypes={slotTypes}
+            semesters={semesters}
+            activeSemesterId={activeSemesterId}
+            sessions={sessions}
+            settings={settings}
+            onCloseModal={onClose}
+            onOpenSyncModal={onOpenSyncModal}
+          />
 
           <div className="pt-3 border-t border-gcal-borderLight space-y-2.5">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-gcal-textSubtle">

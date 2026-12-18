@@ -1731,22 +1731,36 @@ describe('Cloudflare D1 /api/rooms handler', () => {
     );
 
     const ts = Date.now() + 1_000;
-    db.setAttendance(
-      'u2',
-      makeSnapshot('sub-bob-dbms', 'DBMS', [
-        {
-          id: 'b-s1',
-          date: '2026-12-18',
-          start_time: '10:30',
-          end_time: '11:30',
-          status_id: 'st-p',
-          created_at: ts,
-          updated_at: ts,
-        },
-      ])
-    );
+    const baseBobSnap = makeSnapshot('sub-bob-dbms', 'DBMS', [
+      {
+        id: 'b-s1',
+        date: '2026-12-18',
+        start_time: '10:30',
+        end_time: '11:30',
+        status_id: 'st-p',
+        created_at: ts,
+        updated_at: ts,
+      },
+      {
+        id: 'b-s2-pending',
+        date: '2026-12-19',
+        start_time: '10:30',
+        end_time: '11:30',
+        status_id: 'st-pend',
+        created_at: ts + 1,
+        updated_at: ts + 1,
+      },
+    ]);
+    baseBobSnap.statuses.push({
+      id: 'st-pend',
+      label: 'Pending',
+      category: 'EXCLUDED',
+      color: '#5f6368',
+      created_at: 4,
+    });
+    db.setAttendance('u2', baseBobSnap);
 
-    // Room detail exposes Bob's statuses so Alex can pick which to inherit
+    // Room detail exposes Bob's non-default statuses so Alex can pick which to inherit (default Pending is omitted)
     const detailRes = await handleRoomsRequest(
       new Request(`${ORIGIN}/api/rooms/${room.id}`, { headers: { Cookie: cookieAlex } }),
       env
@@ -1794,7 +1808,7 @@ describe('Cloudflare D1 /api/rooms handler', () => {
     );
     expect(saveRes.status).toBe(200);
 
-    // Feed resolves localStatusId: 'alex-present'
+    // Feed resolves localStatusId: 'alex-present' for Present and treats default Pending as non-Off pending (isExcluded: false)
     const feed1 = (await (
       await handleRoomsRequest(
         new Request(`${ORIGIN}/api/rooms/feed`, { headers: { Cookie: cookieAlex } }),
@@ -1803,17 +1817,27 @@ describe('Cloudflare D1 /api/rooms handler', () => {
     ).json()) as {
       suggestions: Array<{
         kind: string;
+        sourceSessionId: string;
+        isExcluded: boolean;
         localStatusId?: string | null;
         fingerprint: string;
       }>;
     };
-    expect(feed1.suggestions).toHaveLength(1);
-    expect(feed1.suggestions[0]).toMatchObject({
+    expect(feed1.suggestions).toHaveLength(2);
+    const sug1 = feed1.suggestions.find((s) => s.sourceSessionId === 'b-s1')!;
+    const sug2 = feed1.suggestions.find((s) => s.sourceSessionId === 'b-s2-pending')!;
+    expect(sug1).toMatchObject({
       kind: 'new',
       localStatusId: 'alex-present',
+      isExcluded: false,
+    });
+    expect(sug2).toMatchObject({
+      kind: 'new',
+      localStatusId: null,
+      isExcluded: false,
     });
 
-    // Alex accepts the suggestion
+    // Alex accepts both suggestions (b-s1 as Present, b-s2-pending as default Pending)
     await handleRoomsRequest(
       new Request(`${ORIGIN}/api/rooms/suggestions/resolve`, {
         method: 'POST',
@@ -1826,7 +1850,15 @@ describe('Cloudflare D1 /api/rooms handler', () => {
               sourceUserId: 'u2',
               sourceSessionId: 'b-s1',
               viewerSessionId: 'alex-s1',
-              fingerprint: feed1.suggestions[0].fingerprint,
+              fingerprint: sug1.fingerprint,
+            },
+            {
+              action: 'accept',
+              roomId: room.id,
+              sourceUserId: 'u2',
+              sourceSessionId: 'b-s2-pending',
+              viewerSessionId: 'alex-s2',
+              fingerprint: sug2.fingerprint,
             },
           ],
         }),
@@ -1834,21 +1866,28 @@ describe('Cloudflare D1 /api/rooms handler', () => {
       env
     );
 
-    // Bob changes status from Present ('st-p') -> Absent ('st-a') -> emits 'update' with localStatusId: 'alex-absent'
-    db.setAttendance(
-      'u2',
-      makeSnapshot('sub-bob-dbms', 'DBMS', [
-        {
-          id: 'b-s1',
-          date: '2026-12-18',
-          start_time: '10:30',
-          end_time: '11:30',
-          status_id: 'st-a',
-          created_at: ts,
-          updated_at: ts + 500,
-        },
-      ])
-    );
+    // Bob changes b-s1 from Present -> Absent and b-s2-pending from Pending -> Off
+    const snap2 = makeSnapshot('sub-bob-dbms', 'DBMS', [
+      {
+        id: 'b-s1',
+        date: '2026-12-18',
+        start_time: '10:30',
+        end_time: '11:30',
+        status_id: 'st-a',
+        created_at: ts,
+        updated_at: ts + 500,
+      },
+      {
+        id: 'b-s2-pending',
+        date: '2026-12-19',
+        start_time: '10:30',
+        end_time: '11:30',
+        status_id: 'st-off',
+        created_at: ts + 1,
+        updated_at: ts + 600,
+      },
+    ]);
+    db.setAttendance('u2', snap2);
 
     const feed2 = (await (
       await handleRoomsRequest(
@@ -1858,15 +1897,25 @@ describe('Cloudflare D1 /api/rooms handler', () => {
     ).json()) as {
       suggestions: Array<{
         kind: string;
+        sourceSessionId: string;
+        isExcluded: boolean;
         localStatusId?: string | null;
         viewerSessionId?: string | null;
       }>;
     };
-    expect(feed2.suggestions).toHaveLength(1);
-    expect(feed2.suggestions[0]).toMatchObject({
+    expect(feed2.suggestions).toHaveLength(2);
+    expect(feed2.suggestions.find((s) => s.sourceSessionId === 'b-s1')).toMatchObject({
       kind: 'update',
       viewerSessionId: 'alex-s1',
       localStatusId: 'alex-absent',
+    });
+    expect(
+      feed2.suggestions.find((s) => s.sourceSessionId === 'b-s2-pending')
+    ).toMatchObject({
+      kind: 'update',
+      viewerSessionId: 'alex-s2',
+      isExcluded: true,
+      localStatusId: null,
     });
   });
 

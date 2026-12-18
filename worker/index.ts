@@ -2,6 +2,7 @@ import { handleAuthRequest, jsonResponse, type CloudEnv } from '../functions/api
 import { onRequest as onDataRequest } from '../functions/api/data';
 import { handleFeedbackRequest } from '../functions/api/feedback';
 import { handleRoomsRequest } from '../functions/api/rooms';
+import { handleSharesRequest } from '../functions/api/shares';
 import {
   enforceHttpsRequest,
   isHttpsUrl,
@@ -36,7 +37,9 @@ export default {
         url.pathname === '/api/feedback' ||
         url.pathname.startsWith('/api/auth/') ||
         url.pathname === '/api/rooms' ||
-        url.pathname.startsWith('/api/rooms/');
+        url.pathname.startsWith('/api/rooms/') ||
+        url.pathname === '/api/shares' ||
+        url.pathname.startsWith('/api/shares/');
 
       if (isApi && !isSameOriginStateChange(request)) {
         return withSecurityHeaders(
@@ -65,6 +68,12 @@ export default {
       }
       if (url.pathname === '/api/rooms' || url.pathname.startsWith('/api/rooms/')) {
         return withSecurityHeaders(await handleRoomsRequest(request, env), {
+          isApi: true,
+          isHttps,
+        });
+      }
+      if (url.pathname === '/api/shares' || url.pathname.startsWith('/api/shares/')) {
+        return withSecurityHeaders(await handleSharesRequest(request, env), {
           isApi: true,
           isHttps,
         });

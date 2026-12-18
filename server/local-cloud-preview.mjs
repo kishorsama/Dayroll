@@ -75,6 +75,7 @@ function createEmptyDbData() {
     room_subject_inheritances: [],
     room_status_inheritances: [],
     room_suggestion_states: [],
+    setup_shares: [],
   };
 }
 
@@ -226,6 +227,25 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
     if (sql.includes('FROM user_attendance')) {
       const row = state.user_attendance.find((r) => r.user_id === bound[0]);
       return row ? { payload: row.payload, updated_at: row.updated_at } : null;
+    }
+
+    if (sql.includes('FROM setup_shares s') && sql.includes('WHERE s.code = ?')) {
+      const s = state.setup_shares.find((row) => row.code === bound[0]);
+      if (!s) return null;
+      const u = state.users.find((usr) => usr.id === s.user_id);
+      if (!u) return null;
+      const avatar = state.user_avatars.find((av) => av.user_id === s.user_id);
+      return {
+        ...s,
+        username: u.username,
+        display_name: u.display_name,
+        avatar_updated_at: avatar?.updated_at ?? null,
+      };
+    }
+
+    if (sql.includes('FROM setup_shares WHERE user_id = ?')) {
+      const s = state.setup_shares.find((row) => row.user_id === bound[0]);
+      return s ? { ...s } : null;
     }
 
     if (sql.includes('FROM rooms WHERE code = ?')) {
@@ -668,6 +688,56 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
     }
     if (sql.startsWith('DELETE FROM user_feedback WHERE user_id = ?')) {
       state.user_feedback = state.user_feedback.filter((f) => f.user_id !== bound[0]);
+      return { success: true, mutated: true };
+    }
+
+    if (sql.startsWith('DELETE FROM setup_shares WHERE expires_at <= ?')) {
+      const [cutoff] = bound;
+      state.setup_shares = state.setup_shares.filter((s) => !(s.expires_at <= cutoff));
+      return { success: true, mutated: true };
+    }
+    if (sql.startsWith('DELETE FROM setup_shares WHERE user_id = ? AND expires_at <= ?')) {
+      const [uid, cutoff] = bound;
+      state.setup_shares = state.setup_shares.filter(
+        (s) => !(s.user_id === uid && s.expires_at <= cutoff)
+      );
+      return { success: true, mutated: true };
+    }
+    if (sql.startsWith('DELETE FROM setup_shares WHERE code = ? AND expires_at <= ?')) {
+      const [code, cutoff] = bound;
+      state.setup_shares = state.setup_shares.filter(
+        (s) => !(s.code === code && s.expires_at <= cutoff)
+      );
+      return { success: true, mutated: true };
+    }
+    if (sql.startsWith('DELETE FROM setup_shares WHERE user_id = ?')) {
+      state.setup_shares = state.setup_shares.filter((s) => s.user_id !== bound[0]);
+      return { success: true, mutated: true };
+    }
+    if (sql.startsWith('INSERT INTO setup_shares')) {
+      const [user_id, code, title, description, payload, created_at, expires_at] = bound;
+      if (state.setup_shares.some((s) => s.code === code && s.user_id !== user_id)) {
+        throw new Error('UNIQUE constraint failed: setup_shares.code');
+      }
+      const existing = state.setup_shares.find((s) => s.user_id === user_id);
+      if (existing) {
+        existing.code = code;
+        existing.title = title;
+        existing.description = description;
+        existing.payload = payload;
+        existing.created_at = created_at;
+        existing.expires_at = expires_at;
+      } else {
+        state.setup_shares.push({
+          user_id,
+          code,
+          title,
+          description,
+          payload,
+          created_at,
+          expires_at,
+        });
+      }
       return { success: true, mutated: true };
     }
 

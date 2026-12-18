@@ -1,4 +1,5 @@
 import { cleanupUserRoomsOnAccountDelete, ensureRoomsTables } from './roomsSchema';
+import { cleanupUserSharesOnAccountDelete } from './sharesSchema';
 import {
   enforceHttpsRequest,
   isHttpsUrl,
@@ -1616,11 +1617,13 @@ async function handleDeleteAccount(
   await ensureAttendanceTable(db);
   await ensureFeedbackTable(db);
   await cleanupUserRoomsOnAccountDelete(db, userRow.id);
+  await cleanupUserSharesOnAccountDelete(db, userRow.id);
 
   const rateKeysToClear = [
     rateKey,
     `regen:u:${userRow.id}`,
     `feedback:u:${userRow.id}`,
+    `share_create:u:${userRow.id}`,
     `login:u:${userRow.username}`,
     `reset:u:${userRow.username}`,
   ];

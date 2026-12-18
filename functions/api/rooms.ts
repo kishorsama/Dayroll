@@ -20,6 +20,7 @@ import type {
   StatusCategory,
   TrustPattern,
 } from '../../src/types';
+import { isPendingStatus } from '../../src/utils/attendance';
 import {
   createEmptyTrustPattern,
   formatRoomCode,
@@ -377,6 +378,7 @@ function toSharedSubjects(snapshot: ParsedAttendanceSnapshot): RoomSharedSubject
 
 function toSharedStatuses(snapshot: ParsedAttendanceSnapshot): RoomSharedStatus[] {
   return [...snapshot.statuses]
+    .filter((st) => !isPendingStatus(st))
     .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }))
     .map((st) => ({
       id: st.id,
@@ -1042,6 +1044,16 @@ async function handleGetRoomDetail(
     }
   }
 
+  const visibleMemberStatusKeys = new Set<string>();
+  for (const member of members) {
+    for (const st of member.statuses ?? []) {
+      visibleMemberStatusKeys.add(`${member.user.id}:${st.id}`);
+    }
+  }
+  const visibleStatusInheritances = statusInheritances.filter((sInh) =>
+    visibleMemberStatusKeys.has(`${sInh.sourceUserId}:${sInh.sourceStatusId}`)
+  );
+
   const detail: RoomDetail = {
     room: {
       id: room.id,
@@ -1063,7 +1075,7 @@ async function handleGetRoomDetail(
     members,
     joinRequests,
     inheritances,
-    statusInheritances,
+    statusInheritances: visibleStatusInheritances,
   };
 
   return jsonResponse(detail);
@@ -1934,10 +1946,12 @@ async function handleGetFeed(db: D1DatabaseLike, user: AuthUser): Promise<Respon
       const sourceStatusCategory: StatusCategory = sourceStatus?.category ?? 'ATTENDED';
       const sourceStatusLabel = sourceStatus?.label ?? 'Session';
       const sourceStatusColor = sourceStatus?.color ?? '#5f6368';
-      const mappedLocalStatusId =
-        statusInhMap.get(`${inh.room_id}:${inh.source_user_id}:${sess.status_id}`)?.local_status_id ??
-        null;
-      const isExcluded = sourceStatusCategory === 'EXCLUDED';
+      const isSourceDefaultPending = sourceStatus ? isPendingStatus(sourceStatus) : false;
+      const mappedLocalStatusId = isSourceDefaultPending
+        ? null
+        : statusInhMap.get(`${inh.room_id}:${inh.source_user_id}:${sess.status_id}`)?.local_status_id ??
+          null;
+      const isExcluded = sourceStatusCategory === 'EXCLUDED' && !isSourceDefaultPending;
 
       const fingerprint = computeSessionFingerprint(
         sess.date,

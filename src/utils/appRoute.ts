@@ -1,28 +1,56 @@
 import { formatRoomCode, normalizeRoomCode } from './rooms';
 
-export type AppRoute = 'app' | 'privacy' | 'terms' | 'invite';
+export type AppRoute = 'app' | 'privacy' | 'terms' | 'invite' | 'share';
 
 export const APP_NAVIGATE_EVENT = 'dayroll:navigate';
 
-export function parseInviteCodeFromPath(pathname: string): string | null {
+function parsePrefixedCodeFromPath(pathname: string, prefix: 'invite' | 'share'): string | null {
   const normalized = pathname.replace(/\/+$/, '') || '/';
-  const match = /^\/invite\/([a-zA-Z0-9-]+)$/.exec(normalized);
+  const match = new RegExp(`^/${prefix}/([a-zA-Z0-9-]+)$`).exec(normalized);
   if (!match) return null;
   const clean = normalizeRoomCode(match[1]);
   if (clean.length < 6 || clean.length > 16) return null;
   return clean;
 }
 
-export function buildRoomInvitePath(code: string): string {
+function buildPrefixedCodePath(prefix: 'invite' | 'share', code: string): string {
   const formatted = formatRoomCode(code);
-  return `/invite/${encodeURIComponent(formatted)}`;
+  return `/${prefix}/${encodeURIComponent(formatted)}`;
 }
 
-export function buildRoomInviteUrl(code: string, origin?: string): string {
-  const path = buildRoomInvitePath(code);
+function buildPrefixedCodeUrl(
+  prefix: 'invite' | 'share',
+  code: string,
+  origin?: string
+): string {
+  const path = buildPrefixedCodePath(prefix, code);
   const resolvedOrigin =
     origin ?? (typeof window !== 'undefined' ? window.location.origin : '');
   return resolvedOrigin ? `${resolvedOrigin}${path}` : path;
+}
+
+export function parseInviteCodeFromPath(pathname: string): string | null {
+  return parsePrefixedCodeFromPath(pathname, 'invite');
+}
+
+export function buildRoomInvitePath(code: string): string {
+  return buildPrefixedCodePath('invite', code);
+}
+
+export function buildRoomInviteUrl(code: string, origin?: string): string {
+  return buildPrefixedCodeUrl('invite', code, origin);
+}
+
+export function parseShareCodeFromPath(pathname: string): string | null {
+  return parsePrefixedCodeFromPath(pathname, 'share');
+}
+
+export function buildSharePath(code: string): string {
+  return buildPrefixedCodePath('share', code);
+}
+
+export function buildShareUrl(code: string, origin?: string): string {
+  return buildPrefixedCodeUrl('share', code, origin);
 }
 
 export function resolveAppRoute(pathname: string): AppRoute {
@@ -30,6 +58,7 @@ export function resolveAppRoute(pathname: string): AppRoute {
   if (normalized === '/privacy') return 'privacy';
   if (normalized === '/terms') return 'terms';
   if (parseInviteCodeFromPath(normalized)) return 'invite';
+  if (parseShareCodeFromPath(normalized)) return 'share';
   return 'app';
 }
 
