@@ -16,6 +16,7 @@ import {
   LogOut,
   Plus,
   RefreshCw,
+  Share2,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
@@ -28,12 +29,17 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { DEFAULT_SETTINGS } from '../db/database';
+import type { FileSyncState } from '../db/fileSync';
 import type {
+  AppSettings,
   RoomDetail,
   RoomMemberDetail,
   RoomMemberPreference,
   RoomSuggestion,
   RoomSummary,
+  Semester,
+  Session,
   SlotType,
   Status,
   StatusCategory,
@@ -63,13 +69,22 @@ import {
 } from '../utils/time';
 import { RoomIconBadge } from './RoomIconBadge';
 import { RoomIconPicker, type RoomIconValue } from './RoomIconPicker';
+import { ShareSetupSection } from './ShareSetupSection';
 import { UserAvatar } from './UserAvatar';
+
+export type RoomsLobbyTab = 'rooms' | 'share';
 
 interface RoomsModalProps {
   open: boolean;
   isCloudReady: boolean;
   currentUserId: string | null;
   initialRoomId?: string | null;
+  initialLobbyTab?: RoomsLobbyTab;
+  fileSync?: FileSyncState;
+  semesters?: Semester[];
+  activeSemesterId?: string | null;
+  sessions?: Session[];
+  settings?: AppSettings;
   rooms: RoomSummary[];
   pendingRooms: RoomSummary[];
   suggestions: RoomSuggestion[];
@@ -195,6 +210,12 @@ export function RoomsModal({
   isCloudReady,
   currentUserId,
   initialRoomId = null,
+  initialLobbyTab = 'rooms',
+  fileSync,
+  semesters = [],
+  activeSemesterId = null,
+  sessions = [],
+  settings = DEFAULT_SETTINGS,
   rooms,
   pendingRooms,
   suggestions,
@@ -227,10 +248,12 @@ export function RoomsModal({
   onSaveInheritances,
   onUpdateMemberPreference,
 }: RoomsModalProps) {
+  const [lobbyTab, setLobbyTab] = useState<RoomsLobbyTab>(initialLobbyTab);
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(initialRoomId);
   const [detail, setDetail] = useState<RoomDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>('members');
+  const modalBodyRef = useRef<HTMLDivElement>(null);
 
   // Create / Join forms
   const [lobbyAction, setLobbyAction] = useState<'join' | 'create'>('join');
@@ -500,6 +523,7 @@ export function RoomsModal({
   useEffect(() => {
     if (!open) {
       loadSeqRef.current += 1;
+      setLobbyTab('rooms');
       setSelectedRoomId(null);
       setDetail(null);
       setDetailLoading(false);
@@ -519,11 +543,12 @@ export function RoomsModal({
       draftDirtySeqRef.current = 0;
       return;
     }
+    setLobbyTab(initialLobbyTab);
     if (initialRoomId) {
       setDetail(onGetCachedRoomDetailRef.current?.(initialRoomId) ?? null);
       setSelectedRoomId(initialRoomId);
     }
-  }, [open, initialRoomId]);
+  }, [open, initialRoomId, initialLobbyTab]);
 
   useEffect(() => {
     if (!open || !isCloudReady || !selectedRoomId) return;
@@ -1082,6 +1107,19 @@ export function RoomsModal({
     void handleTogglePreference(latestMember, { trustPattern: next });
   };
 
+  const effectiveFileSync: FileSyncState = fileSync ?? {
+    status: isCloudReady ? 'synced' : 'locked',
+    storage: isCloudReady ? 'cloud' : null,
+    error: null,
+    lastSavedAt: null,
+    remoteUpdatedAt: null,
+    stayOfflineOptOut: false,
+    user: currentUserId
+      ? { id: currentUserId, username: '', email: null, displayName: 'Account' }
+      : null,
+    googleEnabled: false,
+  };
+
   const otherMembers = detail
     ? detail.members.filter((m) => m.user.id !== currentUserId)
     : [];
@@ -1151,7 +1189,7 @@ export function RoomsModal({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {isCloudReady && (
+            {isCloudReady && (selectedRoomId || lobbyTab === 'rooms') && (
               <button
                 type="button"
                 disabled={loading || detailLoading}
@@ -1179,9 +1217,69 @@ export function RoomsModal({
           </div>
         </div>
 
+        {/* Lobby Tabs */}
+        {!selectedRoomId && (
+          <div className="shrink-0 border-b border-gcal-border bg-gcal-shell/60 overflow-x-auto no-scrollbar">
+            <div
+              role="tablist"
+              aria-label="Rooms and classmate sharing"
+              className="px-4 sm:px-5 pt-2 flex gap-1 min-w-max"
+            >
+              <button
+                type="button"
+                role="tab"
+                id="rooms-lobby-tab-rooms"
+                aria-selected={lobbyTab === 'rooms'}
+                aria-controls="rooms-lobby-tabpanel-rooms"
+                onClick={() => {
+                  setLobbyTab('rooms');
+                  if (modalBodyRef.current) modalBodyRef.current.scrollTop = 0;
+                }}
+                className={`px-3 sm:px-3.5 py-2 text-[13px] font-medium border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-gcal-blue/40 rounded-t-lg ${
+                  lobbyTab === 'rooms'
+                    ? 'border-gcal-blue text-gcal-blue'
+                    : 'border-transparent text-gcal-textMuted hover:text-gcal-text'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Rooms</span>
+                {sortedSuggestions.length > 0 && (
+                  <span className="px-1.5 py-[1px] rounded-full bg-gcal-blue text-gcal-onBlue text-[10px] font-semibold tabular-nums">
+                    {sortedSuggestions.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                id="rooms-lobby-tab-share"
+                aria-selected={lobbyTab === 'share'}
+                aria-controls="rooms-lobby-tabpanel-share"
+                onClick={() => {
+                  setLobbyTab('share');
+                  if (modalBodyRef.current) modalBodyRef.current.scrollTop = 0;
+                }}
+                className={`px-3 sm:px-3.5 py-2 text-[13px] font-medium border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-gcal-blue/40 rounded-t-lg ${
+                  lobbyTab === 'share'
+                    ? 'border-gcal-blue text-gcal-blue'
+                    : 'border-transparent text-gcal-textMuted hover:text-gcal-text'
+                }`}
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Share with Classmates</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Body */}
-        <div className="flex-1 overflow-y-auto gcal-scroll p-4 sm:p-5 space-y-4">
-          {!isCloudReady ? (
+        <div
+          ref={modalBodyRef}
+          className="flex-1 overflow-y-auto gcal-scroll p-4 sm:p-5 space-y-4"
+        >
+          {(selectedRoomId || lobbyTab === 'rooms') &&
+            (!isCloudReady ? (
             <div className="p-6 rounded-2xl bg-gcal-surfaceAlt/60 border border-gcal-borderLight text-center space-y-3">
               <div className="w-12 h-12 rounded-2xl bg-gcal-blueTint text-gcal-blue flex items-center justify-center mx-auto">
                 <Cloud className="w-6 h-6" />
@@ -2557,7 +2655,12 @@ export function RoomsModal({
             </>
           ) : (
             /* LOBBY VIEW */
-            <>
+            <div
+              id="rooms-lobby-tabpanel-rooms"
+              role="tabpanel"
+              aria-labelledby="rooms-lobby-tab-rooms"
+              className="space-y-4"
+            >
               {displayedError && (
                 <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800/60 text-[12px] text-red-700 dark:text-red-200 flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -2833,8 +2936,33 @@ export function RoomsModal({
                   ))}
                 </div>
               )}
-            </>
-          )}
+            </div>
+          ))}
+
+          {/* SHARE WITH CLASSMATES TAB */}
+          <div
+            id="rooms-lobby-tabpanel-share"
+            role="tabpanel"
+            aria-labelledby="rooms-lobby-tab-share"
+            hidden={Boolean(selectedRoomId) || lobbyTab !== 'share'}
+            className={Boolean(selectedRoomId) || lobbyTab !== 'share' ? 'hidden' : 'space-y-3'}
+          >
+            <ShareSetupSection
+              open={open}
+              active={open && !selectedRoomId && lobbyTab === 'share'}
+              embedded
+              fileSync={effectiveFileSync}
+              subjects={localSubjects}
+              statuses={localStatuses}
+              slotTypes={slotTypes}
+              semesters={semesters}
+              activeSemesterId={activeSemesterId}
+              sessions={sessions}
+              settings={settings}
+              onCloseModal={onClose}
+              onOpenSyncModal={onOpenCloudSignIn}
+            />
+          </div>
         </div>
       </div>
     </div>

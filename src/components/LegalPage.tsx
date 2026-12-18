@@ -4,14 +4,16 @@ import {
   Cloud,
   Database,
   FileText,
+  Laptop,
   Lock,
-  Monitor,
   Moon,
   ShieldCheck,
+  Smartphone,
   Sun,
   Trash2,
 } from 'lucide-react';
 import { handleInternalLinkClick, type AppRoute } from '../utils/appRoute';
+import { isMobilePlatform } from '../utils/pwaInstall';
 import { useTheme, type ThemePreference } from '../utils/theme';
 
 interface LegalPageProps {
@@ -109,7 +111,11 @@ export function LegalPage({ page }: LegalPageProps) {
             >
               {(
                 [
-                  { id: 'system', label: 'System', Icon: Monitor },
+                  {
+                    id: 'system',
+                    label: 'System',
+                    Icon: isMobilePlatform() ? Smartphone : Laptop,
+                  },
                   { id: 'light', label: 'Light', Icon: Sun },
                   { id: 'dark', label: 'Dark', Icon: Moon },
                 ] as const

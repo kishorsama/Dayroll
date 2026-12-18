@@ -2723,6 +2723,11 @@ export function App() {
         isCloudReady={roomsHook.isCloudReady}
         currentUserId={fileSync.user?.id ?? null}
         initialRoomId={roomsInitialRoomId}
+        fileSync={fileSync}
+        semesters={semesters}
+        activeSemesterId={activeSemester?.id ?? null}
+        sessions={sessions}
+        settings={settings}
         rooms={roomsHook.rooms}
         pendingRooms={roomsHook.pendingRooms}
         suggestions={roomsHook.suggestions}
@@ -2798,9 +2803,6 @@ export function App() {
         subjects={subjects}
         statuses={statuses}
         slotTypes={slotTypes}
-        semesters={semesters}
-        activeSemesterId={activeSemester?.id ?? null}
-        settings={settings}
         semestersCount={semesters.length}
         onClose={() => setBackupOpen(false)}
         onOpenSyncModal={() => {

@@ -3,18 +3,20 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Cloud,
   Compass,
   DatabaseBackup,
   Download,
   HelpCircle,
-  Monitor,
+  Laptop,
   Moon,
   MoreVertical,
   Plus,
   Settings,
   SlidersHorizontal,
+  Smartphone,
   Sun,
   Trash2,
   Users,
@@ -29,6 +31,7 @@ import {
   SUBJECT_SWATCHES,
 } from '../utils/colors';
 import { useTheme, type ThemePreference } from '../utils/theme';
+import { isMobilePlatform } from '../utils/pwaInstall';
 import { handleInternalLinkClick } from '../utils/appRoute';
 import { formatShortDateLabel } from '../utils/time';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
@@ -111,6 +114,7 @@ export function Sidebar({
   const [newSubjectName, setNewSubjectName] = useState('');
   const [colorMenuSubjectId, setColorMenuSubjectId] = useState<string | null>(null);
   const { preference, isDark, setThemePreference } = useTheme();
+  const SystemThemeIcon = isMobilePlatform() ? Smartphone : Laptop;
 
   if (!open) return null;
 
@@ -492,76 +496,80 @@ export function Sidebar({
       </div>
 
       {/* Mobile-only settings & account actions (moved out of top bar on < 640px) */}
-      <div className="sm:hidden mt-2 pt-3 border-t border-gcal-borderLight space-y-0.5">
-        <div className="px-2 pt-1 pb-2 space-y-1.5">
-          <div className="flex items-center justify-between text-[12px] font-medium text-gcal-textMuted">
-            <span>Theme</span>
-            <span className="text-[11px] font-normal text-gcal-textSubtle capitalize">
-              {preference === 'system'
-                ? `System (${isDark ? 'Dark' : 'Light'})`
-                : preference}
-            </span>
-          </div>
-          <div
-            role="radiogroup"
-            aria-label="Theme preference"
-            className="grid grid-cols-3 rounded-xl border border-gcal-border bg-gcal-surface p-0.5 gap-0.5"
+      <div className="sm:hidden mt-2 pt-3 border-t border-gcal-borderLight space-y-4">
+        {fileSync.storage === 'cloud' && (
+          <button
+            type="button"
+            onClick={() => {
+              onCloseMobile();
+              onOpenSyncModal();
+            }}
+            className="w-full px-2.5 py-2 rounded-xl bg-gcal-surface border border-gcal-borderLight hover:bg-gcal-hover/60 flex items-center justify-between gap-2.5 text-left transition-colors"
           >
-            {(
-              [
-                { id: 'system', label: 'System', Icon: Monitor },
-                { id: 'light', label: 'Light', Icon: Sun },
-                { id: 'dark', label: 'Dark', Icon: Moon },
-              ] as const
-            ).map(({ id, label, Icon }) => {
-              const active = preference === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  onClick={() => setThemePreference(id as ThemePreference)}
-                  className={`h-7 px-1.5 rounded-[10px] text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-colors ${
-                    active
-                      ? 'bg-gcal-selectedBg text-gcal-selectedText'
-                      : 'text-gcal-textMuted hover:bg-gcal-hover'
-                  }`}
-                >
-                  <Icon className="w-3 h-3 shrink-0" />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
+            <span className="flex items-center gap-2.5 min-w-0">
+              {fileSync.status !== 'locked' && fileSync.user ? (
+                <UserAvatar user={fileSync.user} size="sm" />
+              ) : (
+                <span className="w-6 h-6 rounded-full bg-gcal-blueTint text-gcal-blue flex items-center justify-center shrink-0">
+                  <Cloud className="w-3.5 h-3.5" />
+                </span>
+              )}
+              <span className="min-w-0">
+                <span className="block text-[13px] font-medium text-gcal-text truncate leading-tight">
+                  {fileSync.status === 'locked'
+                    ? 'Sign in & Sync'
+                    : fileSync.user?.displayName || 'Cloud Account'}
+                </span>
+                <span className="block text-[10.5px] text-gcal-textSubtle truncate leading-tight mt-0.5">
+                  {fileSync.status === 'locked'
+                    ? 'Sync across devices'
+                    : fileSync.status === 'conflict'
+                      ? 'Sync conflict · Tap to resolve'
+                      : fileSync.status === 'error'
+                        ? 'Sync issue · Tap for details'
+                        : fileSync.status === 'saving'
+                          ? 'Saving to cloud…'
+                          : 'Cloud synced'}
+                </span>
+              </span>
+            </span>
+            <ChevronRight className="w-4 h-4 text-gcal-textSubtle shrink-0" />
+          </button>
+        )}
+
+        <div className="space-y-0.5">
+          <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-gcal-textSubtle">
+            Collaborate &amp; Data
           </div>
-        </div>
-        {(
-          [
-            {
-              label: 'Rooms & Clubs',
-              Icon: Users,
-              onClick: onOpenRooms,
-              badge: roomsBadgeCount,
-            },
-            {
-              label: 'Settings & Slots',
-              Icon: Settings,
-              onClick: onOpenSettings,
-              dataTour: 'sidebar-settings',
-            },
-            { label: 'Backup & Templates', Icon: DatabaseBackup, onClick: onOpenBackup },
-            { label: 'Quick app tour', Icon: Compass, onClick: onOpenTour },
-            { label: 'Gestures & shortcuts', Icon: HelpCircle, onClick: onOpenShortcuts },
-          ] as Array<{
-            label: string;
-            Icon: typeof Settings;
-            onClick: () => void;
-            dataTour?: string;
-            badge?: number;
-          }>
-        ).map((item) => {
-          const { label, Icon, onClick, dataTour, badge } = item;
-          return (
+          {(
+            [
+              {
+                label: 'Rooms & Clubs',
+                subtitle: 'Sync & share with classmates',
+                Icon: Users,
+                onClick: onOpenRooms,
+                badge: roomsBadgeCount,
+              },
+              {
+                label: 'Settings',
+                Icon: Settings,
+                onClick: onOpenSettings,
+                dataTour: 'sidebar-settings',
+              },
+              {
+                label: 'Backup & Templates',
+                Icon: DatabaseBackup,
+                onClick: onOpenBackup,
+              },
+            ] as Array<{
+              label: string;
+              subtitle?: string;
+              Icon: typeof Settings;
+              onClick: () => void;
+              dataTour?: string;
+              badge?: number;
+            }>
+          ).map(({ label, subtitle, Icon, onClick, dataTour, badge }) => (
             <button
               key={label}
               type="button"
@@ -570,46 +578,101 @@ export function Sidebar({
                 onCloseMobile();
                 onClick();
               }}
-              className="w-full px-2 py-2 rounded-lg flex items-center justify-between gap-2.5 text-left text-[13px] text-gcal-text hover:bg-gcal-hover/70 transition-colors"
+              className="w-full px-2.5 py-2 rounded-lg flex items-center justify-between gap-2.5 text-left text-[13px] text-gcal-text hover:bg-gcal-hover/70 transition-colors"
             >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <Icon className="w-4 h-4 text-gcal-textMuted shrink-0" />
-                <span className="truncate">{label}</span>
+              <span
+                className={`flex ${subtitle ? 'items-start' : 'items-center'} gap-2.5 min-w-0`}
+              >
+                <Icon
+                  className={`w-4 h-4 text-gcal-textMuted shrink-0 ${
+                    subtitle ? 'mt-[2px]' : ''
+                  }`}
+                />
+                <span className="min-w-0">
+                  <span className="block truncate leading-tight">{label}</span>
+                  {subtitle && (
+                    <span className="block text-[10.5px] text-gcal-textSubtle truncate leading-tight mt-0.5">
+                      {subtitle}
+                    </span>
+                  )}
+                </span>
               </span>
               {badge && badge > 0 ? (
-                <span className="px-1.5 py-[1px] rounded-full bg-gcal-blue text-gcal-onBlue text-[10px] font-semibold tabular-nums">
+                <span className="px-1.5 py-[1px] rounded-full bg-gcal-blue text-gcal-onBlue text-[10px] font-semibold tabular-nums shrink-0">
                   {badge}
                 </span>
               ) : null}
             </button>
-          );
-        })}
-        {fileSync.storage === 'cloud' && (
-          <button
-            type="button"
-            onClick={() => {
-              onCloseMobile();
-              onOpenSyncModal();
-            }}
-            className="w-full px-2 py-2 rounded-lg flex items-center justify-between gap-2 text-left text-[13px] text-gcal-text hover:bg-gcal-hover/70 transition-colors"
+          ))}
+        </div>
+
+        <div className="space-y-0.5">
+          <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-gcal-textSubtle">
+            Preferences &amp; Help
+          </div>
+          <div
+            role="radiogroup"
+            aria-label="Theme preference"
+            className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-gcal-surface border border-gcal-borderLight mb-1"
           >
-            <span className="flex items-center gap-2.5 min-w-0">
-              {fileSync.status === 'synced' && fileSync.user ? (
-                <UserAvatar user={fileSync.user} size="xs" />
-              ) : (
-                <Cloud className="w-4 h-4 text-gcal-blue shrink-0" />
-              )}
-              <span className="truncate">
-                {fileSync.status === 'locked' ? 'Sign in & Sync' : 'Cloud Account'}
-              </span>
-            </span>
-              {fileSync.status === 'synced' && fileSync.user && (
-              <span className="text-[11px] text-gcal-textSubtle truncate max-w-[80px]">
-                {fileSync.user.displayName}
-              </span>
-            )}
-          </button>
-        )}
+            {(
+              [
+                {
+                  id: 'system',
+                  label: 'System',
+                  ariaLabel: 'System theme',
+                  Icon: SystemThemeIcon,
+                },
+                { id: 'light', label: 'Light', ariaLabel: 'Light theme', Icon: Sun },
+                { id: 'dark', label: 'Dark', ariaLabel: 'Dark theme', Icon: Moon },
+              ] as const
+            ).map(({ id, label, ariaLabel, Icon }) => {
+              const active = preference === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  aria-label={ariaLabel}
+                  onClick={() => setThemePreference(id as ThemePreference)}
+                  className={`h-8 px-2 rounded-lg text-[12px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
+                    active
+                      ? 'bg-gcal-selectedBg text-gcal-selectedText'
+                      : 'text-gcal-textMuted hover:bg-gcal-hover/70 hover:text-gcal-text'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {(
+            [
+              { label: 'Quick app tour', Icon: Compass, onClick: onOpenTour },
+              {
+                label: 'Gestures & shortcuts',
+                Icon: HelpCircle,
+                onClick: onOpenShortcuts,
+              },
+            ] as const
+          ).map(({ label, Icon, onClick }) => (
+            <button
+              key={label}
+              type="button"
+              onClick={() => {
+                onCloseMobile();
+                onClick();
+              }}
+              className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[13px] text-gcal-text hover:bg-gcal-hover/70 transition-colors"
+            >
+              <Icon className="w-4 h-4 text-gcal-textMuted shrink-0" />
+              <span className="truncate">{label}</span>
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Install prompt + subtle legal footer */}
@@ -640,7 +703,7 @@ export function Sidebar({
           </button>
         )}
 
-        <div className="px-2 flex items-center gap-2 text-[11px] text-gcal-textSubtle">
+        <div className="px-2.5 flex items-center gap-2 text-[11px] text-gcal-textSubtle">
           <a
             href="/privacy"
             onClick={(e) => {

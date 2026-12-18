@@ -38,6 +38,8 @@ import {
 
 interface ShareSetupSectionProps {
   open: boolean;
+  active?: boolean;
+  embedded?: boolean;
   fileSync: FileSyncState;
   subjects: Subject[];
   statuses: Status[];
@@ -99,6 +101,8 @@ function summarizeCountsPills(counts: ActiveShareSummary['counts']): string[] {
 
 export function ShareSetupSection({
   open,
+  active = true,
+  embedded = false,
   fileSync,
   subjects,
   statuses,
@@ -221,16 +225,26 @@ export function ShareSetupSection({
     }
   }, [isCloudSignedIn]);
 
+  const [activated, setActivated] = useState(open && active);
+
   useEffect(() => {
     if (!open) {
+      setActivated(false);
       setError(null);
       setNotice(null);
       setCopied(false);
       return;
     }
+    if (active) {
+      setActivated(true);
+    }
+  }, [open, active]);
+
+  useEffect(() => {
+    if (!open || !activated) return;
     resetBuilderDefaults();
     void fetchActiveShare();
-  }, [open, fetchActiveShare, resetBuilderDefaults]);
+  }, [open, activated, fetchActiveShare, resetBuilderDefaults]);
 
   // Subjects required by currently selected timetable items
   const requiredSubjectIdsForTimetable = useMemo(() => {
@@ -384,7 +398,7 @@ export function ShareSetupSection({
   ];
 
   return (
-    <div className="pt-3 border-t border-gcal-borderLight space-y-3">
+    <div className={`${embedded ? '' : 'pt-3 border-t border-gcal-borderLight '}space-y-3`}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-gcal-textSubtle">
           <Share2 className="w-3.5 h-3.5 text-gcal-blue" />
@@ -397,6 +411,13 @@ export function ShareSetupSection({
           </span>
         )}
       </div>
+
+      {isCloudSignedIn && (
+        <p className="text-[12px] text-gcal-textMuted leading-relaxed">
+          Generate a one-time link to send chosen subjects, statuses, slots, preferences, or a
+          blank timetable to classmates.
+        </p>
+      )}
 
       {!isCloudSignedIn ? (
         <div className="rounded-2xl border border-gcal-borderLight bg-gcal-shell/60 p-3.5 space-y-2.5">

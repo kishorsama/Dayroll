@@ -86,7 +86,7 @@ export const CALENDAR_SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { keys: ['c'], description: 'Log new session' },
       { keys: ['Ctrl+Drag'], description: 'Duplicate session pill' },
-      { keys: ['s'], description: 'Open Settings & Slots' },
+      { keys: ['s'], description: 'Open Settings' },
       { keys: ['z'], description: 'Undo last action (or Ctrl/Cmd+Z)' },
       { keys: ['e', 'Enter'], description: 'Edit focused session pill' },
       { keys: ['Del', 'Backspace'], description: 'Delete focused session pill' },

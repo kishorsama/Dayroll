@@ -12,12 +12,13 @@ import {
   Download,
   HardDrive,
   HelpCircle,
+  Laptop,
   Loader2,
   LogIn,
   Menu,
-  Monitor,
   Moon,
   Settings,
+  Smartphone,
   Sun,
   Users,
 } from 'lucide-react';
@@ -25,6 +26,7 @@ import type { FileSyncState } from '../db/fileSync';
 import { usePeriodTransition } from '../hooks/usePeriodTransition';
 import type { ViewMode } from '../types';
 import { usePeriodSwipe } from '../utils/periodSwipe';
+import { isMobilePlatform } from '../utils/pwaInstall';
 import { useTheme, type ThemePreference } from '../utils/theme';
 import { UserAvatar } from './UserAvatar';
 import {
@@ -322,7 +324,11 @@ export function TopBar({
         >
           {(
             [
-              { id: 'system', label: 'As per system', Icon: Monitor },
+              {
+                id: 'system',
+                label: 'As per system',
+                Icon: isMobilePlatform() ? Smartphone : Laptop,
+              },
               { id: 'light', label: 'Light mode', Icon: Sun },
               { id: 'dark', label: 'Dark mode', Icon: Moon },
             ] as const
@@ -375,7 +381,7 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenRooms}
-          title="Rooms & Clubs — share sessions & inherit subjects"
+          title="Rooms & Clubs — sync & share setup with classmates"
           aria-label="Rooms and Clubs"
           className="hidden sm:inline-flex relative items-center gap-1.5 h-8 px-2.5 rounded-full border border-gcal-borderLight bg-gcal-surface hover:bg-gcal-hover text-gcal-text text-[12px] font-medium transition-colors shrink-0"
         >
@@ -411,8 +417,8 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenBackup}
-          title="Backup, Templates & Restore (JSON / CSV)"
-          aria-label="Backup, Templates and Restore"
+          title="Backup & Templates (JSON / CSV)"
+          aria-label="Backup and Templates"
           className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center text-gcal-textMuted hover:bg-gcal-hover transition-colors"
         >
           <DatabaseBackup className="w-[18px] h-[18px]" />

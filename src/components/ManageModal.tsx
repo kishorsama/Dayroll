@@ -5,10 +5,10 @@ import {
   Check,
   Download,
   GripVertical,
+  Laptop,
   Loader2,
   Lock,
   MessageSquare,
-  Monitor,
   Moon,
   Pencil,
   Plus,
@@ -21,7 +21,7 @@ import {
 import type { DeleteStatusResolution } from '../hooks/useAttendanceData';
 import { handleInternalLinkClick } from '../utils/appRoute';
 import { computeEdgeAutoScrollDelta } from '../utils/pointerDrag';
-import { usePwaInstall } from '../utils/pwaInstall';
+import { isMobilePlatform, usePwaInstall } from '../utils/pwaInstall';
 import type {
   AppSettings,
   Semester,
@@ -142,6 +142,7 @@ export function ManageModal({
 }: ManageModalProps) {
   const [tab, setTab] = useState<ManageTab>(initialTab);
   const { preference: themePreference, setThemePreference } = useTheme();
+  const SystemThemeIcon = isMobilePlatform() ? Smartphone : Laptop;
   const pwaInstall = usePwaInstall();
 
   // SlotType form state
@@ -1498,7 +1499,7 @@ export function ManageModal({
                 >
                   {(
                     [
-                      { id: 'system', label: 'System', Icon: Monitor },
+                      { id: 'system', label: 'System', Icon: SystemThemeIcon },
                       { id: 'light', label: 'Light', Icon: Sun },
                       { id: 'dark', label: 'Dark', Icon: Moon },
                     ] as const

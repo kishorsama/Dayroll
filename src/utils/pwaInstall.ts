@@ -102,6 +102,17 @@ export function detectInstallPlatform(
   return 'desktop-other';
 }
 
+export function isMobilePlatform(
+  platform: PwaInstallPlatform = detectInstallPlatform()
+): boolean {
+  return (
+    platform === 'ios-safari' ||
+    platform === 'ios-browser' ||
+    platform === 'android-firefox' ||
+    platform === 'android-chromium'
+  );
+}
+
 export function readInstallPromptDismissedAt(
   storage?: Pick<Storage, 'getItem'> | null
 ): number | null {

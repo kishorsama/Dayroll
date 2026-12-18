@@ -4,6 +4,7 @@ import {
   detectInstallPlatform,
   dismissInstallPrompt,
   initPwaInstallMonitor,
+  isMobilePlatform,
   isStandalonePwa,
   PWA_INSTALL_DISMISSED_AT_KEY,
   PWA_INSTALL_SNOOZE_MS,
@@ -101,6 +102,12 @@ describe('pwaInstall utilities', () => {
         0
       )
     ).toBe('desktop-other');
+
+    expect(isMobilePlatform('ios-safari')).toBe(true);
+    expect(isMobilePlatform('android-chromium')).toBe(true);
+    expect(isMobilePlatform('macos-safari')).toBe(false);
+    expect(isMobilePlatform('desktop-chromium')).toBe(false);
+    expect(isMobilePlatform('desktop-other')).toBe(false);
   });
 
   it('detects standalone display modes, iOS standalone, and TWA referrer', () => {
