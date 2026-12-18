@@ -4,6 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import esbuild from 'esbuild';
+import { MAX_BACKUP_BYTES } from '../shared/backupPayload.mjs';
 
 if (!globalThis.crypto?.subtle) {
   Object.defineProperty(globalThis, 'crypto', {
@@ -19,6 +20,32 @@ const WRANGLER_DIR = path.resolve(ROOT_DIR, '.wrangler');
 const DEFAULT_DB_FILE = path.resolve(WRANGLER_DIR, 'local-cloud-db.json');
 const PORT = Number(process.env.CLOUD_PREVIEW_PORT || process.env.PORT || 8787);
 const HOST = process.env.HOST || '127.0.0.1';
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+class PreviewPayloadTooLargeError extends Error {
+  constructor() {
+    super('Payload too large');
+  }
+}
+
+function extractHostname(hostHeader) {
+  if (!hostHeader || typeof hostHeader !== 'string') return '';
+  const trimmed = hostHeader.trim().toLowerCase();
+  if (trimmed.startsWith('[')) {
+    const closeIdx = trimmed.indexOf(']');
+    return closeIdx > 0 ? trimmed.slice(0, closeIdx + 1) : '';
+  }
+  const colonIdx = trimmed.indexOf(':');
+  return colonIdx === -1 ? trimmed : trimmed.slice(0, colonIdx);
+}
+
+export function isAllowedPreviewHostHeader(hostHeader, boundHost = HOST) {
+  if (!LOOPBACK_HOSTS.has(String(boundHost).toLowerCase())) {
+    return true;
+  }
+  const hostname = extractHostname(hostHeader);
+  return LOOPBACK_HOSTS.has(hostname);
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -167,6 +194,27 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
       const avatar = state.user_avatars.find((a) => a.user_id === bound[0]);
       if (!avatar) return null;
       return { ...avatar };
+    }
+
+    if (
+      sql.includes('FROM room_members viewer') &&
+      sql.includes('JOIN room_members target')
+    ) {
+      const [viewerUserId, targetUserId] = bound;
+      for (const viewer of state.room_members) {
+        if (viewer.user_id !== viewerUserId || viewer.status !== 'accepted') continue;
+        const target = state.room_members.find(
+          (m) =>
+            m.room_id === viewer.room_id &&
+            m.user_id === targetUserId &&
+            (m.status === 'accepted' ||
+              (m.status === 'pending' && viewer.role === 'creator'))
+        );
+        if (target) {
+          return { room_id: viewer.room_id };
+        }
+      }
+      return null;
     }
 
     if (sql.includes('FROM recovery_codes')) {
@@ -510,8 +558,15 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
       return { success: true, mutated: true };
     }
     if (sql.startsWith('UPDATE users SET email = ? WHERE id = ?')) {
-      const u = state.users.find((row) => row.id === bound[1]);
-      if (u) u.email = bound[0];
+      const [nextEmail, targetId] = bound;
+      if (
+        nextEmail !== null &&
+        state.users.some((row) => row.id !== targetId && row.email === nextEmail)
+      ) {
+        throw new Error('UNIQUE constraint failed: users.email');
+      }
+      const u = state.users.find((row) => row.id === targetId);
+      if (u) u.email = nextEmail;
       return { success: true, mutated: true };
     }
     if (sql.startsWith('DELETE FROM users WHERE id = ?')) {
@@ -566,13 +621,30 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
     if (sql.startsWith('INSERT INTO user_attendance')) {
       const [user_id, payload, updated_at] = bound;
       const existing = state.user_attendance.find((a) => a.user_id === user_id);
+      if (sql.includes('DO NOTHING')) {
+        if (existing) {
+          return { success: true, meta: { changes: 0 }, mutated: false };
+        }
+        state.user_attendance.push({ user_id, payload, updated_at });
+        return { success: true, meta: { changes: 1 }, mutated: true };
+      }
       if (existing) {
         existing.payload = payload;
         existing.updated_at = updated_at;
       } else {
         state.user_attendance.push({ user_id, payload, updated_at });
       }
-      return { success: true, mutated: true };
+      return { success: true, meta: { changes: 1 }, mutated: true };
+    }
+    if (sql.startsWith('UPDATE user_attendance SET payload = ?, updated_at = ?')) {
+      const [payload, updated_at, user_id, expected_updated_at] = bound;
+      const existing = state.user_attendance.find((a) => a.user_id === user_id);
+      if (!existing || existing.updated_at !== expected_updated_at) {
+        return { success: true, meta: { changes: 0 }, mutated: false };
+      }
+      existing.payload = payload;
+      existing.updated_at = updated_at;
+      return { success: true, meta: { changes: 1 }, mutated: true };
     }
     if (sql.startsWith('DELETE FROM user_attendance WHERE user_id = ?')) {
       state.user_attendance = state.user_attendance.filter((a) => a.user_id !== bound[0]);
@@ -1042,8 +1114,18 @@ export function createDistAssetsFetcher(distDir = DIST_DIR) {
       }
 
       try {
-        const content = await fs.readFile(targetPath);
-        const ext = path.extname(targetPath).toLowerCase();
+        const [realDistDir, realTargetPath] = await Promise.all([
+          fs.realpath(distDir),
+          fs.realpath(targetPath),
+        ]);
+        if (
+          realTargetPath !== realDistDir &&
+          !realTargetPath.startsWith(realDistDir + path.sep)
+        ) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        const content = await fs.readFile(realTargetPath);
+        const ext = path.extname(realTargetPath).toLowerCase();
         return new Response(content, {
           status: 200,
           headers: {
@@ -1081,12 +1163,42 @@ export async function loadCompiledWorker(rootDir = ROOT_DIR) {
   return mod.default;
 }
 
-function readNodeRequestBody(req) {
+function readNodeRequestBody(req, maxBytes = MAX_BACKUP_BYTES) {
+  const lenHeader = req?.headers?.['content-length'];
+  if (lenHeader !== undefined) {
+    const declared = Number(lenHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return Promise.reject(new PreviewPayloadTooLargeError());
+    }
+  }
+
   return new Promise((resolve, reject) => {
     const chunks = [];
-    req.on('data', (chunk) => chunks.push(chunk));
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    let totalBytes = 0;
+    let settled = false;
+    req.on('data', (chunk) => {
+      if (settled) return;
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        settled = true;
+        req.destroy();
+        reject(new PreviewPayloadTooLargeError());
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!settled) {
+        settled = true;
+        resolve(Buffer.concat(chunks));
+      }
+    });
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
   });
 }
 
@@ -1115,9 +1227,18 @@ export async function createLocalCloudPreviewServer(options = {}) {
       process.env.GOOGLE_CLIENT_SECRET ?? devVars.GOOGLE_CLIENT_SECRET,
   };
 
+  const boundHost = options.host ?? HOST;
   const server = http.createServer(async (req, res) => {
     try {
-      const host = req.headers.host || `${HOST}:${PORT}`;
+      if (!isAllowedPreviewHostHeader(req.headers.host, boundHost)) {
+        res.statusCode = 403;
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.end('Forbidden host');
+        return;
+      }
+
+      const host = req.headers.host || `${boundHost}:${PORT}`;
       const fullUrl = `http://${host}${req.url || '/'}`;
       const method = (req.method || 'GET').toUpperCase();
       const headers = new Headers();
@@ -1129,10 +1250,21 @@ export async function createLocalCloudPreviewServer(options = {}) {
         }
       }
 
-      const body =
-        method === 'GET' || method === 'HEAD'
-          ? undefined
-          : await readNodeRequestBody(req);
+      let body;
+      if (method !== 'GET' && method !== 'HEAD') {
+        try {
+          body = await readNodeRequestBody(req);
+        } catch (err) {
+          if (err instanceof PreviewPayloadTooLargeError) {
+            res.statusCode = 413;
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.end('Payload too large');
+            return;
+          }
+          throw err;
+        }
+      }
 
       const webReq = new Request(fullUrl, { method, headers, body });
       const webRes = await worker.fetch(webReq, env);
@@ -1152,10 +1284,15 @@ export async function createLocalCloudPreviewServer(options = {}) {
 
       const arrayBuf = await webRes.arrayBuffer();
       res.end(Buffer.from(arrayBuf));
-    } catch (err) {
-      res.statusCode = 500;
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-      res.end(err instanceof Error ? err.message : 'Internal Server Error');
+    } catch {
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+      }
+      if (!res.writableEnded) {
+        res.end('Internal Server Error');
+      }
     }
   });
 

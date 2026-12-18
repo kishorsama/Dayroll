@@ -1,5 +1,10 @@
-import { cleanupUserRoomsOnAccountDelete } from './roomsSchema';
-import { isSameOriginStateChange } from './security';
+import { cleanupUserRoomsOnAccountDelete, ensureRoomsTables } from './roomsSchema';
+import {
+  enforceHttpsRequest,
+  isHttpsUrl,
+  isSameOriginStateChange,
+  withSecurityHeaders,
+} from './security';
 
 export interface D1RunResultLike {
   success?: boolean;
@@ -561,7 +566,7 @@ export async function authenticateSession(
     email: row.email,
     displayName: row.display_name || row.username,
     hasPassword: Boolean(row.password_hash),
-    avatarUrl: buildAvatarUrl(row.avatar_updated_at),
+    avatarUrl: buildAvatarUrl(row.avatar_updated_at, row.id),
   };
 }
 
@@ -678,8 +683,16 @@ async function readJsonBody(request: Request): Promise<{
   }
 }
 
-export function buildAvatarUrl(updatedAt: string | null | undefined): string | null {
-  return updatedAt ? `/api/auth/avatar?v=${encodeURIComponent(updatedAt)}` : null;
+export function buildAvatarUrl(
+  updatedAt: string | null | undefined,
+  userId?: string
+): string | null {
+  if (!updatedAt) return null;
+  const params = new URLSearchParams({ v: updatedAt });
+  if (userId) {
+    params.set('userId', userId);
+  }
+  return `/api/auth/avatar?${params.toString()}`;
 }
 
 function toAuthUser(row: UserRow, avatarUpdatedAt?: string | null): AuthUser {
@@ -689,7 +702,7 @@ function toAuthUser(row: UserRow, avatarUpdatedAt?: string | null): AuthUser {
     email: row.email,
     displayName: row.display_name,
     hasPassword: Boolean(row.password_hash),
-    avatarUrl: buildAvatarUrl(avatarUpdatedAt),
+    avatarUrl: buildAvatarUrl(avatarUpdatedAt, row.id),
   };
 }
 
@@ -942,6 +955,43 @@ export function buildRateLimitKeys(
   return keys;
 }
 
+/**
+ * Keys auth throttling on (IP, identifier) rather than identifier alone so one
+ * attacker IP cannot lock a victim's legitimate IP out of signing in or resetting.
+ */
+export function buildScopedAuthRateLimitKeys(
+  prefix: string,
+  clientIp: string | null,
+  identifier: string
+): { ipKey: string; scopedUserKey: string; keys: string[] } {
+  const ipScope = clientIp ?? 'noip';
+  const ipKey = `${prefix}:ip:${ipScope}`;
+  const scopedUserKey = `${prefix}:ip:${ipScope}:u:${identifier}`;
+  return {
+    ipKey,
+    scopedUserKey,
+    keys: [ipKey, scopedUserKey],
+  };
+}
+
+async function recordAuthFailureLimits(
+  db: D1DatabaseLike,
+  ipKey: string,
+  scopedUserKey: string,
+  ipMaxAttempts: number,
+  userMaxAttempts: number,
+  windowSeconds = 900
+): Promise<void> {
+  await recordRateLimitFailure(db, ipKey, ipMaxAttempts, windowSeconds, windowSeconds);
+  await recordRateLimitFailure(
+    db,
+    scopedUserKey,
+    userMaxAttempts,
+    windowSeconds,
+    windowSeconds
+  );
+}
+
 export async function checkRateLimits(
   db: D1DatabaseLike,
   keys: readonly string[]
@@ -1045,12 +1095,10 @@ async function handleSignup(
   secret: string
 ): Promise<Response> {
   const clientIp = getClientIp(request);
-  const ipKey = clientIp ? `signup:ip:${clientIp}` : null;
-  if (ipKey) {
-    const retryAfter = await checkRateLimits(db, [ipKey]);
-    if (retryAfter !== null) {
-      return rateLimitResponse(retryAfter);
-    }
+  const ipKey = `signup:ip:${clientIp ?? 'noip'}`;
+  const retryAfter = await checkRateLimits(db, [ipKey]);
+  if (retryAfter !== null) {
+    return rateLimitResponse(retryAfter);
   }
 
   const bodyRes = await readJsonBody(request);
@@ -1086,9 +1134,7 @@ async function handleSignup(
   }
   const password = body.password;
 
-  if (ipKey) {
-    await recordRateLimitFailure(db, ipKey, 10, 3600, 3600);
-  }
+  await recordRateLimitFailure(db, ipKey, 10, 3600, 3600);
 
   const rawDisplay =
     typeof body.displayName === 'string' ? body.displayName.trim() : '';
@@ -1173,12 +1219,10 @@ async function handleResetPassword(
   secret: string
 ): Promise<Response> {
   const clientIp = getClientIp(request);
-  const ipKey = clientIp ? `reset:ip:${clientIp}` : null;
-  if (ipKey) {
-    const ipBlocked = await checkRateLimits(db, [ipKey]);
-    if (ipBlocked !== null) {
-      return rateLimitResponse(ipBlocked);
-    }
+  const preCheckIpKey = `reset:ip:${clientIp ?? 'noip'}`;
+  const ipBlocked = await checkRateLimits(db, [preCheckIpKey]);
+  if (ipBlocked !== null) {
+    return rateLimitResponse(ipBlocked);
   }
 
   const bodyRes = await readJsonBody(request);
@@ -1213,8 +1257,12 @@ async function handleResetPassword(
   }
   const newPassword = body.newPassword;
 
-  const userKey = `reset:u:${normalized.identifier}`;
-  const blocked = await checkRateLimits(db, buildRateLimitKeys('reset', clientIp, normalized.identifier));
+  const {
+    ipKey: resetIpKey,
+    scopedUserKey: resetUserKey,
+    keys: resetKeys,
+  } = buildScopedAuthRateLimitKeys('reset', clientIp, normalized.identifier);
+  const blocked = await checkRateLimits(db, resetKeys);
   if (blocked !== null) {
     return rateLimitResponse(blocked);
   }
@@ -1233,8 +1281,7 @@ async function handleResetPassword(
 
   if (!row || !row.password_hash) {
     await verifyPassword(newPassword, DUMMY_PASSWORD_HASH);
-    if (ipKey) await recordRateLimitFailure(db, ipKey, 15, 900, 900);
-    await recordRateLimitFailure(db, userKey, 5, 900, 900);
+    await recordAuthFailureLimits(db, resetIpKey, resetUserKey, 15, 5);
     return jsonResponse({ error: 'Invalid username/email or recovery code.' }, 401);
   }
 
@@ -1249,8 +1296,7 @@ async function handleResetPassword(
 
   if (!recoveryRow) {
     await verifyPassword(newPassword, DUMMY_PASSWORD_HASH);
-    if (ipKey) await recordRateLimitFailure(db, ipKey, 15, 900, 900);
-    await recordRateLimitFailure(db, userKey, 5, 900, 900);
+    await recordAuthFailureLimits(db, resetIpKey, resetUserKey, 15, 5);
     return jsonResponse({ error: 'Invalid username/email or recovery code.' }, 401);
   }
 
@@ -1275,8 +1321,7 @@ async function handleResetPassword(
 
   if (matchedIndex === -1) {
     await verifyPassword(newPassword, DUMMY_PASSWORD_HASH);
-    if (ipKey) await recordRateLimitFailure(db, ipKey, 15, 900, 900);
-    await recordRateLimitFailure(db, userKey, 5, 900, 900);
+    await recordAuthFailureLimits(db, resetIpKey, resetUserKey, 15, 5);
     return jsonResponse({ error: 'Invalid username/email or recovery code.' }, 401);
   }
 
@@ -1295,8 +1340,7 @@ async function handleResetPassword(
     .run()) as D1RunResultLike | undefined;
 
   if (casResult?.meta?.changes === 0) {
-    if (ipKey) await recordRateLimitFailure(db, ipKey, 15, 900, 900);
-    await recordRateLimitFailure(db, userKey, 5, 900, 900);
+    await recordAuthFailureLimits(db, resetIpKey, resetUserKey, 15, 5);
     return jsonResponse({ error: 'Invalid username/email or recovery code.' }, 401);
   }
 
@@ -1314,7 +1358,7 @@ async function handleResetPassword(
     await revokeSessionsStmt.run();
   }
 
-  await clearRateLimit(db, userKey);
+  await clearRateLimit(db, resetUserKey);
 
   const user = toAuthUser(row, await getUserAvatarUpdatedAt(db, row.id));
   const cookie = await createSessionCookieHeader(
@@ -1559,12 +1603,10 @@ async function handleLogin(
   secret: string
 ): Promise<Response> {
   const clientIp = getClientIp(request);
-  const ipKey = clientIp ? `login:ip:${clientIp}` : null;
-  if (ipKey) {
-    const ipBlocked = await checkRateLimits(db, [ipKey]);
-    if (ipBlocked !== null) {
-      return rateLimitResponse(ipBlocked);
-    }
+  const preCheckIpKey = `login:ip:${clientIp ?? 'noip'}`;
+  const ipBlocked = await checkRateLimits(db, [preCheckIpKey]);
+  if (ipBlocked !== null) {
+    return rateLimitResponse(ipBlocked);
   }
 
   const bodyRes = await readJsonBody(request);
@@ -1585,16 +1627,19 @@ async function handleLogin(
     return jsonResponse({ error: 'Username/email and password are required.' }, 400);
   }
 
-  const userKey = `login:u:${normalized.identifier}`;
-  const blocked = await checkRateLimits(db, buildRateLimitKeys('login', clientIp, normalized.identifier));
+  const {
+    ipKey: loginIpKey,
+    scopedUserKey: loginUserKey,
+    keys: loginKeys,
+  } = buildScopedAuthRateLimitKeys('login', clientIp, normalized.identifier);
+  const blocked = await checkRateLimits(db, loginKeys);
   if (blocked !== null) {
     return rateLimitResponse(blocked);
   }
 
   if (password.length > MAX_PASSWORD_LENGTH) {
     await verifyPassword('invalid', DUMMY_PASSWORD_HASH);
-    if (ipKey) await recordRateLimitFailure(db, ipKey, 25, 900, 900);
-    await recordRateLimitFailure(db, userKey, 10, 900, 900);
+    await recordAuthFailureLimits(db, loginIpKey, loginUserKey, 25, 10);
     return jsonResponse({ error: 'Invalid username/email or password.' }, 401);
   }
 
@@ -1613,19 +1658,17 @@ async function handleLogin(
   if (!row || !row.password_hash) {
     // Burn comparable PBKDF2 time to avoid leaking account existence or auth method
     await verifyPassword(password, DUMMY_PASSWORD_HASH);
-    if (ipKey) await recordRateLimitFailure(db, ipKey, 25, 900, 900);
-    await recordRateLimitFailure(db, userKey, 10, 900, 900);
+    await recordAuthFailureLimits(db, loginIpKey, loginUserKey, 25, 10);
     return jsonResponse({ error: 'Invalid username/email or password.' }, 401);
   }
 
   const valid = await verifyPassword(password, row.password_hash);
   if (!valid) {
-    if (ipKey) await recordRateLimitFailure(db, ipKey, 25, 900, 900);
-    await recordRateLimitFailure(db, userKey, 10, 900, 900);
+    await recordAuthFailureLimits(db, loginIpKey, loginUserKey, 25, 10);
     return jsonResponse({ error: 'Invalid username/email or password.' }, 401);
   }
 
-  await clearRateLimit(db, userKey);
+  await clearRateLimit(db, loginUserKey);
 
   // Transparently upgrade legacy lower-iteration password hashes to current strength
   const currentIters = getPasswordHashIterations(row.password_hash);
@@ -1995,9 +2038,39 @@ async function handleGetAvatar(
     return jsonResponse({ error: 'Authentication required.' }, 401);
   }
 
+  const url = new URL(request.url);
+  const requestedUserId = url.searchParams.get('userId')?.trim() || user.id;
+  if (requestedUserId.length > 128) {
+    return jsonResponse({ error: 'Invalid user ID.' }, 400);
+  }
+
+  if (requestedUserId !== user.id) {
+    await ensureRoomsTables(db);
+    const sharedRoomAccess = await db
+      .prepare(
+        `SELECT viewer.room_id AS room_id
+         FROM room_members viewer
+         JOIN room_members target ON target.room_id = viewer.room_id
+         WHERE viewer.user_id = ?
+           AND viewer.status = 'accepted'
+           AND target.user_id = ?
+           AND (
+             target.status = 'accepted'
+             OR (target.status = 'pending' AND viewer.role = 'creator')
+           )
+         LIMIT 1`
+      )
+      .bind(user.id, requestedUserId)
+      .first<{ room_id: string }>();
+
+    if (!sharedRoomAccess) {
+      return jsonResponse({ error: 'You do not have access to this avatar.' }, 403);
+    }
+  }
+
   const avatar = await db
     .prepare('SELECT mime_type, data_base64, updated_at FROM user_avatars WHERE user_id = ?')
-    .bind(user.id)
+    .bind(requestedUserId)
     .first<AvatarRow>();
 
   if (!avatar || !ALLOWED_AVATAR_MIMES.has(avatar.mime_type)) {
@@ -2019,7 +2092,7 @@ async function handleGetAvatar(
   });
 }
 
-export async function handleAuthRequest(
+async function dispatchAuthRequest(
   request: Request,
   env: CloudEnv
 ): Promise<Response> {
@@ -2100,4 +2173,20 @@ export async function handleAuthRequest(
   }
 
   return jsonResponse({ error: 'Not found' }, 404);
+}
+
+export async function handleAuthRequest(
+  request: Request,
+  env: CloudEnv
+): Promise<Response> {
+  const httpsRedirectOrBlock = enforceHttpsRequest(request);
+  if (httpsRedirectOrBlock) {
+    return httpsRedirectOrBlock;
+  }
+
+  const res = await dispatchAuthRequest(request, env);
+  return withSecurityHeaders(res, {
+    isApi: true,
+    isHttps: isHttpsUrl(request.url),
+  });
 }

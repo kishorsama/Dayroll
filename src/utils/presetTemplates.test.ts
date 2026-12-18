@@ -20,6 +20,8 @@ describe('presetTemplates', () => {
     expect(sem8).toBeDefined();
     expect(sem8!.payload.subjects).toHaveLength(6);
     expect(sem8!.payload.statuses).toHaveLength(3);
+    const offStatus = sem8!.payload.statuses.find((s) => s.label === 'Off');
+    expect(offStatus?.category).toBe('EXCLUDED');
     expect(sem8!.payload.slotTypes).toHaveLength(4);
     expect(sem8!.payload.sessions).toHaveLength(11);
     expect(sem8!.payload.semesters).toHaveLength(2);

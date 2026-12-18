@@ -52,6 +52,8 @@ interface RemoteApiPutResponse {
   storage?: 'local-file' | 'cloud';
   saved_at?: string;
   user?: CloudAuthUser | null;
+  conflict?: boolean;
+  current_updated_at?: string | null;
   error?: string;
 }
 
@@ -231,7 +233,8 @@ function clearDebounceTimer(): void {
 
 async function putCurrentDataToRemote(
   targetStorage: SyncStorageTarget,
-  expectedEpoch = syncEpoch
+  expectedEpoch = syncEpoch,
+  options: { forceOverwrite?: boolean } = {}
 ): Promise<void> {
   if (expectedEpoch !== syncEpoch) return;
 
@@ -250,9 +253,20 @@ async function putCurrentDataToRemote(
     const payload = await exportBackupData();
     if (expectedEpoch !== syncEpoch) return;
 
+    const effectiveStorage = targetStorage ?? state.storage;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (effectiveStorage === 'cloud' && !options.forceOverwrite) {
+      const knownRemoteAt = readStorage(REMOTE_AT_KEY);
+      if (knownRemoteAt) {
+        headers['If-Match'] = `"${knownRemoteAt}"`;
+      } else {
+        headers['If-None-Match'] = '*';
+      }
+    }
+
     const res = await fetch('/api/data', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(payload),
       cache: 'no-store',
       credentials: 'same-origin',
@@ -276,6 +290,54 @@ async function putCurrentDataToRemote(
         stayOfflineOptOut: hasStayOfflineOptOut(),
         user: null,
         googleEnabled: Boolean(json?.googleEnabled ?? state.googleEnabled),
+      });
+      return;
+    }
+
+    if (res.status === 409) {
+      let latestData: unknown = undefined;
+      let latestUpdatedAt: string | null = json?.current_updated_at ?? null;
+      let latestUser = state.user;
+      let latestGoogleEnabled = state.googleEnabled;
+
+      try {
+        const latestRes = await fetch('/api/data', {
+          cache: 'no-store',
+          credentials: 'same-origin',
+          signal: controller?.signal,
+        });
+        if (expectedEpoch !== syncEpoch) return;
+        if (latestRes.ok) {
+          const latestJson = await parseJsonSafe<RemoteApiGetResponse>(latestRes);
+          if (expectedEpoch !== syncEpoch) return;
+          if (latestJson) {
+            latestData = latestJson.exists ? latestJson.data ?? null : null;
+            latestUpdatedAt = latestJson.updated_at ?? latestUpdatedAt;
+            latestUser = latestJson.user ?? latestUser;
+            latestGoogleEnabled = Boolean(latestJson.googleEnabled ?? latestGoogleEnabled);
+          }
+        }
+      } catch {
+        // Fall back to resolving on user action if background GET fails
+      }
+
+      pendingRemote = {
+        data: latestData,
+        updatedAt: latestUpdatedAt,
+        storage: 'cloud',
+        user: latestUser,
+        googleEnabled: latestGoogleEnabled,
+      };
+      setDirty(true);
+      emit({
+        status: 'conflict',
+        storage: 'cloud',
+        error: null,
+        lastSavedAt: state.lastSavedAt,
+        remoteUpdatedAt: latestUpdatedAt,
+        stayOfflineOptOut: hasStayOfflineOptOut(),
+        user: latestUser,
+        googleEnabled: latestGoogleEnabled,
       });
       return;
     }
@@ -668,7 +730,7 @@ export async function resolveSyncConflict(
   hydrated = true;
 
   if (choice === 'keep-local') {
-    await putCurrentDataToRemote(targetStorage, epoch);
+    await putCurrentDataToRemote(targetStorage, epoch, { forceOverwrite: true });
     return;
   }
 

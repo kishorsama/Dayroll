@@ -97,9 +97,11 @@ interface MockSuggestionState {
 function createMockRoomsD1(): D1DatabaseLike & {
   seedUser: (id: string, username: string, displayName: string) => void;
   setAttendance: (userId: string, payload: Record<string, unknown>) => void;
+  setAvatarUpdatedAt: (userId: string, updatedAt: string | null) => void;
   getRoomsCount: () => number;
 } {
   const users = new Map<string, MockUser>();
+  const userAvatars = new Map<string, string>();
   const authSessions = new Map<
     string,
     { id: string; user_id: string; expires_at: number; created_at: string }
@@ -213,7 +215,7 @@ function createMockRoomsD1(): D1DatabaseLike & {
           id: u.id,
           username: u.username,
           display_name: u.display_name,
-          avatar_updated_at: null,
+          avatar_updated_at: userAvatars.get(u.id) ?? null,
           attendance_payload: att?.payload ?? null,
         } as unknown as T;
       }
@@ -267,7 +269,7 @@ function createMockRoomsD1(): D1DatabaseLike & {
               accepted_at: m.accepted_at,
               username: u.username,
               display_name: u.display_name,
-              avatar_updated_at: null,
+              avatar_updated_at: userAvatars.get(m.user_id) ?? null,
               attendance_payload: att?.payload ?? null,
             };
           });
@@ -843,6 +845,13 @@ function createMockRoomsD1(): D1DatabaseLike & {
         payload: JSON.stringify(payload),
         updated_at: new Date().toISOString(),
       });
+    },
+    setAvatarUpdatedAt(userId, updatedAt) {
+      if (updatedAt) {
+        userAvatars.set(userId, updatedAt);
+      } else {
+        userAvatars.delete(userId);
+      }
     },
     getRoomsCount() {
       return rooms.size;
@@ -1796,6 +1805,161 @@ describe('Cloudflare D1 /api/rooms handler', () => {
       viewerSessionId: 'alex-s1',
       localStatusId: 'alex-absent',
     });
+  });
+
+  it('includes peer userId in avatarUrl, blocks rejected re-join spam, validates colors, and bounds resolve IDs & room count', async () => {
+    const db = createMockRoomsD1();
+    await ensureUsersTable(db);
+    db.seedUser('u1', 'alex', 'Alex');
+    db.seedUser('u2', 'bob', 'Bob');
+    db.setAvatarUpdatedAt('u2', '2026-12-18T00:00:00.000Z');
+    const cookieAlex = await makeCookie(db, 'u1', 'alex', 'Alex');
+    const cookieBob = await makeCookie(db, 'u2', 'bob', 'Bob');
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+    const createRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlex, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Hardened Room' }),
+      }),
+      env
+    );
+    expect(createRes.status).toBe(201);
+    const { room } = (await createRes.json()) as { room: { id: string; code: string } };
+
+    // Bob requests join, Alex rejects -> Bob cannot re-request with the same code
+    const join1 = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/join`, {
+        method: 'POST',
+        headers: { Cookie: cookieBob, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: room.code }),
+      }),
+      env
+    );
+    expect(join1.status).toBe(201);
+
+    const rejectRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/requests/u2`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlex, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reject' }),
+      }),
+      env
+    );
+    expect(rejectRes.status).toBe(200);
+
+    const reJoinAfterReject = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/join`, {
+        method: 'POST',
+        headers: { Cookie: cookieBob, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: room.code }),
+      }),
+      env
+    );
+    expect(reJoinAfterReject.status).toBe(403);
+
+    // Seed u3 as accepted peer with invalid color strings in snapshot -> falls back safely
+    db.seedUser('u3', 'claire', 'Claire');
+    db.setAvatarUpdatedAt('u3', '2026-12-18T01:00:00.000Z');
+    const cookieClaire = await makeCookie(db, 'u3', 'claire', 'Claire');
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/join`, {
+        method: 'POST',
+        headers: { Cookie: cookieClaire, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: room.code }),
+      }),
+      env
+    );
+    await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}/requests/u3`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlex, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'accept' }),
+      }),
+      env
+    );
+    db.setAttendance('u3', {
+      version: 1,
+      subjects: [
+        { id: 'sub-c1', name: 'Security', color: 'javascript:alert(1)', disabled_mode: 'none' },
+      ],
+      statuses: [
+        { id: 'st-c1', label: 'Present', category: 'ATTENDED', color: 'red;position:fixed' },
+      ],
+      slotTypes: [],
+      sessions: [
+        {
+          id: 'sess-c1',
+          date: '2026-12-18',
+          start_time: '09:00',
+          end_time: '10:00',
+          subject_id: 'sub-c1',
+          status_id: 'st-c1',
+          points: 1,
+          created_at: Date.now(),
+          updated_at: Date.now(),
+        },
+      ],
+    });
+
+    const detailRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/${room.id}`, { headers: { Cookie: cookieAlex } }),
+      env
+    );
+    const detail = (await detailRes.json()) as {
+      members: Array<{
+        user: { id: string; avatarUrl: string | null };
+        subjects: Array<{ color: string }>;
+        statuses?: Array<{ color: string }>;
+      }>;
+    };
+    const claireMember = detail.members.find((m) => m.user.id === 'u3')!;
+    expect(claireMember.user.avatarUrl).toContain('userId=u3');
+    expect(claireMember.subjects[0].color).toBe('#4285f4');
+    expect(claireMember.statuses![0].color).toBe('#5f6368');
+
+    // Oversized resolve IDs (>128 chars) are rejected cleanly
+    const oversizedResolve = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms/suggestions/resolve`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlex, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          operations: [
+            {
+              action: 'accept',
+              roomId: room.id,
+              sourceUserId: 'u'.repeat(200),
+              sourceSessionId: 'sess-c1',
+            },
+          ],
+        }),
+      }),
+      env
+    );
+    expect(oversizedResolve.status).toBe(403);
+
+    // Enforces MAX_ROOMS_PER_USER (50) room creation cap
+    for (let i = 1; i < 50; i += 1) {
+      const r = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms`, {
+          method: 'POST',
+          headers: { Cookie: cookieAlex, Origin: ORIGIN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: `Room ${i}` }),
+        }),
+        env
+      );
+      expect(r.status).toBe(201);
+    }
+    const overLimit = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms`, {
+        method: 'POST',
+        headers: { Cookie: cookieAlex, Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Room 51' }),
+      }),
+      env
+    );
+    expect(overLimit.status).toBe(429);
   });
 });
 

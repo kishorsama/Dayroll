@@ -63,6 +63,12 @@ function createMockAuthD1(): D1DatabaseLike {
     string,
     { user_id: string; payload: string; updated_at: string }
   >();
+  const roomMembers: Array<{
+    room_id: string;
+    user_id: string;
+    role: 'creator' | 'member';
+    status: 'accepted' | 'pending' | 'rejected';
+  }> = [];
 
   const makeStatement = (
     query: string,
@@ -157,6 +163,26 @@ function createMockAuthD1(): D1DatabaseLike {
         return (row
           ? { payload: row.payload, updated_at: row.updated_at }
           : null) as T | null;
+      }
+      if (
+        query.includes('FROM room_members viewer') &&
+        query.includes('JOIN room_members target')
+      ) {
+        const [viewerUserId, targetUserId] = bound as [string, string];
+        for (const viewer of roomMembers) {
+          if (viewer.user_id !== viewerUserId || viewer.status !== 'accepted') continue;
+          const target = roomMembers.find(
+            (m) =>
+              m.room_id === viewer.room_id &&
+              m.user_id === targetUserId &&
+              (m.status === 'accepted' ||
+                (m.status === 'pending' && viewer.role === 'creator'))
+          );
+          if (target) {
+            return { room_id: viewer.room_id } as unknown as T;
+          }
+        }
+        return null;
       }
       return null;
     },
@@ -428,6 +454,14 @@ function createMockAuthD1(): D1DatabaseLike {
   return {
     prepare(query: string) {
       return makeStatement(query);
+    },
+    seedRoomMember(
+      roomId: string,
+      userId: string,
+      role: 'creator' | 'member',
+      status: 'accepted' | 'pending' | 'rejected'
+    ) {
+      roomMembers.push({ room_id: roomId, user_id: userId, role, status });
     },
     async batch(statements: D1PreparedStatementLike[]) {
       const results = [];
@@ -1564,5 +1598,251 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
       'https://example.workers.dev/?auth_error=oauth_error'
     );
     expect(spuriousErrorCb.headers.get('set-cookie')).toBeNull();
+  });
+
+  it('scopes login and reset rate limits by IP+identifier to prevent lockout DoS, throttles un-headered signup, and sets API security headers', async () => {
+    const db = createMockAuthD1();
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+    const signupRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, 'CF-Connecting-IP': '203.0.113.1' },
+        body: JSON.stringify({ username: 'bob', password: 'password123' }),
+      }),
+      env
+    );
+    expect(signupRes.status).toBe(201);
+    expect(signupRes.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(signupRes.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    expect(signupRes.headers.get('strict-transport-security')).toBe('max-age=31536000');
+
+    // Attacker on IP-A triggers 10 failed logins and 5 failed resets against bob
+    for (let i = 0; i < 10; i += 1) {
+      const badLogin = await handleAuthRequest(
+        new Request('https://example.workers.dev/api/auth/login', {
+          method: 'POST',
+          headers: { ...SAME_ORIGIN_HEADERS, 'CF-Connecting-IP': '203.0.113.99' },
+          body: JSON.stringify({ username: 'bob', password: 'wrong-password' }),
+        }),
+        env
+      );
+      expect(badLogin.status).toBe(401);
+    }
+    const attackerBlockedLogin = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/login', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, 'CF-Connecting-IP': '203.0.113.99' },
+        body: JSON.stringify({ username: 'bob', password: 'password123' }),
+      }),
+      env
+    );
+    expect(attackerBlockedLogin.status).toBe(429);
+
+    for (let i = 0; i < 5; i += 1) {
+      const badReset = await handleAuthRequest(
+        new Request('https://example.workers.dev/api/auth/reset-password', {
+          method: 'POST',
+          headers: { ...SAME_ORIGIN_HEADERS, 'CF-Connecting-IP': '203.0.113.99' },
+          body: JSON.stringify({
+            username: 'bob',
+            recoveryCode: 'AAAAA-BBBBB',
+            newPassword: 'new-password-999',
+          }),
+        }),
+        env
+      );
+      expect(badReset.status).toBe(401);
+    }
+    const attackerBlockedReset = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/reset-password', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, 'CF-Connecting-IP': '203.0.113.99' },
+        body: JSON.stringify({
+          username: 'bob',
+          recoveryCode: 'AAAAA-BBBBB',
+          newPassword: 'new-password-999',
+        }),
+      }),
+      env
+    );
+    expect(attackerBlockedReset.status).toBe(429);
+
+    // Legitimate owner on IP-B is NOT locked out
+    const bobValidLogin = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/login', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, 'CF-Connecting-IP': '198.51.100.25' },
+        body: JSON.stringify({ username: 'bob', password: 'password123' }),
+      }),
+      env
+    );
+    expect(bobValidLogin.status).toBe(200);
+
+    // Even when CF-Connecting-IP is missing, signup is throttled after 10 attempts
+    for (let i = 0; i < 10; i += 1) {
+      const attempt = await handleAuthRequest(
+        new Request('https://example.workers.dev/api/auth/signup', {
+          method: 'POST',
+          headers: SAME_ORIGIN_HEADERS,
+          body: JSON.stringify({ username: 'bob', password: 'password123' }),
+        }),
+        env
+      );
+      expect(attempt.status).toBe(409);
+    }
+    const blockedNoIpSignup = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'noip-user', password: 'password123' }),
+      }),
+      env
+    );
+    expect(blockedNoIpSignup.status).toBe(429);
+  });
+
+  it('serves room peer avatars by userId only to accepted peers or pending-request room creators', async () => {
+    const db = createMockAuthD1();
+    const env = {
+      DB: db,
+      AUTH_SECRET: TEST_SECRET,
+      GOOGLE_CLIENT_ID: 'client-id',
+      GOOGLE_CLIENT_SECRET: 'client-secret',
+    };
+
+    const startRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/google'),
+      env
+    );
+    const state = new URL(startRes.headers.get('location')!).searchParams.get('state')!;
+    const stateCookie = extractCookiePair(startRes.headers.get('set-cookie'));
+
+    const alicePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x42]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const urlStr = String(input);
+        if (urlStr.includes('oauth2.googleapis.com/token')) {
+          return new Response(JSON.stringify({ access_token: 'tok' }), { status: 200 });
+        }
+        if (urlStr.includes('openidconnect.googleapis.com/v1/userinfo')) {
+          return new Response(
+            JSON.stringify({
+              sub: 'google-sub-alice-peer',
+              email: 'alicepeer@example.com',
+              email_verified: true,
+              name: 'Alice Peer',
+              picture: 'https://lh3.googleusercontent.com/a/alice-peer=s96-c',
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(alicePng, {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        });
+      })
+    );
+
+    await handleAuthRequest(
+      new Request(
+        `https://example.workers.dev/api/auth/callback?code=ok&state=${encodeURIComponent(state)}`,
+        { headers: { Cookie: stateCookie } }
+      ),
+      env
+    );
+    const aliceRow = await db
+      .prepare('SELECT id FROM users WHERE username = ? OR email = ?')
+      .bind('alicepeer@example.com', 'alicepeer@example.com')
+      .first<{ id: string }>();
+    expect(aliceRow).not.toBeNull();
+    const aliceId = aliceRow!.id;
+
+    // Sign up Bob (accepted peer), Dave (pending join requester), and Charlie (outsider)
+    const signupBob = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'bob', password: 'password123' }),
+      }),
+      env
+    );
+    const bobCookie = extractCookiePair(signupBob.headers.get('set-cookie'));
+    const bobId = ((await signupBob.json()) as { user: { id: string } }).user.id;
+
+    const signupDave = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'dave', password: 'password123' }),
+      }),
+      env
+    );
+    const daveCookie = extractCookiePair(signupDave.headers.get('set-cookie'));
+    const daveId = ((await signupDave.json()) as { user: { id: string } }).user.id;
+
+    const signupCharlie = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'charlie', password: 'password123' }),
+      }),
+      env
+    );
+    const charlieCookie = extractCookiePair(signupCharlie.headers.get('set-cookie'));
+
+    // Before joining a shared room, Bob cannot read Alice's avatar
+    const forbiddenBeforeJoin = await handleAuthRequest(
+      new Request(`https://example.workers.dev/api/auth/avatar?v=1&userId=${aliceId}`, {
+        headers: { Cookie: bobCookie },
+      }),
+      env
+    );
+    expect(forbiddenBeforeJoin.status).toBe(403);
+
+    // Room has Bob (creator, accepted), Alice (accepted), and Dave (pending)
+    db.seedRoomMember('room-1', bobId, 'creator', 'accepted');
+    db.seedRoomMember('room-1', aliceId, 'member', 'accepted');
+    db.seedRoomMember('room-1', daveId, 'member', 'pending');
+
+    // Accepted peer Bob can fetch Alice's actual PNG avatar bytes
+    const bobReadsAlice = await handleAuthRequest(
+      new Request(`https://example.workers.dev/api/auth/avatar?v=1&userId=${aliceId}`, {
+        headers: { Cookie: bobCookie },
+      }),
+      env
+    );
+    expect(bobReadsAlice.status).toBe(200);
+    expect(Array.from(new Uint8Array(await bobReadsAlice.arrayBuffer()))).toEqual(
+      Array.from(alicePng)
+    );
+
+    // Outsider Charlie still gets 403
+    const charlieReadsAlice = await handleAuthRequest(
+      new Request(`https://example.workers.dev/api/auth/avatar?v=1&userId=${aliceId}`, {
+        headers: { Cookie: charlieCookie },
+      }),
+      env
+    );
+    expect(charlieReadsAlice.status).toBe(403);
+
+    // Pending requester Dave cannot browse accepted member Alice's avatar yet
+    const daveReadsAlice = await handleAuthRequest(
+      new Request(`https://example.workers.dev/api/auth/avatar?v=1&userId=${aliceId}`, {
+        headers: { Cookie: daveCookie },
+      }),
+      env
+    );
+    expect(daveReadsAlice.status).toBe(403);
+
+    // Creator Bob can view pending requester Dave's avatar (404 since Dave has none -> passed ACL)
+    const creatorReadsPending = await handleAuthRequest(
+      new Request(`https://example.workers.dev/api/auth/avatar?v=1&userId=${daveId}`, {
+        headers: { Cookie: bobCookie },
+      }),
+      env
+    );
+    expect(creatorReadsPending.status).toBe(404);
   });
 });

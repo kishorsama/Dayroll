@@ -301,6 +301,11 @@ export function App() {
     setUndoToast({ id: Date.now() + Math.random(), message });
   }, []);
 
+  const cloudSyncDismissLockedRef = useRef(false);
+  const handleCloudSyncDismissLockedChange = useCallback((locked: boolean) => {
+    cloudSyncDismissLockedRef.current = locked;
+  }, []);
+
   const dismissUndo = useCallback(() => setUndoToast(null), []);
 
   useEffect(() => {
@@ -1598,6 +1603,10 @@ export function App() {
             setRoomsInitialRoomId(null);
             break;
           case 'cloud-sync':
+            if (cloudSyncDismissLockedRef.current) {
+              showInfoToast('Save your recovery codes and confirm before closing.');
+              break;
+            }
             setCloudSyncOpen(false);
             setCloudSyncIntent('default');
             break;
@@ -1637,7 +1646,7 @@ export function App() {
         setDraftSelection(null);
       }
     },
-    [closeTour, dismissOnboarding]
+    [closeTour, dismissOnboarding, showInfoToast]
   );
 
   const dismissBackLayersRef = useRef(handleDismissBackLayers);
@@ -2637,6 +2646,7 @@ export function App() {
         open={cloudSyncOpen}
         fileSync={fileSync}
         initialIntent={cloudSyncIntent}
+        onDismissLockedChange={handleCloudSyncDismissLockedChange}
         onClose={() => {
           setCloudSyncOpen(false);
           setCloudSyncIntent('default');

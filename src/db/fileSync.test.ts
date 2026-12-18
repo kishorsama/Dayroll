@@ -485,4 +485,69 @@ describe('multi-user cloud & local file sync client', () => {
     await modBob.resolveSyncConflict('use-remote');
     expect(mockDb.clearAllLocalData).toHaveBeenCalledTimes(1);
   });
+
+  it('sends If-Match header on cloud PUT, detects 409 conflicts from concurrent edits, and force-overwrites on keep-local', async () => {
+    localStorage.setItem('attendance_sync_last_user_id', 'u-alice');
+    localStorage.setItem('attendance_sync_remote_at', '2026-12-16T12:00:00.000Z');
+    mockDb.exportBackupData.mockResolvedValue(SAMPLE_BACKUP);
+
+    const putHeadersSeen: Array<Record<string, string>> = [];
+    let forceConflict = true;
+
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        const hdrs = new Headers(init.headers);
+        putHeadersSeen.push({
+          ifMatch: hdrs.get('If-Match') ?? '',
+          ifNoneMatch: hdrs.get('If-None-Match') ?? '',
+        });
+        if (forceConflict) {
+          forceConflict = false;
+          return new Response(
+            JSON.stringify({
+              error: 'Cloud attendance data changed on another device.',
+              conflict: true,
+              current_updated_at: '2026-12-16T12:30:00.000Z',
+            }),
+            { status: 409, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            storage: 'cloud',
+            saved_at: '2026-12-16T12:35:00.000Z',
+            user: USER_ALICE,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          exists: true,
+          storage: 'cloud',
+          updated_at: forceConflict ? '2026-12-16T12:00:00.000Z' : '2026-12-16T12:30:00.000Z',
+          user: USER_ALICE,
+          data: SAMPLE_BACKUP,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { initFileSync, retryFileSync, resolveSyncConflict } = await import('./fileSync');
+    await initFileSync();
+
+    // First PUT uses If-Match from known remote timestamp and turns 409 into conflict
+    await retryFileSync();
+    expect(putHeadersSeen[0].ifMatch).toBe('"2026-12-16T12:00:00.000Z"');
+    expect(localStorage.getItem('attendance_sync_dirty')).toBe('1');
+
+    // Keeping local changes resolves conflict by omitting If-Match (force overwrite)
+    await resolveSyncConflict('keep-local');
+    expect(putHeadersSeen[1].ifMatch).toBe('');
+    expect(putHeadersSeen[1].ifNoneMatch).toBe('');
+    expect(localStorage.getItem('attendance_sync_dirty')).toBeNull();
+    expect(localStorage.getItem('attendance_sync_remote_at')).toBe('2026-12-16T12:35:00.000Z');
+  });
 });

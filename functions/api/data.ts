@@ -10,8 +10,10 @@ import {
   type AuthUser,
   type CloudEnv,
   type D1DatabaseLike,
+  type D1RunResultLike,
 } from './auth';
 import {
+  enforceHttpsRequest,
   isHttpsUrl,
   isSameOriginStateChange,
   withSecurityHeaders,
@@ -63,7 +65,8 @@ async function handleGet(
         user,
         googleEnabled,
       },
-      200
+      200,
+      { ETag: `"${row.updated_at}"` }
     );
   } catch {
     return jsonResponse(
@@ -71,6 +74,30 @@ async function handleGet(
       500
     );
   }
+}
+
+type PutPrecondition =
+  | { mode: 'unconditional' }
+  | { mode: 'must_not_exist' }
+  | { mode: 'match'; expected: string };
+
+function parsePutPrecondition(request: Request): PutPrecondition {
+  const ifNoneMatch = request.headers.get('If-None-Match')?.trim();
+  if (ifNoneMatch === '*') {
+    return { mode: 'must_not_exist' };
+  }
+
+  const rawIfMatch = request.headers.get('If-Match')?.trim();
+  if (!rawIfMatch || rawIfMatch === '*') {
+    return { mode: 'unconditional' };
+  }
+  const strippedWeak = rawIfMatch.startsWith('W/') ? rawIfMatch.slice(2).trim() : rawIfMatch;
+  const unquoted =
+    strippedWeak.startsWith('"') && strippedWeak.endsWith('"') && strippedWeak.length >= 2
+      ? strippedWeak.slice(1, -1)
+      : strippedWeak;
+
+  return unquoted ? { mode: 'match', expected: unquoted } : { mode: 'unconditional' };
 }
 
 async function handlePut(
@@ -102,25 +129,84 @@ async function handlePut(
     return jsonResponse({ error: 'Invalid attendance backup payload.' }, 400);
   }
 
-  const savedAt = new Date().toISOString();
+  const precondition = parsePutPrecondition(request);
+  let savedAt = new Date().toISOString();
+  if (precondition.mode === 'match' && savedAt === precondition.expected) {
+    const prevMs = Date.parse(precondition.expected);
+    savedAt = new Date(Number.isFinite(prevMs) ? prevMs + 1 : Date.now() + 1).toISOString();
+  }
   const formatted = JSON.stringify(sanitized);
   if (new TextEncoder().encode(formatted).byteLength > MAX_CLOUD_PAYLOAD_BYTES) {
     return jsonResponse({ error: 'Payload too large (2 MB limit per user).' }, 413);
   }
 
   try {
-    await db
-      .prepare(
-        `INSERT INTO user_attendance (user_id, payload, updated_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET
-           payload = excluded.payload,
-           updated_at = excluded.updated_at`
-      )
-      .bind(user.id, formatted, savedAt)
-      .run();
+    if (precondition.mode === 'must_not_exist') {
+      const insertRes = (await db
+        .prepare(
+          `INSERT INTO user_attendance (user_id, payload, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(user_id) DO NOTHING`
+        )
+        .bind(user.id, formatted, savedAt)
+        .run()) as D1RunResultLike | undefined;
 
-    return jsonResponse({ ok: true, storage: 'cloud', saved_at: savedAt, user }, 200);
+      if (insertRes?.meta?.changes === 0) {
+        const existing = await db
+          .prepare('SELECT updated_at FROM user_attendance WHERE user_id = ?')
+          .bind(user.id)
+          .first<{ updated_at: string }>();
+        return jsonResponse(
+          {
+            error: 'Cloud attendance data already exists from another device.',
+            conflict: true,
+            current_updated_at: existing?.updated_at ?? null,
+          },
+          409
+        );
+      }
+    } else if (precondition.mode === 'match') {
+      const updateRes = (await db
+        .prepare(
+          `UPDATE user_attendance
+           SET payload = ?, updated_at = ?
+           WHERE user_id = ? AND updated_at = ?`
+        )
+        .bind(formatted, savedAt, user.id, precondition.expected)
+        .run()) as D1RunResultLike | undefined;
+
+      if (updateRes?.meta?.changes === 0) {
+        const existing = await db
+          .prepare('SELECT updated_at FROM user_attendance WHERE user_id = ?')
+          .bind(user.id)
+          .first<{ updated_at: string }>();
+        return jsonResponse(
+          {
+            error: 'Cloud attendance data changed on another device.',
+            conflict: true,
+            current_updated_at: existing?.updated_at ?? null,
+          },
+          409
+        );
+      }
+    } else {
+      await db
+        .prepare(
+          `INSERT INTO user_attendance (user_id, payload, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             payload = excluded.payload,
+             updated_at = excluded.updated_at`
+        )
+        .bind(user.id, formatted, savedAt)
+        .run();
+    }
+
+    return jsonResponse(
+      { ok: true, storage: 'cloud', saved_at: savedAt, user },
+      200,
+      { ETag: `"${savedAt}"` }
+    );
   } catch {
     return jsonResponse(
       { error: 'Failed to save cloud attendance data.' },
@@ -134,6 +220,11 @@ async function handlePut(
  */
 export async function onRequest(context: PagesFunctionContext): Promise<Response> {
   const { request, env } = context;
+  const httpsRedirectOrBlock = enforceHttpsRequest(request);
+  if (httpsRedirectOrBlock) {
+    return httpsRedirectOrBlock;
+  }
+
   const isHttps = isHttpsUrl(request.url);
   const finish = (res: Response) => withSecurityHeaders(res, { isApi: true, isHttps });
 

@@ -1269,61 +1269,6 @@ export function ManageModal({
 
               <div className="p-4 rounded-2xl border border-gcal-borderLight bg-gcal-shell/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div className="flex items-start gap-2.5">
-                  <Smartphone className="w-4 h-4 text-gcal-blue mt-0.5 shrink-0" />
-                  <div>
-                    <div className="text-[13px] font-medium text-gcal-text">
-                      App installation
-                    </div>
-                    <div className="text-[11px] text-gcal-textSubtle">
-                      {pwaInstall.isStandalone || pwaInstall.installedInSession
-                        ? 'Dayroll is installed as an app on this device for quick offline access.'
-                        : pwaInstall.canManualInstall
-                          ? 'Install Dayroll on your home screen or desktop for offline access & full-screen view.'
-                          : 'Open in Chrome, Edge, or Safari (iOS/macOS) to install Dayroll as a standalone app.'}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {pwaInstall.isStandalone || pwaInstall.installedInSession ? (
-                    <span className="h-8 px-3 rounded-full bg-gcal-greenBg text-gcal-green text-[12px] font-medium inline-flex items-center gap-1.5">
-                      <Check className="w-3.5 h-3.5" />
-                      Installed
-                    </span>
-                  ) : pwaInstall.hasNativePrompt ? (
-                    <button
-                      type="button"
-                      disabled={pwaInstall.prompting}
-                      onClick={() => {
-                        void pwaInstall.triggerNativeInstallPrompt().then((outcome) => {
-                          if (outcome === 'unavailable' && onOpenInstallGuide) {
-                            onClose();
-                            onOpenInstallGuide();
-                          }
-                        });
-                      }}
-                      className="h-8 px-3.5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-65"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>{pwaInstall.prompting ? 'Installing…' : 'Install app'}</span>
-                    </button>
-                  ) : pwaInstall.canManualInstall && onOpenInstallGuide ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenInstallGuide();
-                      }}
-                      className="h-8 px-3 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[12px] font-medium text-gcal-text inline-flex items-center gap-1.5 transition-colors"
-                    >
-                      <Download className="w-3.5 h-3.5 text-gcal-blue" />
-                      <span>How to install</span>
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-
-              <div className="p-4 rounded-2xl border border-gcal-borderLight bg-gcal-shell/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <div className="flex items-start gap-2.5">
                   <ShieldCheck className="w-4 h-4 text-gcal-blue mt-0.5 shrink-0" />
                   <div>
                     <div className="text-[13px] font-medium text-gcal-text">

@@ -75,7 +75,7 @@
     {
       "id": "2bd9a226-4ae8-42e5-80a0-82e4187fe819",
       "label": "Off",
-      "category": "HELD_NOT_ATTENDED",
+      "category": "EXCLUDED",
       "color": "#039be5",
       "created_at": 1797408020926
     }

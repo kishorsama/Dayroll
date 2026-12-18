@@ -18,7 +18,7 @@ interface LegalPageProps {
   page: Exclude<AppRoute, 'app'>;
 }
 
-const LAST_UPDATED = 'December 17, 2026';
+const LAST_UPDATED = 'December 18, 2026';
 
 export function LegalPage({ page }: LegalPageProps) {
   const { preference, isDark, setThemePreference, toggleTheme } = useTheme();
@@ -271,10 +271,22 @@ export function LegalPage({ page }: LegalPageProps) {
                 </li>
                 <li>
                   <strong className="text-gcal-text font-medium">
+                    Rooms &amp; Clubs (peer sharing):
+                  </strong>{' '}
+                  If you choose to create or join a Room and are accepted by its creator,
+                  other accepted members in that Room can see your username, display name,
+                  optional profile photo, subjects (names, colors, and disable states), and
+                  status labels/categories. When another member subscribes to one of your
+                  subjects, your matching session dates, times, points, and optional
+                  session notes are shared with them as suggestions.
+                </li>
+                <li>
+                  <strong className="text-gcal-text font-medium">
                     No ads or data selling:
                   </strong>{' '}
-                  Dayroll displays no ads and never sells, rents, or shares your data with
-                  advertisers or third parties.
+                  Dayroll displays no ads and never sells or rents your data to advertisers
+                  or third-party brokers; apart from Rooms you explicitly join, your data
+                  remains private to your account.
                 </li>
                 <li>
                   <strong className="text-gcal-text font-medium">Hosting &amp; exports:</strong>{' '}

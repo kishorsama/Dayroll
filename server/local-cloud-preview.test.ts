@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -198,6 +199,83 @@ describe('local-cloud-preview Node 18 Worker & D1 shim', () => {
         sourceSubjectName: 'DBMS',
         start_time: '10:30',
       });
+
+      // Stale If-Match triggers 409 Conflict via local D1 shim
+      const stalePut = await fetch(`${baseUrl}/api/data`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: baseUrl,
+          Cookie: aliceCookie,
+          'If-Match': '"2000-01-01T00:00:00.000Z"',
+        },
+        body: JSON.stringify({
+          version: 1,
+          subjects: [],
+          statuses: [],
+          slotTypes: [],
+          sessions: [],
+        }),
+      });
+      expect(stalePut.status).toBe(409);
+
+      // Non-loopback Host header is rejected with 403 (prevents HTTPS open redirect)
+      const evilHostRes = await new Promise<{ statusCode: number; body: string }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port,
+            path: '/',
+            method: 'GET',
+            headers: { Host: 'evil.example' },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () =>
+              resolve({
+                statusCode: res.statusCode ?? 0,
+                body: Buffer.concat(chunks).toString('utf8'),
+              })
+            );
+          }
+        );
+        req.on('error', reject);
+        req.end();
+      });
+      expect(evilHostRes.statusCode).toBe(403);
+      expect(evilHostRes.body).toBe('Forbidden host');
+
+      // Oversized body (> 10 MB Content-Length) rejected with 413 before buffering
+      const tooLargeRes = await new Promise<{ statusCode: number; body: string }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port,
+            path: '/api/data',
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Origin: baseUrl,
+              Cookie: aliceCookie,
+              'Content-Length': String(11 * 1024 * 1024),
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () =>
+              resolve({
+                statusCode: res.statusCode ?? 0,
+                body: Buffer.concat(chunks).toString('utf8'),
+              })
+            );
+          }
+        );
+        req.on('error', reject);
+        req.end('{}');
+      });
+      expect(tooLargeRes.statusCode).toBe(413);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

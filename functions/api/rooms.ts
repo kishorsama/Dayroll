@@ -1,3 +1,4 @@
+import { isValidHexColor } from '../../shared/backupPayload.mjs';
 import type {
   RoomDetail,
   RoomJoinRequest,
@@ -42,13 +43,19 @@ import {
   type D1PreparedStatementLike,
 } from './auth';
 import { ensureRoomsTables, queryAll, runBatch } from './roomsSchema';
-import { isHttpsUrl, isSameOriginStateChange, withSecurityHeaders } from './security';
+import {
+  enforceHttpsRequest,
+  isHttpsUrl,
+  isSameOriginStateChange,
+  withSecurityHeaders,
+} from './security';
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_CODE_LENGTH = 8;
 const MAX_ROOM_BODY_BYTES = 64 * 1024;
 const MAX_INHERITANCES_PER_ROOM = 200;
 const MAX_RESOLVE_OPERATIONS = 200;
+const MAX_ROOMS_PER_USER = 50;
 
 interface RoomRow {
   id: string;
@@ -188,8 +195,12 @@ async function readRoomJsonBody(request: Request): Promise<{
   }
 }
 
-function parseAttendanceSnapshot(rawText: string | null): ParsedAttendanceSnapshot {
+function parseAttendanceSnapshot(
+  rawText: string | null,
+  options: { includeSessions?: boolean } = {}
+): ParsedAttendanceSnapshot {
   if (!rawText) return { subjects: [], statuses: [], sessions: [] };
+  const includeSessions = options.includeSessions !== false;
   try {
     const raw = JSON.parse(rawText) as Record<string, unknown>;
     if (!raw || typeof raw !== 'object') {
@@ -201,7 +212,16 @@ function parseAttendanceSnapshot(rawText: string | null): ParsedAttendanceSnapsh
       for (const item of raw.subjects) {
         if (!item || typeof item !== 'object') continue;
         const s = item as Record<string, unknown>;
-        if (typeof s.id !== 'string' || typeof s.name !== 'string') continue;
+        if (
+          typeof s.id !== 'string' ||
+          !s.id.trim() ||
+          s.id.length > 128 ||
+          typeof s.name !== 'string' ||
+          !s.name.trim() ||
+          s.name.length > 200
+        ) {
+          continue;
+        }
         const disabledMode =
           s.disabled_mode === 'all' || s.disabled_mode === 'from_date'
             ? s.disabled_mode
@@ -209,7 +229,7 @@ function parseAttendanceSnapshot(rawText: string | null): ParsedAttendanceSnapsh
         subjects.push({
           id: s.id,
           name: s.name.trim(),
-          color: typeof s.color === 'string' ? s.color : '#4285f4',
+          color: isValidHexColor(s.color) ? s.color : '#4285f4',
           disabled_mode: disabledMode,
           disabled_from: typeof s.disabled_from === 'string' ? s.disabled_from : null,
         });
@@ -221,7 +241,16 @@ function parseAttendanceSnapshot(rawText: string | null): ParsedAttendanceSnapsh
       for (const item of raw.statuses) {
         if (!item || typeof item !== 'object') continue;
         const st = item as Record<string, unknown>;
-        if (typeof st.id !== 'string' || typeof st.label !== 'string') continue;
+        if (
+          typeof st.id !== 'string' ||
+          !st.id.trim() ||
+          st.id.length > 128 ||
+          typeof st.label !== 'string' ||
+          !st.label.trim() ||
+          st.label.length > 100
+        ) {
+          continue;
+        }
         const cat: StatusCategory =
           st.category === 'HELD_NOT_ATTENDED' || st.category === 'EXCLUDED'
             ? st.category
@@ -230,18 +259,20 @@ function parseAttendanceSnapshot(rawText: string | null): ParsedAttendanceSnapsh
           id: st.id,
           label: st.label.trim(),
           category: cat,
-          color: typeof st.color === 'string' && st.color.trim() ? st.color.trim() : '#5f6368',
+          color: isValidHexColor(st.color) ? st.color : '#5f6368',
         });
       }
     }
 
     const sessions: ParsedAttendanceSnapshot['sessions'] = [];
-    if (Array.isArray(raw.sessions)) {
+    if (includeSessions && Array.isArray(raw.sessions)) {
       for (const item of raw.sessions) {
         if (!item || typeof item !== 'object') continue;
         const sess = item as Record<string, unknown>;
         if (
           typeof sess.id !== 'string' ||
+          !sess.id.trim() ||
+          sess.id.length > 128 ||
           typeof sess.date !== 'string' ||
           typeof sess.start_time !== 'string' ||
           typeof sess.end_time !== 'string' ||
@@ -255,6 +286,10 @@ function parseAttendanceSnapshot(rawText: string | null): ParsedAttendanceSnapsh
         const rawCreated = Number(sess.created_at);
         const createdAt =
           Number.isFinite(rawCreated) && rawCreated >= 0 ? rawCreated : updatedAt;
+        const trimmedNote =
+          typeof sess.note === 'string' && sess.note.trim()
+            ? sess.note.trim().slice(0, 2000)
+            : undefined;
         sessions.push({
           id: sess.id,
           date: sess.date,
@@ -263,7 +298,7 @@ function parseAttendanceSnapshot(rawText: string | null): ParsedAttendanceSnapsh
           subject_id: sess.subject_id,
           status_id: sess.status_id,
           points: Number.isFinite(pts) && pts >= 0 ? pts : 1,
-          note: typeof sess.note === 'string' && sess.note.trim() ? sess.note.trim() : undefined,
+          note: trimmedNote,
           created_at: createdAt,
           updated_at: updatedAt,
         });
@@ -274,6 +309,20 @@ function parseAttendanceSnapshot(rawText: string | null): ParsedAttendanceSnapsh
   } catch {
     return { subjects: [], statuses: [], sessions: [] };
   }
+}
+
+async function countUserRooms(db: D1DatabaseLike, userId: string): Promise<number> {
+  const rows = await queryAll<{ id: string }>(
+    db
+      .prepare(
+        `SELECT r.id
+         FROM room_members m
+         JOIN rooms r ON r.id = m.room_id
+         WHERE m.user_id = ? AND m.status IN ('accepted', 'pending')`
+      )
+      .bind(userId)
+  );
+  return rows.length;
 }
 
 function toSharedSubjects(snapshot: ParsedAttendanceSnapshot): RoomSharedSubject[] {
@@ -484,6 +533,13 @@ async function handleCreateRoom(
   const rawDesc = typeof body.description === 'string' ? body.description.trim() : '';
   const description = rawDesc ? rawDesc.slice(0, 200) : null;
 
+  if ((await countUserRooms(db, user.id)) >= MAX_ROOMS_PER_USER) {
+    return jsonResponse(
+      { error: `Room limit reached (maximum ${MAX_ROOMS_PER_USER} rooms per account).` },
+      429
+    );
+  }
+
   const roomId = globalThis.crypto.randomUUID();
   const nowIso = new Date().toISOString();
 
@@ -603,23 +659,26 @@ async function handleJoinRoom(
     );
   }
   if (existing?.status === 'rejected') {
-    await db
-      .prepare(
-        `UPDATE room_members
-         SET status = 'pending', role = 'member', onboarding_completed = 0, joined_at = ?, accepted_at = NULL
-         WHERE room_id = ? AND user_id = ?`
-      )
-      .bind(nowIso, room.id, user.id)
-      .run();
-  } else {
-    await db
-      .prepare(
-        `INSERT INTO room_members (room_id, user_id, role, status, onboarding_completed, joined_at, accepted_at)
-         VALUES (?, ?, 'member', 'pending', 0, ?, NULL)`
-      )
-      .bind(room.id, user.id, nowIso)
-      .run();
+    return jsonResponse(
+      { error: 'Your request to join this room was declined.' },
+      403
+    );
   }
+
+  if ((await countUserRooms(db, user.id)) >= MAX_ROOMS_PER_USER) {
+    return jsonResponse(
+      { error: `Room limit reached (maximum ${MAX_ROOMS_PER_USER} rooms per account).` },
+      429
+    );
+  }
+
+  await db
+    .prepare(
+      `INSERT INTO room_members (room_id, user_id, role, status, onboarding_completed, joined_at, accepted_at)
+       VALUES (?, ?, 'member', 'pending', 0, ?, NULL)`
+    )
+    .bind(room.id, user.id, nowIso)
+    .run();
 
   return jsonResponse(
     {
@@ -764,11 +823,13 @@ async function handleGetRoomDetail(
       id: m.user_id,
       username: m.username,
       displayName: m.display_name || m.username,
-      avatarUrl: buildAvatarUrl(m.avatar_updated_at),
+      avatarUrl: buildAvatarUrl(m.avatar_updated_at, m.user_id),
     };
 
     if (m.status === 'accepted') {
-      const snapshot = parseAttendanceSnapshot(m.attendance_payload);
+      const snapshot = parseAttendanceSnapshot(m.attendance_payload, {
+        includeSessions: false,
+      });
       members.push({
         user: profile,
         role: m.role === 'creator' ? 'creator' : 'member',
@@ -1360,75 +1421,111 @@ async function handleGetFeed(db: D1DatabaseLike, user: AuthUser): Promise<Respon
     });
   }
 
+  const creatorRoomIds = roomMemberships
+    .filter((rm) => rm.creator_id === user.id)
+    .map((rm) => rm.id);
+
+  const [
+    pendingCountRows,
+    inheritances,
+    statusInheritances,
+    prefRows,
+    stateRows,
+  ] = await Promise.all([
+    Promise.all(
+      creatorRoomIds.map((rid) =>
+        db
+          .prepare("SELECT COUNT(*) AS cnt FROM room_members WHERE room_id = ? AND status = 'pending'")
+          .bind(rid)
+          .first<{ cnt: number }>()
+      )
+    ),
+    queryAll<RoomInheritanceRow>(
+      db
+        .prepare(
+          `SELECT id, room_id, viewer_user_id, source_user_id, source_subject_id, source_subject_name, local_subject_id, sessions_since_ms, created_at
+           FROM room_subject_inheritances
+           WHERE viewer_user_id = ?`
+        )
+        .bind(user.id)
+    ),
+    queryAll<RoomStatusInheritanceRow>(
+      db
+        .prepare(
+          `SELECT id, room_id, viewer_user_id, source_user_id, source_status_id, source_status_label, local_status_id, created_at
+           FROM room_status_inheritances
+           WHERE viewer_user_id = ?`
+        )
+        .bind(user.id)
+    ),
+    queryAll<RoomPreferenceRow>(
+      db
+        .prepare(
+          `SELECT room_id, viewer_user_id, target_user_id, is_muted, is_trusted, trust_pattern_json, sessions_since_ms, updated_at
+           FROM room_member_preferences
+           WHERE viewer_user_id = ?`
+        )
+        .bind(user.id)
+    ),
+    queryAll<RoomSuggestionStateRow>(
+      db
+        .prepare(
+          `SELECT room_id, viewer_user_id, source_user_id, source_session_id, status, viewer_session_id, accepted_fingerprint, updated_at
+           FROM room_suggestion_states
+           WHERE viewer_user_id = ?`
+        )
+        .bind(user.id)
+    ),
+  ]);
+
   const roomMap = new Map<string, RoomMemberListRow>();
   const unconfiguredRooms: Array<{ id: string; name: string }> = [];
-  let pendingApprovalCount = 0;
-
   for (const rm of roomMemberships) {
     roomMap.set(rm.id, rm);
     if (!rm.onboarding_completed) {
       unconfiguredRooms.push({ id: rm.id, name: rm.name });
     }
-    if (rm.creator_id === user.id) {
-      const cntRow = await db
-        .prepare("SELECT COUNT(*) AS cnt FROM room_members WHERE room_id = ? AND status = 'pending'")
-        .bind(rm.id)
-        .first<{ cnt: number }>();
-      pendingApprovalCount += Number(cntRow?.cnt ?? 0);
-    }
   }
-
-  const inheritances = await queryAll<RoomInheritanceRow>(
-    db
-      .prepare(
-        `SELECT id, room_id, viewer_user_id, source_user_id, source_subject_id, source_subject_name, local_subject_id, sessions_since_ms, created_at
-         FROM room_subject_inheritances
-         WHERE viewer_user_id = ?`
-      )
-      .bind(user.id)
+  const pendingApprovalCount = pendingCountRows.reduce(
+    (sum, cntRow) => sum + Number(cntRow?.cnt ?? 0),
+    0
   );
 
-  const statusInheritances = await queryAll<RoomStatusInheritanceRow>(
-    db
-      .prepare(
-        `SELECT id, room_id, viewer_user_id, source_user_id, source_status_id, source_status_label, local_status_id, created_at
-         FROM room_status_inheritances
-         WHERE viewer_user_id = ?`
-      )
-      .bind(user.id)
-  );
   const statusInhMap = new Map<string, RoomStatusInheritanceRow>();
   for (const sInh of statusInheritances) {
     statusInhMap.set(`${sInh.room_id}:${sInh.source_user_id}:${sInh.source_status_id}`, sInh);
   }
 
-  const prefRows = await queryAll<RoomPreferenceRow>(
-    db
-      .prepare(
-        `SELECT room_id, viewer_user_id, target_user_id, is_muted, is_trusted, trust_pattern_json, sessions_since_ms, updated_at
-         FROM room_member_preferences
-         WHERE viewer_user_id = ?`
-      )
-      .bind(user.id)
-  );
   const prefMap = new Map<string, RoomPreferenceRow>();
   for (const p of prefRows) {
     prefMap.set(`${p.room_id}:${p.target_user_id}`, p);
   }
 
-  const stateRows = await queryAll<RoomSuggestionStateRow>(
-    db
-      .prepare(
-        `SELECT room_id, viewer_user_id, source_user_id, source_session_id, status, viewer_session_id, accepted_fingerprint, updated_at
-         FROM room_suggestion_states
-         WHERE viewer_user_id = ?`
-      )
-      .bind(user.id)
-  );
   const stateMap = new Map<string, RoomSuggestionStateRow>();
   for (const st of stateRows) {
     stateMap.set(`${st.room_id}:${st.source_user_id}:${st.source_session_id}`, st);
   }
+
+  // Batch accepted member lookups once per referenced room instead of per-inheritance N+1 queries
+  const candidateRoomIds = new Set<string>();
+  for (const inh of inheritances) {
+    if (!roomMap.has(inh.room_id)) continue;
+    const pref = prefMap.get(`${inh.room_id}:${inh.source_user_id}`);
+    if (pref?.is_muted) continue;
+    candidateRoomIds.add(inh.room_id);
+  }
+
+  const acceptedMembersByRoom = new Map<string, Set<string>>();
+  await Promise.all(
+    Array.from(candidateRoomIds).map(async (rid) => {
+      const rows = await queryAll<{ user_id: string }>(
+        db
+          .prepare("SELECT user_id FROM room_members WHERE room_id = ? AND status = 'accepted'")
+          .bind(rid)
+      );
+      acceptedMembersByRoom.set(rid, new Set(rows.map((r) => r.user_id)));
+    })
+  );
 
   // Group active (non-muted, still-accepted room) inheritances by room and sourceUser
   const activeSourceUserIds = new Set<string>();
@@ -1439,12 +1536,7 @@ async function handleGetFeed(db: D1DatabaseLike, user: AuthUser): Promise<Respon
     const pref = prefMap.get(`${inh.room_id}:${inh.source_user_id}`);
     // Muted members never surface changes, even if subjects are inherited from them.
     if (pref?.is_muted) continue;
-
-    const sourceAccepted = await db
-      .prepare("SELECT status FROM room_members WHERE room_id = ? AND user_id = ? AND status = 'accepted'")
-      .bind(inh.room_id, inh.source_user_id)
-      .first<{ status: string }>();
-    if (!sourceAccepted) continue;
+    if (!acceptedMembersByRoom.get(inh.room_id)?.has(inh.source_user_id)) continue;
 
     activeSourceUserIds.add(inh.source_user_id);
     activeInheritances.push(inh);
@@ -1452,33 +1544,43 @@ async function handleGetFeed(db: D1DatabaseLike, user: AuthUser): Promise<Respon
 
   const sourceProfiles = new Map<string, RoomUserProfile>();
   const sourceSnapshots = new Map<string, ParsedAttendanceSnapshot>();
+  const sourceSessionIdsByUser = new Map<string, Set<string>>();
 
-  for (const sourceUserId of activeSourceUserIds) {
-    const uRow = await db
-      .prepare(
-        `SELECT u.id, u.username, u.display_name, a.updated_at AS avatar_updated_at, att.payload AS attendance_payload
-         FROM users u
-         LEFT JOIN user_avatars a ON a.user_id = u.id
-         LEFT JOIN user_attendance att ON att.user_id = u.id
-         WHERE u.id = ?`
-      )
-      .bind(sourceUserId)
-      .first<{
-        id: string;
-        username: string;
-        display_name: string;
-        avatar_updated_at: string | null;
-        attendance_payload: string | null;
-      }>();
+  const sourceUserRows = await Promise.all(
+    Array.from(activeSourceUserIds).map((sourceUserId) =>
+      db
+        .prepare(
+          `SELECT u.id, u.username, u.display_name, a.updated_at AS avatar_updated_at, att.payload AS attendance_payload
+           FROM users u
+           LEFT JOIN user_avatars a ON a.user_id = u.id
+           LEFT JOIN user_attendance att ON att.user_id = u.id
+           WHERE u.id = ?`
+        )
+        .bind(sourceUserId)
+        .first<{
+          id: string;
+          username: string;
+          display_name: string;
+          avatar_updated_at: string | null;
+          attendance_payload: string | null;
+        }>()
+    )
+  );
+
+  for (const uRow of sourceUserRows) {
     if (!uRow) continue;
-
-    sourceProfiles.set(sourceUserId, {
+    sourceProfiles.set(uRow.id, {
       id: uRow.id,
       username: uRow.username,
       displayName: uRow.display_name || uRow.username,
-      avatarUrl: buildAvatarUrl(uRow.avatar_updated_at),
+      avatarUrl: buildAvatarUrl(uRow.avatar_updated_at, uRow.id),
     });
-    sourceSnapshots.set(sourceUserId, parseAttendanceSnapshot(uRow.attendance_payload));
+    const snapshot = parseAttendanceSnapshot(uRow.attendance_payload);
+    sourceSnapshots.set(uRow.id, snapshot);
+    sourceSessionIdsByUser.set(
+      uRow.id,
+      new Set(snapshot.sessions.map((s) => s.id))
+    );
   }
 
   // Track globally resolved (sourceUserId:sourceSessionId) pairs across rooms so an
@@ -1497,10 +1599,10 @@ async function handleGetFeed(db: D1DatabaseLike, user: AuthUser): Promise<Respon
 
   const suggestions: RoomSuggestion[] = [];
   const seenSourceSessionPairs = new Set<string>();
-  const activeInheritanceKeys = new Set<string>();
+  const activeInheritanceByKey = new Map<string, RoomInheritanceRow>();
 
   for (const inh of activeInheritances) {
-    activeInheritanceKeys.add(`${inh.room_id}:${inh.source_user_id}:${inh.source_subject_id}`);
+    activeInheritanceByKey.set(`${inh.room_id}:${inh.source_user_id}:${inh.source_subject_id}`, inh);
     const room = roomMap.get(inh.room_id);
     const sourceProfile = sourceProfiles.get(inh.source_user_id);
     const snapshot = sourceSnapshots.get(inh.source_user_id);
@@ -1624,21 +1726,13 @@ async function handleGetFeed(db: D1DatabaseLike, user: AuthUser): Promise<Respon
     if (!parsedFp) continue;
 
     const inhKey = `${st.room_id}:${st.source_user_id}:${parsedFp.subjectId}`;
-    if (!activeInheritanceKeys.has(inhKey)) continue;
-
-    const inh = activeInheritances.find(
-      (i) =>
-        i.room_id === st.room_id &&
-        i.source_user_id === st.source_user_id &&
-        i.source_subject_id === parsedFp.subjectId
-    );
+    const inh = activeInheritanceByKey.get(inhKey);
     const room = roomMap.get(st.room_id);
     const sourceProfile = sourceProfiles.get(st.source_user_id);
-    const snapshot = sourceSnapshots.get(st.source_user_id);
-    if (!inh || !room || !sourceProfile || !snapshot) continue;
+    const sourceSessionIds = sourceSessionIdsByUser.get(st.source_user_id);
+    if (!inh || !room || !sourceProfile || !sourceSessionIds) continue;
 
-    const stillExists = snapshot.sessions.some((s) => s.id === st.source_session_id);
-    if (stillExists) continue;
+    if (sourceSessionIds.has(st.source_session_id)) continue;
 
     suggestions.push({
       key: `${st.room_id}:${st.source_user_id}:${st.source_session_id}`,
@@ -1744,6 +1838,9 @@ async function handleResolveSuggestions(
       !roomId ||
       !sourceUserId ||
       !sourceSessionId ||
+      roomId.length > 128 ||
+      sourceUserId.length > 128 ||
+      sourceSessionId.length > 128 ||
       !allowedRooms.has(roomId)
     ) {
       return jsonResponse({ error: 'Forbidden or invalid room suggestion operation.' }, 403);
@@ -1795,6 +1892,11 @@ export async function handleRoomsRequest(
   request: Request,
   env: CloudEnv
 ): Promise<Response> {
+  const httpsRedirectOrBlock = enforceHttpsRequest(request);
+  if (httpsRedirectOrBlock) {
+    return httpsRedirectOrBlock;
+  }
+
   const isHttps = isHttpsUrl(request.url);
   const finish = (res: Response) => withSecurityHeaders(res, { isApi: true, isHttps });
 

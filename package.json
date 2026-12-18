@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && tsc --noEmit -p tsconfig.worker.json && vite build",
     "start": "node server.mjs",
     "preview": "vite preview",
     "preview:cloud": "node server/local-cloud-preview.mjs",

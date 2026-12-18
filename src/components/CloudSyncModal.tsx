@@ -44,6 +44,7 @@ interface CloudSyncModalProps {
   open: boolean;
   fileSync: FileSyncState;
   initialIntent?: 'default' | 'delete';
+  onDismissLockedChange?: (locked: boolean) => void;
   onClose: () => void;
 }
 
@@ -53,6 +54,7 @@ export function CloudSyncModal({
   open,
   fileSync,
   initialIntent = 'default',
+  onDismissLockedChange,
   onClose,
 }: CloudSyncModalProps) {
   const [authMode, setAuthMode] = useState<AuthMode>('login');
@@ -91,7 +93,14 @@ export function CloudSyncModal({
   }, [open, freshRecoveryCodes]);
 
   useEffect(() => {
+    onDismissLockedChange?.(Boolean(open && freshRecoveryCodes));
+    return () => onDismissLockedChange?.(false);
+  }, [open, freshRecoveryCodes, onDismissLockedChange]);
+
+  useEffect(() => {
     if (!open) {
+      setUsername('');
+      setDisplayName('');
       setPassword('');
       setRecoveryCodeInput('');
       setLocalError(null);

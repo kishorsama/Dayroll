@@ -101,7 +101,30 @@ function createMockDataD1(): D1DatabaseLike & {
       if (!tableReady) throw new Error('no such table: user_attendance');
       if (query.includes('INSERT INTO user_attendance')) {
         const [userId, payload, updatedAt] = bound as [string, string, string];
+        if (query.includes('DO NOTHING')) {
+          if (rows.has(userId)) {
+            return { success: true, meta: { changes: 0 } };
+          }
+          rows.set(userId, { user_id: userId, payload, updated_at: updatedAt });
+          return { success: true, meta: { changes: 1 } };
+        }
         rows.set(userId, { user_id: userId, payload, updated_at: updatedAt });
+        return { success: true, meta: { changes: 1 } };
+      }
+      const normQuery = query.replace(/\s+/g, ' ').trim();
+      if (normQuery.includes('UPDATE user_attendance SET payload = ?, updated_at = ?')) {
+        const [payload, updatedAt, userId, expectedUpdatedAt] = bound as [
+          string,
+          string,
+          string,
+          string,
+        ];
+        const existing = rows.get(userId);
+        if (!existing || existing.updated_at !== expectedUpdatedAt) {
+          return { success: true, meta: { changes: 0 } };
+        }
+        rows.set(userId, { user_id: userId, payload, updated_at: updatedAt });
+        return { success: true, meta: { changes: 1 } };
       }
       return { success: true };
     },
@@ -486,5 +509,113 @@ describe('Cloudflare D1 multi-user /api/data handler', () => {
       env,
     });
     expect(badAttrPut.status).toBe(400);
+  });
+
+  it('enforces optimistic concurrency via ETag / If-Match / If-None-Match and supports unconditional overwrite', async () => {
+    const db = createMockDataD1();
+    await ensureUsersTable(db);
+    db.seedUser({ id: 'u-occ', username: 'alice', displayName: 'Alice' });
+    const cookie = (
+      await createSessionCookieHeader(
+        { id: 'u-occ', username: 'alice', email: null, displayName: 'Alice' },
+        TEST_SECRET,
+        true,
+        db
+      )
+    ).split(';')[0];
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+    // Initial write succeeds when row does not exist yet (If-None-Match: *)
+    const firstPut = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
+        method: 'PUT',
+        headers: {
+          Cookie: cookie,
+          Origin: 'https://example.workers.dev',
+          'Content-Type': 'application/json',
+          'If-None-Match': '*',
+        },
+        body: JSON.stringify(makePayload('Initial')),
+      }),
+      env,
+    });
+    expect(firstPut.status).toBe(200);
+    const firstEtag = firstPut.headers.get('etag');
+    expect(firstEtag).toBeTruthy();
+
+    // Another device also using If-None-Match: * gets 409 Conflict instead of clobbering
+    const racingFirstPut = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
+        method: 'PUT',
+        headers: {
+          Cookie: cookie,
+          Origin: 'https://example.workers.dev',
+          'Content-Type': 'application/json',
+          'If-None-Match': '*',
+        },
+        body: JSON.stringify(makePayload('Raced')),
+      }),
+      env,
+    });
+    expect(racingFirstPut.status).toBe(409);
+
+    // GET exposes matching ETag
+    const getRes = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
+        headers: { Cookie: cookie },
+      }),
+      env,
+    });
+    expect(getRes.status).toBe(200);
+    expect(getRes.headers.get('etag')).toBe(firstEtag);
+
+    // Matching If-Match updates successfully and advances ETag
+    const secondPut = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
+        method: 'PUT',
+        headers: {
+          Cookie: cookie,
+          Origin: 'https://example.workers.dev',
+          'Content-Type': 'application/json',
+          'If-Match': firstEtag!,
+        },
+        body: JSON.stringify(makePayload('Updated')),
+      }),
+      env,
+    });
+    expect(secondPut.status).toBe(200);
+    const secondEtag = secondPut.headers.get('etag');
+    expect(secondEtag).not.toBe(firstEtag);
+
+    // Stale If-Match gets 409 Conflict and preserves 'Updated'
+    const stalePut = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
+        method: 'PUT',
+        headers: {
+          Cookie: cookie,
+          Origin: 'https://example.workers.dev',
+          'Content-Type': 'application/json',
+          'If-Match': firstEtag!,
+        },
+        body: JSON.stringify(makePayload('Stale')),
+      }),
+      env,
+    });
+    expect(stalePut.status).toBe(409);
+    const staleJson = (await stalePut.json()) as {
+      conflict: boolean;
+      current_updated_at: string;
+    };
+    expect(staleJson.conflict).toBe(true);
+    expect(`"${staleJson.current_updated_at}"`).toBe(secondEtag);
+
+    const checkRes = await onRequest({
+      request: new Request('https://example.workers.dev/api/data', {
+        headers: { Cookie: cookie },
+      }),
+      env,
+    });
+    const checkJson = (await checkRes.json()) as { data: { subjects: Array<{ name: string }> } };
+    expect(checkJson.data.subjects[0].name).toBe('Updated');
   });
 });
