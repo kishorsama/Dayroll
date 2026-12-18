@@ -5,10 +5,12 @@ import {
   flip,
   offset,
   shift,
+  size,
   useClick,
   useDismiss,
   useFloating,
   useInteractions,
+  type Placement,
 } from '@floating-ui/react';
 import { Check, ChevronDown, RotateCcw, Search, Smile, Sparkles, X } from 'lucide-react';
 import {
@@ -42,6 +44,59 @@ interface RoomIconPickerProps {
 
 type PickerTab = 'mdi' | 'emoji';
 
+export const ROOM_ICON_PICKER_DESKTOP_MAX_HEIGHT = 460;
+export const ROOM_ICON_PICKER_DESKTOP_MAX_WIDTH = 368;
+export const ROOM_ICON_PICKER_VIEWPORT_PADDING = 12;
+export const ROOM_ICON_PICKER_OFFSET = 8;
+
+export function getRoomIconPickerPlacementConfig(variant: 'compact' | 'button'): {
+  placement: Placement;
+  fallbackPlacements: Placement[];
+} {
+  if (variant === 'button') {
+    return {
+      placement: 'bottom-end',
+      fallbackPlacements: [
+        'top-end',
+        'left-end',
+        'left-start',
+        'bottom-start',
+        'top-start',
+        'right-end',
+        'right-start',
+      ],
+    };
+  }
+  return {
+    placement: 'bottom-start',
+    fallbackPlacements: [
+      'top-start',
+      'right-start',
+      'right-end',
+      'bottom-end',
+      'top-end',
+      'left-start',
+      'left-end',
+    ],
+  };
+}
+
+export function computeRoomIconPickerDesktopSize(
+  availableWidth: number,
+  availableHeight: number
+): { maxWidth: number; maxHeight: number } {
+  return {
+    maxWidth: Math.max(
+      0,
+      Math.min(ROOM_ICON_PICKER_DESKTOP_MAX_WIDTH, Math.floor(availableWidth))
+    ),
+    maxHeight: Math.max(
+      0,
+      Math.min(ROOM_ICON_PICKER_DESKTOP_MAX_HEIGHT, Math.floor(availableHeight))
+    ),
+  };
+}
+
 export function RoomIconPicker({
   value,
   onChange,
@@ -57,6 +112,39 @@ export function RoomIconPicker({
   const [query, setQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
+  const { placement: initialPlacement, fallbackPlacements } = useMemo(
+    () => getRoomIconPickerPlacementConfig(variant),
+    [variant]
+  );
+
+  const middleware = useMemo(
+    () => [
+      offset(ROOM_ICON_PICKER_OFFSET),
+      flip({
+        padding: ROOM_ICON_PICKER_VIEWPORT_PADDING,
+        fallbackPlacements,
+      }),
+      shift({ padding: ROOM_ICON_PICKER_VIEWPORT_PADDING }),
+      size({
+        padding: ROOM_ICON_PICKER_VIEWPORT_PADDING,
+        apply({ availableWidth, availableHeight, elements }) {
+          if (typeof window !== 'undefined' && window.innerWidth < 640) {
+            elements.floating.style.removeProperty('--room-icon-picker-max-h');
+            elements.floating.style.removeProperty('--room-icon-picker-max-w');
+            return;
+          }
+          const { maxWidth, maxHeight } = computeRoomIconPickerDesktopSize(
+            availableWidth,
+            availableHeight
+          );
+          elements.floating.style.setProperty('--room-icon-picker-max-h', `${maxHeight}px`);
+          elements.floating.style.setProperty('--room-icon-picker-max-w', `${maxWidth}px`);
+        },
+      }),
+    ],
+    [fallbackPlacements]
+  );
+
   const { refs, floatingStyles, context, isPositioned } = useFloating({
     open,
     onOpenChange: (nextOpen) => {
@@ -70,9 +158,9 @@ export function RoomIconPicker({
         setQuery('');
       }
     },
-    placement: 'bottom-start',
+    placement: initialPlacement,
     strategy: 'fixed',
-    middleware: [offset(8), flip({ padding: 12 }), shift({ padding: 12 })],
+    middleware,
     whileElementsMounted: autoUpdate,
   });
 
@@ -87,6 +175,7 @@ export function RoomIconPicker({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
         setOpen(false);
       }
     };
@@ -98,7 +187,7 @@ export function RoomIconPicker({
     if (!open) return;
     const timer = window.setTimeout(() => {
       if (window.innerWidth >= 640) {
-        searchInputRef.current?.focus();
+        searchInputRef.current?.focus({ preventScroll: true });
       }
     }, 30);
     return () => window.clearTimeout(timer);
@@ -234,10 +323,10 @@ export function RoomIconPicker({
               })}
               role="dialog"
               aria-label="Choose room icon or emoji"
-              className="z-[61] w-[min(94vw,368px)] max-h-[80vh] flex flex-col rounded-2xl bg-gcal-elevated border border-gcal-border shadow-gcal-popover ring-1 ring-black/[0.06] dark:ring-white/10 overflow-hidden max-sm:fixed max-sm:!left-1/2 max-sm:!top-1/2 max-sm:!-translate-x-1/2 max-sm:!-translate-y-1/2 max-sm:!transform"
+              className="z-[61] w-[min(94vw,368px)] sm:max-w-[var(--room-icon-picker-max-w,368px)] max-h-[80vh] sm:max-h-[var(--room-icon-picker-max-h,460px)] flex flex-col rounded-2xl bg-gcal-elevated border border-gcal-border shadow-gcal-popover ring-1 ring-black/[0.06] dark:ring-white/10 overflow-hidden max-sm:fixed max-sm:!left-1/2 max-sm:!top-1/2 max-sm:!-translate-x-1/2 max-sm:!-translate-y-1/2 max-sm:!transform"
             >
               {/* Header with live preview */}
-              <div className="px-3.5 py-2.5 border-b border-gcal-borderLight flex items-center justify-between gap-2 bg-gcal-surfaceAlt/50">
+              <div className="shrink-0 px-3.5 py-2.5 border-b border-gcal-borderLight flex items-center justify-between gap-2 bg-gcal-surfaceAlt/50">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <RoomIconBadge
                     icon={value.icon}
@@ -280,7 +369,7 @@ export function RoomIconPicker({
               </div>
 
               {/* Search + Tabs + Color Row */}
-              <div className="p-3 space-y-2.5 border-b border-gcal-borderLight">
+              <div className="shrink-0 p-3 space-y-2.5 border-b border-gcal-borderLight">
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-gcal-textSubtle absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
@@ -467,6 +556,8 @@ export function RoomIconPicker({
           ref={refs.setReference}
           type="button"
           disabled={disabled}
+          aria-expanded={open}
+          aria-haspopup="dialog"
           {...getReferenceProps()}
           className="h-9 px-3 rounded-full border border-gcal-border bg-gcal-shell hover:bg-gcal-hover text-[12px] font-medium text-gcal-text inline-flex items-center gap-2 shrink-0 disabled:opacity-60"
         >
@@ -476,7 +567,11 @@ export function RoomIconPicker({
             size="xs"
           />
           <span>{buttonLabel}</span>
-          <ChevronDown className="w-3.5 h-3.5 text-gcal-textMuted" />
+          <ChevronDown
+            className={`w-3.5 h-3.5 text-gcal-textMuted transition-transform ${
+              open ? 'rotate-180' : ''
+            }`}
+          />
         </button>
         {floatingContent}
       </>
@@ -489,6 +584,8 @@ export function RoomIconPicker({
         ref={refs.setReference}
         type="button"
         disabled={disabled}
+        aria-expanded={open}
+        aria-haspopup="dialog"
         {...getReferenceProps()}
         title={`Room icon: ${currentLabel} (click to choose symbol or emoji)`}
         aria-label={`Choose room icon (currently ${currentLabel})`}
