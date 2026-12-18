@@ -3,21 +3,23 @@ import { db } from '../db/database';
 import type { FileSyncState } from '../db/fileSync';
 import type {
   RoomDetail,
+  RoomMemberPreference,
   RoomSuggestion,
   RoomSummary,
   Session,
   SlotType,
   Subject,
-  TrustPattern,
 } from '../types';
 import {
   buildAcceptedSessionFields,
   canAutoApplyTrustedStatusUpdate,
   classifyOverlappingLocalSessions,
+  createCoalescedPreferenceScheduler,
   getCompetingDiscardSuggestions,
   groupDaySuggestionsIntoStacks,
   isUntouchedAutoAcceptedSession,
   partitionIncomingSuggestionsForAutoAccept,
+  type MemberPreferencePatch,
   type OverlappingLocalSessionResult,
 } from '../utils/rooms';
 import {
@@ -80,6 +82,7 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export type AcceptOverlapMode = 'replace' | 'keep_both';
+export type { MemberPreferencePatch };
 
 export interface UseRoomsOptions {
   fileSync: FileSyncState;
@@ -134,14 +137,38 @@ export function useRooms({
   const notifiedDeleteKeysRef = useRef<Set<string>>(new Set());
   const activeUserRef = useRef<string | null>(currentUserId);
   activeUserRef.current = currentUserId;
+  const roomDetailCacheRef = useRef<Map<string, RoomDetail>>(new Map());
+  const bgRefreshTimerRef = useRef<number | null>(null);
+  const sendPreferenceRequestRef = useRef<
+    (
+      roomId: string,
+      targetUserId: string,
+      patch: MemberPreferencePatch
+    ) => Promise<RoomMemberPreference>
+  >(async () => {
+    throw new Error('Preference sender not initialized');
+  });
+  const prefSchedulerRef = useRef(
+    createCoalescedPreferenceScheduler((roomId, targetUserId, patch) =>
+      sendPreferenceRequestRef.current(roomId, targetUserId, patch)
+    )
+  );
 
   useEffect(() => {
     notifiedDeleteKeysRef.current.clear();
+    roomDetailCacheRef.current.clear();
+    prefSchedulerRef.current.clear();
   }, [currentUserId]);
 
   useEffect(() => {
     if (!isCloudReady) {
       notifiedDeleteKeysRef.current.clear();
+      roomDetailCacheRef.current.clear();
+      prefSchedulerRef.current.clear();
+      if (bgRefreshTimerRef.current !== null) {
+        window.clearTimeout(bgRefreshTimerRef.current);
+        bgRefreshTimerRef.current = null;
+      }
       setRooms([]);
       setPendingRooms([]);
       setUnconfiguredRooms([]);
@@ -150,6 +177,15 @@ export function useRooms({
       setError(null);
     }
   }, [isCloudReady, currentUserId]);
+
+  useEffect(() => {
+    return () => {
+      if (bgRefreshTimerRef.current !== null) {
+        window.clearTimeout(bgRefreshTimerRef.current);
+        bgRefreshTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const postResolveOperations = useCallback(
     async (operations: ResolveOperationPayload[]) => {
@@ -454,16 +490,46 @@ export function useRooms({
     };
   }, [isCloudReady, refreshRooms, slotTypesSignature]);
 
+  const scheduleBackgroundRefresh = useCallback(
+    (delayMs = 200) => {
+      if (bgRefreshTimerRef.current !== null) {
+        window.clearTimeout(bgRefreshTimerRef.current);
+      }
+      bgRefreshTimerRef.current = window.setTimeout(() => {
+        bgRefreshTimerRef.current = null;
+        void refreshRooms();
+      }, delayMs);
+    },
+    [refreshRooms]
+  );
+
+  const patchCachedRoomDetail = useCallback(
+    (roomId: string, updater: (prev: RoomDetail) => RoomDetail) => {
+      const cached = roomDetailCacheRef.current.get(roomId);
+      if (!cached) return;
+      roomDetailCacheRef.current.set(roomId, updater(cached));
+    },
+    []
+  );
+
+  const getCachedRoomDetail = useCallback(
+    (roomId: string): RoomDetail | null => {
+      return roomDetailCacheRef.current.get(roomId) ?? null;
+    },
+    []
+  );
+
   const createRoom = useCallback(
     async (name: string, description?: string): Promise<RoomSummary> => {
       const res = await apiJson<{ room: RoomSummary }>('/api/rooms', {
         method: 'POST',
         body: JSON.stringify({ name, description }),
       });
-      await refreshRooms();
+      setRooms((prev) => [res.room, ...prev.filter((r) => r.id !== res.room.id)]);
+      scheduleBackgroundRefresh(50);
       return res.room;
     },
-    [refreshRooms]
+    [scheduleBackgroundRefresh]
   );
 
   const joinRoom = useCallback(
@@ -483,7 +549,12 @@ export function useRooms({
   );
 
   const fetchRoomDetail = useCallback(async (roomId: string): Promise<RoomDetail> => {
-    return apiJson<RoomDetail>(`/api/rooms/${encodeURIComponent(roomId)}`);
+    const requestUserId = activeUserRef.current;
+    const detail = await apiJson<RoomDetail>(`/api/rooms/${encodeURIComponent(roomId)}`);
+    if (activeUserRef.current === requestUserId) {
+      roomDetailCacheRef.current.set(roomId, detail);
+    }
+    return detail;
   }, []);
 
   const reviewJoinRequest = useCallback(
@@ -495,19 +566,52 @@ export function useRooms({
           body: JSON.stringify({ action }),
         }
       );
-      await refreshRooms();
+      setRooms((prev) =>
+        prev.map((r) =>
+          r.id === roomId
+            ? {
+                ...r,
+                pendingRequestCount: Math.max(0, r.pendingRequestCount - 1),
+                memberCount:
+                  action === 'accept' ? r.memberCount + 1 : r.memberCount,
+              }
+            : r
+        )
+      );
+      setPendingApprovalCount((c) => Math.max(0, c - 1));
+      patchCachedRoomDetail(roomId, (prev) => ({
+        ...prev,
+        room: {
+          ...prev.room,
+          pendingRequestCount: Math.max(0, prev.room.pendingRequestCount - 1),
+          memberCount:
+            action === 'accept' ? prev.room.memberCount + 1 : prev.room.memberCount,
+        },
+        joinRequests: prev.joinRequests.filter((req) => req.user.id !== targetUserId),
+      }));
+      scheduleBackgroundRefresh(50);
     },
-    [refreshRooms]
+    [patchCachedRoomDetail, scheduleBackgroundRefresh]
   );
 
-  const regenerateRoomCode = useCallback(async (roomId: string): Promise<string> => {
-    const res = await apiJson<{ code: string }>(
-      `/api/rooms/${encodeURIComponent(roomId)}/code`,
-      { method: 'POST', body: JSON.stringify({}) }
-    );
-    await refreshRooms();
-    return res.code;
-  }, [refreshRooms]);
+  const regenerateRoomCode = useCallback(
+    async (roomId: string): Promise<string> => {
+      const res = await apiJson<{ code: string }>(
+        `/api/rooms/${encodeURIComponent(roomId)}/code`,
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      setRooms((prev) =>
+        prev.map((r) => (r.id === roomId ? { ...r, code: res.code } : r))
+      );
+      patchCachedRoomDetail(roomId, (prev) => ({
+        ...prev,
+        room: { ...prev.room, code: res.code },
+      }));
+      scheduleBackgroundRefresh(50);
+      return res.code;
+    },
+    [patchCachedRoomDetail, scheduleBackgroundRefresh]
+  );
 
   const removeOrLeaveRoom = useCallback(
     async (roomId: string, targetUserId: string) => {
@@ -515,9 +619,47 @@ export function useRooms({
         `/api/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(targetUserId)}`,
         { method: 'DELETE' }
       );
-      await refreshRooms();
+      if (targetUserId === activeUserRef.current) {
+        roomDetailCacheRef.current.delete(roomId);
+        setRooms((prev) => prev.filter((r) => r.id !== roomId));
+        setUnconfiguredRooms((prev) => prev.filter((r) => r.id !== roomId));
+        setSuggestions((prev) => prev.filter((s) => s.roomId !== roomId));
+      } else {
+        setRooms((prev) =>
+          prev.map((r) =>
+            r.id === roomId
+              ? { ...r, memberCount: Math.max(1, r.memberCount - 1) }
+              : r
+          )
+        );
+        setSuggestions((prev) =>
+          prev.filter(
+            (s) => !(s.roomId === roomId && s.sourceUser.id === targetUserId)
+          )
+        );
+        patchCachedRoomDetail(roomId, (prev) => {
+          const nextInheritances = prev.inheritances.filter(
+            (i) => i.sourceUserId !== targetUserId
+          );
+          const nextStatusInheritances = (prev.statusInheritances ?? []).filter(
+            (i) => i.sourceUserId !== targetUserId
+          );
+          return {
+            ...prev,
+            room: {
+              ...prev.room,
+              memberCount: Math.max(1, prev.room.memberCount - 1),
+              inheritedCount: nextInheritances.length,
+            },
+            members: prev.members.filter((m) => m.user.id !== targetUserId),
+            inheritances: nextInheritances,
+            statusInheritances: nextStatusInheritances,
+          };
+        });
+      }
+      scheduleBackgroundRefresh(50);
     },
-    [refreshRooms]
+    [patchCachedRoomDetail, scheduleBackgroundRefresh]
   );
 
   const deleteRoom = useCallback(
@@ -525,9 +667,13 @@ export function useRooms({
       await apiJson(`/api/rooms/${encodeURIComponent(roomId)}`, {
         method: 'DELETE',
       });
-      await refreshRooms();
+      roomDetailCacheRef.current.delete(roomId);
+      setRooms((prev) => prev.filter((r) => r.id !== roomId));
+      setUnconfiguredRooms((prev) => prev.filter((r) => r.id !== roomId));
+      setSuggestions((prev) => prev.filter((s) => s.roomId !== roomId));
+      scheduleBackgroundRefresh(50);
     },
-    [refreshRooms]
+    [scheduleBackgroundRefresh]
   );
 
   const saveRoomInheritances = useCallback(
@@ -555,27 +701,74 @@ export function useRooms({
           ...(statusItems !== undefined ? { statusItems } : {}),
         }),
       });
-      await refreshRooms();
+      setRooms((prev) =>
+        prev.map((r) =>
+          r.id === roomId
+            ? {
+                ...r,
+                onboardingCompleted: completeOnboarding
+                  ? true
+                  : r.onboardingCompleted,
+                inheritedCount: items.length,
+              }
+            : r
+        )
+      );
+      if (completeOnboarding) {
+        setUnconfiguredRooms((prev) => prev.filter((r) => r.id !== roomId));
+      }
+      patchCachedRoomDetail(roomId, (prev) => ({
+        ...prev,
+        room: {
+          ...prev.room,
+          onboardingCompleted: completeOnboarding
+            ? true
+            : prev.room.onboardingCompleted,
+          inheritedCount: items.length,
+        },
+      }));
+      scheduleBackgroundRefresh(50);
     },
-    [refreshRooms]
+    [patchCachedRoomDetail, scheduleBackgroundRefresh]
   );
 
-  const updateMemberPreference = useCallback(
+  const sendPreferenceRequest = useCallback(
     async (
       roomId: string,
       targetUserId: string,
-      patch: { isMuted?: boolean; isTrusted?: boolean; trustPattern?: TrustPattern }
-    ) => {
-      await apiJson(
+      patch: MemberPreferencePatch
+    ): Promise<RoomMemberPreference> => {
+      const res = await apiJson<{ ok: boolean; preference: RoomMemberPreference }>(
         `/api/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(targetUserId)}/preferences`,
         {
           method: 'PUT',
           body: JSON.stringify(patch),
         }
       );
-      await refreshRooms();
+      const updatedPref = res.preference;
+      patchCachedRoomDetail(roomId, (prev) => ({
+        ...prev,
+        members: prev.members.map((m) =>
+          m.user.id === targetUserId ? { ...m, preference: updatedPref } : m
+        ),
+      }));
+      scheduleBackgroundRefresh(250);
+      return updatedPref;
     },
-    [refreshRooms]
+    [patchCachedRoomDetail, scheduleBackgroundRefresh]
+  );
+
+  sendPreferenceRequestRef.current = sendPreferenceRequest;
+
+  const updateMemberPreference = useCallback(
+    (
+      roomId: string,
+      targetUserId: string,
+      patch: MemberPreferencePatch
+    ): Promise<RoomMemberPreference> => {
+      return prefSchedulerRef.current.enqueue(roomId, targetUserId, patch);
+    },
+    []
   );
 
   const inspectAcceptConflicts = useCallback(
@@ -918,6 +1111,7 @@ export function useRooms({
     createRoom,
     joinRoom,
     fetchRoomDetail,
+    getCachedRoomDetail,
     reviewJoinRequest,
     regenerateRoomCode,
     removeOrLeaveRoom,

@@ -30,6 +30,7 @@ import {
 import type {
   RoomDetail,
   RoomMemberDetail,
+  RoomMemberPreference,
   RoomSuggestion,
   RoomSummary,
   SlotType,
@@ -49,6 +50,7 @@ import {
   createEmptyTrustPattern,
   formatRoomCode,
   normalizeRoomCode,
+  resolveOptimisticMemberPreference,
 } from '../utils/rooms';
 import {
   formatDurationCompact,
@@ -86,6 +88,7 @@ interface RoomsModalProps {
     code: string
   ) => Promise<{ roomId: string; roomName: string; message?: string }>;
   onFetchRoomDetail: (roomId: string) => Promise<RoomDetail>;
+  onGetCachedRoomDetail?: (roomId: string) => RoomDetail | null;
   onReviewJoinRequest: (
     roomId: string,
     targetUserId: string,
@@ -120,7 +123,7 @@ interface RoomsModalProps {
     roomId: string,
     targetUserId: string,
     patch: { isMuted?: boolean; isTrusted?: boolean; trustPattern?: TrustPattern }
-  ) => Promise<void>;
+  ) => Promise<RoomMemberPreference | void>;
 }
 
 type DetailTab = 'subjects' | 'members' | 'suggestions' | 'settings';
@@ -200,6 +203,7 @@ export function RoomsModal({
   onCreateRoom,
   onJoinRoom,
   onFetchRoomDetail,
+  onGetCachedRoomDetail,
   onReviewJoinRequest,
   onRegenerateCode,
   onRemoveOrLeave,
@@ -242,8 +246,41 @@ export function RoomsModal({
   const [expandedInheritMemberIds, setExpandedInheritMemberIds] = useState<
     Record<string, boolean>
   >({});
+  const [savingPrefCountByUserId, setSavingPrefCountByUserId] = useState<
+    Record<string, number>
+  >({});
+  const [busyJoinRequestAction, setBusyJoinRequestAction] = useState<{
+    userId: string;
+    action: 'accept' | 'reject';
+  } | null>(null);
+  const [regeneratingCode, setRegeneratingCode] = useState(false);
+
   const suggestionsRef = useRef(suggestions);
   suggestionsRef.current = suggestions;
+  const detailRef = useRef(detail);
+  detailRef.current = detail;
+  const selectedRoomIdRef = useRef(selectedRoomId);
+  selectedRoomIdRef.current = selectedRoomId;
+  const currentUserIdRef = useRef(currentUserId);
+  currentUserIdRef.current = currentUserId;
+  const localSubjectsRef = useRef(localSubjects);
+  localSubjectsRef.current = localSubjects;
+  const localStatusesRef = useRef(localStatuses);
+  localStatusesRef.current = localStatuses;
+  const onGetCachedRoomDetailRef = useRef(onGetCachedRoomDetail);
+  onGetCachedRoomDetailRef.current = onGetCachedRoomDetail;
+  const loadSeqRef = useRef(0);
+  const detailMutationSeqRef = useRef(0);
+  const draftDirtySeqRef = useRef(0);
+  const prefVersionByUserRef = useRef<Map<string, number>>(new Map());
+  const confirmedPrefByUserRef = useRef<Map<string, RoomMemberPreference | null>>(
+    new Map()
+  );
+
+  const selectedRoomSummary = useMemo(
+    () => (selectedRoomId ? rooms.find((r) => r.id === selectedRoomId) ?? null : null),
+    [rooms, selectedRoomId]
+  );
 
   const localSubjectMap = useMemo(
     () => new Map(localSubjects.map((s) => [s.id, s])),
@@ -288,116 +325,180 @@ export function RoomsModal({
     [weekStartsOn]
   );
 
-  const hydrateInheritanceDraft = useCallback(
-    (roomDetail: RoomDetail) => {
-      const existingMap = new Map<string, string>();
-      for (const inh of roomDetail.inheritances) {
-        existingMap.set(`${inh.sourceUserId}:${inh.sourceSubjectId}`, inh.localSubjectId);
-      }
+  const pickDefaultTab = useCallback((roomDetail: RoomDetail): DetailTab => {
+    const hasRoomSuggestions = suggestionsRef.current.some(
+      (s) => s.roomId === roomDetail.room.id
+    );
+    if (!roomDetail.room.onboardingCompleted) return 'subjects';
+    if (roomDetail.joinRequests.length > 0) return 'members';
+    if (hasRoomSuggestions) return 'suggestions';
+    return 'members';
+  }, []);
 
-      const next: Record<string, { selected: boolean; localSubjectId: string }> = {};
-      for (const member of roomDetail.members) {
-        if (member.user.id === currentUserId) continue;
-        for (const subj of member.subjects) {
-          const key = `${member.user.id}:${subj.id}`;
-          const savedLocalId = existingMap.get(key);
-          const nameMatch = localSubjects.find(
-            (ls) => ls.name.trim().toLowerCase() === subj.name.trim().toLowerCase()
-          );
-          const defaultTarget =
-            savedLocalId && localSubjects.some((ls) => ls.id === savedLocalId)
-              ? savedLocalId
-              : nameMatch?.id ?? '__NEW__';
-          next[key] = {
-            selected: Boolean(savedLocalId),
-            localSubjectId: defaultTarget,
-          };
-        }
-      }
-      setInheritanceDraft(next);
+  const syncConfirmedPreferences = useCallback((roomDetail: RoomDetail) => {
+    for (const m of roomDetail.members) {
+      confirmedPrefByUserRef.current.set(m.user.id, m.preference);
+    }
+  }, []);
 
-      const existingStatusMap = new Map<string, string>();
-      for (const sInh of roomDetail.statusInheritances ?? []) {
-        existingStatusMap.set(
-          `${sInh.sourceUserId}:${sInh.sourceStatusId}`,
-          sInh.localStatusId
+  const hydrateInheritanceDraft = useCallback((roomDetail: RoomDetail) => {
+    const activeUserId = currentUserIdRef.current;
+    const subjectsList = localSubjectsRef.current;
+    const statusesList = localStatusesRef.current;
+
+    const existingMap = new Map<string, string>();
+    for (const inh of roomDetail.inheritances) {
+      existingMap.set(`${inh.sourceUserId}:${inh.sourceSubjectId}`, inh.localSubjectId);
+    }
+
+    const next: Record<string, { selected: boolean; localSubjectId: string }> = {};
+    for (const member of roomDetail.members) {
+      if (member.user.id === activeUserId) continue;
+      for (const subj of member.subjects) {
+        const key = `${member.user.id}:${subj.id}`;
+        const savedLocalId = existingMap.get(key);
+        const nameMatch = subjectsList.find(
+          (ls) => ls.name.trim().toLowerCase() === subj.name.trim().toLowerCase()
         );
+        const defaultTarget =
+          savedLocalId && subjectsList.some((ls) => ls.id === savedLocalId)
+            ? savedLocalId
+            : nameMatch?.id ?? '__NEW__';
+        next[key] = {
+          selected: Boolean(savedLocalId),
+          localSubjectId: defaultTarget,
+        };
       }
+    }
+    setInheritanceDraft(next);
 
-      const nextStatuses: Record<string, { selected: boolean; localStatusId: string }> = {};
-      for (const member of roomDetail.members) {
-        if (member.user.id === currentUserId) continue;
-        for (const st of member.statuses ?? []) {
-          const key = `${member.user.id}:${st.id}`;
-          const savedLocalId = existingStatusMap.get(key);
-          const normLabel = st.label.trim().toLowerCase();
-          const exactMatch = localStatuses.find(
-            (ls) =>
-              ls.label.trim().toLowerCase() === normLabel &&
-              ls.category === st.category
-          );
-          const defaultTarget =
-            savedLocalId && localStatuses.some((ls) => ls.id === savedLocalId)
-              ? savedLocalId
-              : exactMatch?.id ?? '__NEW__';
-          nextStatuses[key] = {
-            selected: Boolean(savedLocalId),
-            localStatusId: defaultTarget,
-          };
-        }
+    const existingStatusMap = new Map<string, string>();
+    for (const sInh of roomDetail.statusInheritances ?? []) {
+      existingStatusMap.set(
+        `${sInh.sourceUserId}:${sInh.sourceStatusId}`,
+        sInh.localStatusId
+      );
+    }
+
+    const nextStatuses: Record<string, { selected: boolean; localStatusId: string }> = {};
+    for (const member of roomDetail.members) {
+      if (member.user.id === activeUserId) continue;
+      for (const st of member.statuses ?? []) {
+        const key = `${member.user.id}:${st.id}`;
+        const savedLocalId = existingStatusMap.get(key);
+        const normLabel = st.label.trim().toLowerCase();
+        const exactMatch = statusesList.find(
+          (ls) =>
+            ls.label.trim().toLowerCase() === normLabel &&
+            ls.category === st.category
+        );
+        const defaultTarget =
+          savedLocalId && statusesList.some((ls) => ls.id === savedLocalId)
+            ? savedLocalId
+            : exactMatch?.id ?? '__NEW__';
+        nextStatuses[key] = {
+          selected: Boolean(savedLocalId),
+          localStatusId: defaultTarget,
+        };
       }
-      setStatusInheritanceDraft(nextStatuses);
-    },
-    [currentUserId, localStatuses, localSubjects]
-  );
+    }
+    setStatusInheritanceDraft(nextStatuses);
+  }, []);
 
   const loadRoomDetail = useCallback(
-    async (roomId: string, preserveTab = false) => {
-      setDetailLoading(true);
-      setLocalError(null);
-      try {
-        const fetched = await onFetchRoomDetail(roomId);
-        setDetail(fetched);
-        hydrateInheritanceDraft(fetched);
+    async (
+      roomId: string,
+      preserveTab = false,
+      options?: { force?: boolean }
+    ) => {
+      const loadSeq = (loadSeqRef.current += 1);
+      const cached = !options?.force
+        ? onGetCachedRoomDetailRef.current?.(roomId) ?? null
+        : null;
+
+      if (cached) {
+        setDetail(cached);
+        syncConfirmedPreferences(cached);
+        hydrateInheritanceDraft(cached);
         if (!preserveTab) {
           setExpandedInheritMemberIds({});
-          const hasRoomSuggestions = suggestionsRef.current.some(
-            (s) => s.roomId === roomId
-          );
-          if (!fetched.room.onboardingCompleted) {
-            setDetailTab('subjects');
-          } else if (fetched.joinRequests.length > 0) {
-            setDetailTab('members');
-          } else if (hasRoomSuggestions) {
-            setDetailTab('suggestions');
-          } else {
-            setDetailTab('members');
-          }
+          setDetailTab(pickDefaultTab(cached));
+        }
+      }
+
+      setDetailLoading(true);
+      setLocalError(null);
+      const mutSeqAtStart = detailMutationSeqRef.current;
+      const draftSeqAtStart = draftDirtySeqRef.current;
+
+      try {
+        const fetched = await onFetchRoomDetail(roomId);
+        if (loadSeqRef.current !== loadSeq || selectedRoomIdRef.current !== roomId) {
+          return;
+        }
+        if (detailRef.current && detailMutationSeqRef.current !== mutSeqAtStart) {
+          return;
+        }
+        setDetail(fetched);
+        syncConfirmedPreferences(fetched);
+        if (draftDirtySeqRef.current === draftSeqAtStart) {
+          hydrateInheritanceDraft(fetched);
+        }
+        if (!preserveTab && !cached) {
+          setExpandedInheritMemberIds({});
+          setDetailTab(pickDefaultTab(fetched));
         }
       } catch (err) {
-        setLocalError(
-          err instanceof Error ? err.message : 'Failed to load room details.'
-        );
+        if (loadSeqRef.current === loadSeq && selectedRoomIdRef.current === roomId) {
+          setLocalError(
+            err instanceof Error ? err.message : 'Failed to load room details.'
+          );
+        }
       } finally {
-        setDetailLoading(false);
+        if (loadSeqRef.current === loadSeq) {
+          setDetailLoading(false);
+        }
       }
     },
-    [hydrateInheritanceDraft, onFetchRoomDetail]
+    [hydrateInheritanceDraft, onFetchRoomDetail, pickDefaultTab, syncConfirmedPreferences]
   );
+
+  const handleSelectRoom = useCallback((roomId: string) => {
+    setLocalError(null);
+    setStatusMessage(null);
+    setConfirmDanger(null);
+    setExpandedPatternUserId(null);
+    prefVersionByUserRef.current.clear();
+    confirmedPrefByUserRef.current.clear();
+    setSavingPrefCountByUserId({});
+    draftDirtySeqRef.current = 0;
+    const cached = onGetCachedRoomDetailRef.current?.(roomId) ?? null;
+    setDetail(cached);
+    setSelectedRoomId(roomId);
+  }, []);
 
   useEffect(() => {
     if (!open) {
+      loadSeqRef.current += 1;
       setSelectedRoomId(null);
       setDetail(null);
+      setDetailLoading(false);
       setLocalError(null);
       setStatusMessage(null);
       setExpandedPatternUserId(null);
       setConfirmDanger(null);
       setSuggestionsCollapsed(true);
       setExpandedInheritMemberIds({});
+      setSavingPrefCountByUserId({});
+      setBusyJoinRequestAction(null);
+      setRegeneratingCode(false);
+      prefVersionByUserRef.current.clear();
+      confirmedPrefByUserRef.current.clear();
+      draftDirtySeqRef.current = 0;
       return;
     }
     if (initialRoomId) {
+      setDetail(onGetCachedRoomDetailRef.current?.(initialRoomId) ?? null);
       setSelectedRoomId(initialRoomId);
     }
   }, [open, initialRoomId]);
@@ -639,7 +740,7 @@ export function RoomsModal({
       setStatusMessage(
         `Created "${created.name}". Share code ${created.code ?? ''} with your classmates.`
       );
-      setSelectedRoomId(created.id);
+      handleSelectRoom(created.id);
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Failed to create room.');
     } finally {
@@ -766,8 +867,10 @@ export function RoomsModal({
         }
       }
 
+      detailMutationSeqRef.current += 1;
+      draftDirtySeqRef.current = 0;
       await onSaveInheritances(detail.room.id, itemsToSave, true, statusItemsToSave);
-      await loadRoomDetail(detail.room.id, true);
+      await loadRoomDetail(detail.room.id, true, { force: true });
       if (itemsToSave.length === 0 && statusItemsToSave.length === 0) {
         setStatusMessage('Room setup saved (nothing inherited yet).');
       } else {
@@ -801,25 +904,99 @@ export function RoomsModal({
     member: RoomMemberDetail,
     patch: { isMuted?: boolean; isTrusted?: boolean; trustPattern?: TrustPattern }
   ) => {
-    if (!detail) return;
-    setLocalError(null);
-    setActionBusy(true);
-    const normalizedPatch = { ...patch };
-    if (normalizedPatch.isMuted === true) {
-      normalizedPatch.isTrusted = false;
-      setExpandedPatternUserId((cur) => (cur === member.user.id ? null : cur));
-    } else if (normalizedPatch.isTrusted === true) {
-      normalizedPatch.isMuted = false;
+    const currentDetail = detailRef.current;
+    if (!currentDetail) return;
+    const roomId = currentDetail.room.id;
+    const targetUserId = member.user.id;
+    const latestMember =
+      currentDetail.members.find((m) => m.user.id === targetUserId) ?? member;
+
+    if (!confirmedPrefByUserRef.current.has(targetUserId)) {
+      confirmedPrefByUserRef.current.set(targetUserId, latestMember.preference);
     }
+
+    const optimisticPref = resolveOptimisticMemberPreference(
+      targetUserId,
+      latestMember.preference,
+      patch
+    );
+
+    if (optimisticPref.isMuted) {
+      setExpandedPatternUserId((cur) => (cur === targetUserId ? null : cur));
+    }
+
+    setLocalError(null);
+    detailMutationSeqRef.current += 1;
+    const nextVersion = (prefVersionByUserRef.current.get(targetUserId) ?? 0) + 1;
+    prefVersionByUserRef.current.set(targetUserId, nextVersion);
+
+    setSavingPrefCountByUserId((prev) => ({
+      ...prev,
+      [targetUserId]: (prev[targetUserId] ?? 0) + 1,
+    }));
+
+    setDetail((prev) => {
+      if (!prev || prev.room.id !== roomId) return prev;
+      return {
+        ...prev,
+        members: prev.members.map((m) =>
+          m.user.id === targetUserId ? { ...m, preference: optimisticPref } : m
+        ),
+      };
+    });
+
     try {
-      await onUpdateMemberPreference(detail.room.id, member.user.id, normalizedPatch);
-      await loadRoomDetail(detail.room.id, true);
+      const serverPref = await onUpdateMemberPreference(roomId, targetUserId, {
+        isMuted: optimisticPref.isMuted,
+        isTrusted: optimisticPref.isTrusted,
+        trustPattern: optimisticPref.trustPattern,
+      });
+      if (serverPref) {
+        confirmedPrefByUserRef.current.set(targetUserId, serverPref);
+      } else {
+        confirmedPrefByUserRef.current.set(targetUserId, optimisticPref);
+      }
+      if (prefVersionByUserRef.current.get(targetUserId) === nextVersion) {
+        const finalPref = serverPref ?? optimisticPref;
+        setDetail((prev) => {
+          if (!prev || prev.room.id !== roomId) return prev;
+          return {
+            ...prev,
+            members: prev.members.map((m) =>
+              m.user.id === targetUserId ? { ...m, preference: finalPref } : m
+            ),
+          };
+        });
+      }
     } catch (err) {
-      setLocalError(
-        err instanceof Error ? err.message : 'Failed to update member preference.'
-      );
+      if (prefVersionByUserRef.current.get(targetUserId) === nextVersion) {
+        const rollbackPref = confirmedPrefByUserRef.current.get(targetUserId) ?? null;
+        setDetail((prev) => {
+          if (!prev || prev.room.id !== roomId) return prev;
+          return {
+            ...prev,
+            members: prev.members.map((m) =>
+              m.user.id === targetUserId ? { ...m, preference: rollbackPref } : m
+            ),
+          };
+        });
+        if (!rollbackPref?.isTrusted || rollbackPref.isMuted) {
+          setExpandedPatternUserId((cur) => (cur === targetUserId ? null : cur));
+        }
+        setLocalError(
+          err instanceof Error ? err.message : 'Failed to update member preference.'
+        );
+      }
     } finally {
-      setActionBusy(false);
+      setSavingPrefCountByUserId((prev) => {
+        const nextCount = Math.max(0, (prev[targetUserId] ?? 1) - 1);
+        if (nextCount === 0) {
+          const rest = { ...prev };
+          delete rest[targetUserId];
+          return rest;
+        }
+        return { ...prev, [targetUserId]: nextCount };
+      });
     }
   };
 
@@ -828,7 +1005,9 @@ export function RoomsModal({
     slotId: string,
     mode: 'anyDay' | WeekdayIndex
   ) => {
-    const current = member.preference?.trustPattern ?? createEmptyTrustPattern();
+    const latestMember =
+      detailRef.current?.members.find((m) => m.user.id === member.user.id) ?? member;
+    const current = latestMember.preference?.trustPattern ?? createEmptyTrustPattern();
     const next: TrustPattern = {
       enabled: true,
       anyDaySlotIds: [...current.anyDaySlotIds],
@@ -853,7 +1032,7 @@ export function RoomsModal({
       }
     }
 
-    void handleTogglePreference(member, { trustPattern: next });
+    void handleTogglePreference(latestMember, { trustPattern: next });
   };
 
   const otherMembers = detail
@@ -875,15 +1054,21 @@ export function RoomsModal({
         {/* Header */}
         <div className="px-4 sm:px-5 pt-4 pb-3 border-b border-gcal-border flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
-            {detail && (
+            {selectedRoomId && (
               <button
                 type="button"
                 onClick={() => {
+                  loadSeqRef.current += 1;
+                  setDetailLoading(false);
                   setSelectedRoomId(null);
                   setDetail(null);
+                  setExpandedPatternUserId(null);
                   setLocalError(null);
                   setStatusMessage(null);
                   setConfirmDanger(null);
+                  setSavingPrefCountByUserId({});
+                  prefVersionByUserRef.current.clear();
+                  confirmedPrefByUserRef.current.clear();
                 }}
                 aria-label="Back to all rooms"
                 className="w-8 h-8 rounded-full flex items-center justify-center text-gcal-textMuted hover:bg-gcal-hover shrink-0"
@@ -897,11 +1082,14 @@ export function RoomsModal({
                 id="rooms-modal-title"
                 className="text-[17px] sm:text-[18px] font-medium text-gcal-text truncate"
               >
-                {detail ? detail.room.name : 'Rooms & Clubs'}
+                {detail
+                  ? detail.room.name
+                  : selectedRoomSummary?.name ??
+                    (selectedRoomId ? 'Loading room...' : 'Rooms & Clubs')}
               </h2>
-              {detail && detail.room.description && (
+              {(detail?.room.description ?? selectedRoomSummary?.description) && (
                 <p className="text-[11px] text-gcal-textSubtle truncate">
-                  {detail.room.description}
+                  {detail?.room.description ?? selectedRoomSummary?.description}
                 </p>
               )}
             </div>
@@ -914,7 +1102,7 @@ export function RoomsModal({
                 disabled={loading || detailLoading}
                 onClick={() => {
                   void onRefresh();
-                  if (selectedRoomId) void loadRoomDetail(selectedRoomId, true);
+                  if (selectedRoomId) void loadRoomDetail(selectedRoomId, true, { force: true });
                 }}
                 title="Refresh rooms & suggestions"
                 aria-label="Refresh rooms"
@@ -964,6 +1152,83 @@ export function RoomsModal({
                 <Cloud className="w-4 h-4" />
                 <span>Sign in / Create Cloud Account</span>
               </button>
+            </div>
+          ) : selectedRoomId && !detail ? (
+            <div className="space-y-4">
+              {/* Room Invite Code Strip */}
+              <div className="p-3 sm:p-3.5 rounded-2xl bg-gcal-surfaceAlt/70 border border-gcal-borderLight flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <span className="text-[12px] text-gcal-textMuted font-medium">
+                    Room Code:
+                  </span>
+                  {selectedRoomSummary?.code ? (
+                    <code className="px-2.5 py-1 rounded-lg bg-gcal-surface border border-gcal-border font-mono text-[13px] font-semibold tracking-wider text-gcal-text">
+                      {selectedRoomSummary.code}
+                    </code>
+                  ) : (
+                    <span className="h-6 w-24 rounded-lg bg-gcal-shell animate-pulse inline-block" />
+                  )}
+                </div>
+
+                {selectedRoomSummary && (
+                  <div className="text-[11px] text-gcal-textSubtle">
+                    {selectedRoomSummary.role === 'creator'
+                      ? 'You are the room creator · Only you can approve join requests'
+                      : `Member · ${selectedRoomSummary.memberCount} members`}
+                  </div>
+                )}
+              </div>
+
+              {displayedError ? (
+                <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800/60 text-[12px] text-red-700 dark:text-red-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{displayedError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadRoomDetail(selectedRoomId, false, { force: true })}
+                    className="h-8 px-3 rounded-full bg-red-600 text-white text-[12px] font-medium hover:bg-red-700 shrink-0"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2 px-1 text-[12px] text-gcal-textMuted">
+                    <Loader2 className="w-4 h-4 animate-spin text-gcal-blue shrink-0" />
+                    <span>Loading room details…</span>
+                  </div>
+
+                  <div className="flex items-center gap-3 border-b border-gcal-border pb-2.5 px-1">
+                    <span className="h-4 w-20 rounded bg-gcal-shell animate-pulse" />
+                    <span className="h-4 w-24 rounded bg-gcal-shell animate-pulse" />
+                    <span className="h-4 w-28 rounded bg-gcal-shell animate-pulse" />
+                    <span className="h-4 w-20 rounded bg-gcal-shell animate-pulse" />
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {[0, 1, 2].map((idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-2xl border border-gcal-borderLight bg-gcal-surface p-3.5 flex items-center justify-between gap-3 animate-pulse"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-8 h-8 rounded-full bg-gcal-shell shrink-0" />
+                          <div className="space-y-1.5">
+                            <div className="h-3.5 w-32 rounded bg-gcal-shell" />
+                            <div className="h-2.5 w-24 rounded bg-gcal-shell" />
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <div className="h-8 w-16 rounded-full bg-gcal-shell" />
+                          <div className="h-8 w-16 rounded-full bg-gcal-shell" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           ) : detail ? (
             <>
@@ -1210,6 +1475,7 @@ export function RoomsModal({
                                           checked={draft.selected}
                                           onChange={(e) => {
                                             const checked = e.target.checked;
+                                            draftDirtySeqRef.current += 1;
                                             setInheritanceDraft((prev) => ({
                                               ...prev,
                                               [key]: {
@@ -1244,6 +1510,7 @@ export function RoomsModal({
                                             value={draft.localSubjectId}
                                             onChange={(e) => {
                                               const val = e.target.value;
+                                              draftDirtySeqRef.current += 1;
                                               setInheritanceDraft((prev) => ({
                                                 ...prev,
                                                 [key]: { ...draft, localSubjectId: val },
@@ -1306,6 +1573,7 @@ export function RoomsModal({
                                             checked={stDraft.selected}
                                             onChange={(e) => {
                                               const checked = e.target.checked;
+                                              draftDirtySeqRef.current += 1;
                                               setStatusInheritanceDraft((prev) => ({
                                                 ...prev,
                                                 [stKey]: {
@@ -1338,6 +1606,7 @@ export function RoomsModal({
                                               value={stDraft.localStatusId}
                                               onChange={(e) => {
                                                 const val = e.target.value;
+                                                draftDirtySeqRef.current += 1;
                                                 setStatusInheritanceDraft((prev) => ({
                                                   ...prev,
                                                   [stKey]: { ...stDraft, localStatusId: val },
@@ -1407,75 +1676,125 @@ export function RoomsModal({
                         </span>
                       </div>
                       <div className="space-y-2">
-                        {detail.joinRequests.map((req) => (
-                          <div
-                            key={req.user.id}
-                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-gcal-surface border border-gcal-borderLight"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <UserAvatar user={req.user} size="sm" />
-                              <div className="min-w-0">
-                                <div className="text-[13px] font-medium text-gcal-text truncate">
-                                  {req.user.displayName}
-                                </div>
-                                <div className="text-[11px] text-gcal-textSubtle truncate">
-                                  @{req.user.username}
+                        {detail.joinRequests.map((req) => {
+                          const rowBusy = busyJoinRequestAction?.userId === req.user.id;
+                          const accepting =
+                            rowBusy && busyJoinRequestAction?.action === 'accept';
+                          const rejecting =
+                            rowBusy && busyJoinRequestAction?.action === 'reject';
+                          return (
+                            <div
+                              key={req.user.id}
+                              className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-gcal-surface border border-gcal-borderLight"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <UserAvatar user={req.user} size="sm" />
+                                <div className="min-w-0">
+                                  <div className="text-[13px] font-medium text-gcal-text truncate">
+                                    {req.user.displayName}
+                                  </div>
+                                  <div className="text-[11px] text-gcal-textSubtle truncate">
+                                    @{req.user.username}
+                                  </div>
                                 </div>
                               </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={rowBusy}
+                                  onClick={async () => {
+                                    const roomId = detail.room.id;
+                                    setLocalError(null);
+                                    setBusyJoinRequestAction({
+                                      userId: req.user.id,
+                                      action: 'accept',
+                                    });
+                                    detailMutationSeqRef.current += 1;
+                                    try {
+                                      await onReviewJoinRequest(
+                                        roomId,
+                                        req.user.id,
+                                        'accept'
+                                      );
+                                      await loadRoomDetail(roomId, true, { force: true });
+                                    } catch (err) {
+                                      setLocalError(
+                                        err instanceof Error ? err.message : 'Failed to accept.'
+                                      );
+                                    } finally {
+                                      setBusyJoinRequestAction((cur) =>
+                                        cur?.userId === req.user.id ? null : cur
+                                      );
+                                    }
+                                  }}
+                                  className="h-8 px-3 rounded-full bg-gcal-green text-white text-[12px] font-medium hover:brightness-110 inline-flex items-center gap-1 disabled:opacity-60"
+                                >
+                                  {accepting ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Check className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>{accepting ? 'Accepting...' : 'Accept'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={rowBusy}
+                                  onClick={async () => {
+                                    const roomId = detail.room.id;
+                                    const prevDetail = detailRef.current;
+                                    setLocalError(null);
+                                    setBusyJoinRequestAction({
+                                      userId: req.user.id,
+                                      action: 'reject',
+                                    });
+                                    detailMutationSeqRef.current += 1;
+                                    setDetail((prev) =>
+                                      prev && prev.room.id === roomId
+                                        ? {
+                                            ...prev,
+                                            room: {
+                                              ...prev.room,
+                                              pendingRequestCount: Math.max(
+                                                0,
+                                                prev.room.pendingRequestCount - 1
+                                              ),
+                                            },
+                                            joinRequests: prev.joinRequests.filter(
+                                              (jr) => jr.user.id !== req.user.id
+                                            ),
+                                          }
+                                        : prev
+                                    );
+                                    try {
+                                      await onReviewJoinRequest(
+                                        roomId,
+                                        req.user.id,
+                                        'reject'
+                                      );
+                                    } catch (err) {
+                                      if (selectedRoomIdRef.current === roomId && prevDetail) {
+                                        setDetail(prevDetail);
+                                      }
+                                      setLocalError(
+                                        err instanceof Error ? err.message : 'Failed to reject.'
+                                      );
+                                    } finally {
+                                      setBusyJoinRequestAction((cur) =>
+                                        cur?.userId === req.user.id ? null : cur
+                                      );
+                                    }
+                                  }}
+                                  className="h-8 px-3 rounded-full border border-gcal-border text-[12px] text-gcal-textMuted hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400 inline-flex items-center gap-1 disabled:opacity-60"
+                                >
+                                  {rejecting && (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  )}
+                                  <span>{rejecting ? 'Rejecting...' : 'Reject'}</span>
+                                </button>
+                              </div>
                             </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                disabled={actionBusy}
-                                onClick={async () => {
-                                  setActionBusy(true);
-                                  try {
-                                    await onReviewJoinRequest(
-                                      detail.room.id,
-                                      req.user.id,
-                                      'accept'
-                                    );
-                                    await loadRoomDetail(detail.room.id, true);
-                                  } catch (err) {
-                                    setLocalError(
-                                      err instanceof Error ? err.message : 'Failed to accept.'
-                                    );
-                                  } finally {
-                                    setActionBusy(false);
-                                  }
-                                }}
-                                className="h-8 px-3 rounded-full bg-gcal-green text-white text-[12px] font-medium hover:brightness-110 inline-flex items-center gap-1"
-                              >
-                                <Check className="w-3.5 h-3.5" />
-                                <span>Accept</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={actionBusy}
-                                onClick={async () => {
-                                  setActionBusy(true);
-                                  try {
-                                    await onReviewJoinRequest(
-                                      detail.room.id,
-                                      req.user.id,
-                                      'reject'
-                                    );
-                                    await loadRoomDetail(detail.room.id, true);
-                                  } catch (err) {
-                                    setLocalError(
-                                      err instanceof Error ? err.message : 'Failed to reject.'
-                                    );
-                                  } finally {
-                                    setActionBusy(false);
-                                  }
-                                }}
-                                className="h-8 px-3 rounded-full border border-gcal-border text-[12px] text-gcal-textMuted hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400"
-                              >
-                                Reject
-                              </button>
-                            </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -1490,6 +1809,7 @@ export function RoomsModal({
                       const pattern = pref?.trustPattern ?? createEmptyTrustPattern();
                       const patternCount = countActiveTrustPatternSlots(pattern);
                       const patternOpen = expandedPatternUserId === member.user.id;
+                      const isSavingPref = (savingPrefCountByUserId[member.user.id] ?? 0) > 0;
 
                       return (
                         <div
@@ -1524,10 +1844,18 @@ export function RoomsModal({
 
                             {!isSelf && (
                               <div className="flex items-center gap-1.5 flex-wrap">
+                                {isSavingPref && (
+                                  <span
+                                    aria-live="polite"
+                                    className="inline-flex items-center gap-1 text-[11px] text-gcal-textSubtle px-1.5"
+                                  >
+                                    <Loader2 className="w-3 h-3 animate-spin text-gcal-blue" />
+                                    <span>Saving…</span>
+                                  </span>
+                                )}
                                 {/* Mute toggle (mutually exclusive with Trust) */}
                                 <button
                                   type="button"
-                                  disabled={actionBusy}
                                   onClick={() =>
                                     void handleTogglePreference(
                                       member,
@@ -1563,7 +1891,6 @@ export function RoomsModal({
                                 {/* Trust toggle (mutually exclusive with Mute) */}
                                 <button
                                   type="button"
-                                  disabled={actionBusy}
                                   onClick={() =>
                                     void handleTogglePreference(
                                       member,
@@ -1624,23 +1951,55 @@ export function RoomsModal({
                                 {detail.room.role === 'creator' && (
                                   <button
                                     type="button"
-                                    disabled={actionBusy}
                                     onClick={async () => {
-                                      setActionBusy(true);
-                                      try {
-                                        await onRemoveOrLeave(
-                                          detail.room.id,
-                                          member.user.id
+                                      const roomId = detail.room.id;
+                                      const prevDetail = detailRef.current;
+                                      const prevExpanded = expandedPatternUserId;
+                                      setLocalError(null);
+                                      detailMutationSeqRef.current += 1;
+                                      if (expandedPatternUserId === member.user.id) {
+                                        setExpandedPatternUserId(null);
+                                      }
+                                      setDetail((prev) => {
+                                        if (!prev || prev.room.id !== roomId) return prev;
+                                        const nextInheritances = prev.inheritances.filter(
+                                          (i) => i.sourceUserId !== member.user.id
                                         );
-                                        await loadRoomDetail(detail.room.id, true);
+                                        const nextStatusInheritances = (
+                                          prev.statusInheritances ?? []
+                                        ).filter((i) => i.sourceUserId !== member.user.id);
+                                        return {
+                                          ...prev,
+                                          room: {
+                                            ...prev.room,
+                                            memberCount: Math.max(
+                                              1,
+                                              prev.room.memberCount - 1
+                                            ),
+                                            inheritedCount: nextInheritances.length,
+                                          },
+                                          members: prev.members.filter(
+                                            (m) => m.user.id !== member.user.id
+                                          ),
+                                          inheritances: nextInheritances,
+                                          statusInheritances: nextStatusInheritances,
+                                        };
+                                      });
+                                      try {
+                                        await onRemoveOrLeave(roomId, member.user.id);
                                       } catch (err) {
+                                        if (
+                                          selectedRoomIdRef.current === roomId &&
+                                          prevDetail
+                                        ) {
+                                          setDetail(prevDetail);
+                                          setExpandedPatternUserId(prevExpanded);
+                                        }
                                         setLocalError(
                                           err instanceof Error
                                             ? err.message
                                             : 'Failed to remove member.'
                                         );
-                                      } finally {
-                                        setActionBusy(false);
                                       }
                                     }}
                                     title={`Remove ${member.user.displayName}`}
@@ -1734,27 +2093,34 @@ export function RoomsModal({
                                           : 'Auto-accepting inherited sessions that match any of your Slot Presets (non-matching times remain suggestions).'}
                                       </div>
                                     </div>
-                                    <button
-                                      type="button"
-                                      disabled={actionBusy}
-                                      onClick={() =>
-                                        void handleTogglePreference(member, {
-                                          trustPattern: {
-                                            ...pattern,
-                                            enabled: !pattern.enabled,
-                                          },
-                                        })
-                                      }
-                                      className={`h-8 px-3 rounded-full text-[11px] font-medium border transition-colors ${
-                                        pattern.enabled
-                                          ? 'bg-gcal-blue text-gcal-onBlue border-gcal-blue'
-                                          : 'bg-gcal-surface border-gcal-border text-gcal-text hover:bg-gcal-hover'
-                                      }`}
-                                    >
-                                      {pattern.enabled
-                                        ? 'Slot Pattern: ON'
-                                        : 'Enable Slot Pattern'}
-                                    </button>
+                                    <div className="flex items-center gap-2">
+                                      {isSavingPref && (
+                                        <span className="inline-flex items-center gap-1 text-[11px] text-gcal-textSubtle">
+                                          <Loader2 className="w-3 h-3 animate-spin text-gcal-blue" />
+                                          <span>Saving…</span>
+                                        </span>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleTogglePreference(member, {
+                                            trustPattern: {
+                                              ...pattern,
+                                              enabled: !pattern.enabled,
+                                            },
+                                          })
+                                        }
+                                        className={`h-8 px-3 rounded-full text-[11px] font-medium border transition-colors ${
+                                          pattern.enabled
+                                            ? 'bg-gcal-blue text-gcal-onBlue border-gcal-blue'
+                                            : 'bg-gcal-surface border-gcal-border text-gcal-text hover:bg-gcal-hover'
+                                        }`}
+                                      >
+                                        {pattern.enabled
+                                          ? 'Slot Pattern: ON'
+                                          : 'Enable Slot Pattern'}
+                                      </button>
+                                    </div>
                                   </div>
 
                                   {pattern.enabled && (
@@ -1797,7 +2163,6 @@ export function RoomsModal({
                                                     type="checkbox"
                                                     aria-label={`Auto-accept ${slot.name} on any day`}
                                                     checked={anyDayChecked}
-                                                    disabled={actionBusy}
                                                     onChange={() =>
                                                       toggleSlotInPattern(
                                                         member,
@@ -1825,7 +2190,7 @@ export function RoomsModal({
                                                         type="checkbox"
                                                         aria-label={`Auto-accept ${slot.name} on ${WEEKDAY_LABELS[wd]}`}
                                                         checked={dayChecked}
-                                                        disabled={actionBusy || anyDayChecked}
+                                                        disabled={anyDayChecked}
                                                         onChange={() =>
                                                           toggleSlotInPattern(
                                                             member,
@@ -1833,8 +2198,10 @@ export function RoomsModal({
                                                             wd
                                                           )
                                                         }
-                                                        className={`w-4 h-4 accent-gcal-blue rounded cursor-pointer ${
-                                                          anyDayChecked ? 'opacity-60' : ''
+                                                        className={`w-4 h-4 accent-gcal-blue rounded ${
+                                                          anyDayChecked
+                                                            ? 'opacity-60 cursor-not-allowed'
+                                                            : 'cursor-pointer'
                                                         }`}
                                                       />
                                                     </td>
@@ -1897,13 +2264,20 @@ export function RoomsModal({
                         </div>
                         <button
                           type="button"
-                          disabled={actionBusy}
+                          disabled={regeneratingCode}
                           onClick={async () => {
-                            setActionBusy(true);
+                            const roomId = detail.room.id;
+                            setRegeneratingCode(true);
+                            setLocalError(null);
+                            detailMutationSeqRef.current += 1;
                             try {
-                              const nextCode = await onRegenerateCode(detail.room.id);
+                              const nextCode = await onRegenerateCode(roomId);
                               setStatusMessage(`New room code generated: ${nextCode}`);
-                              await loadRoomDetail(detail.room.id, true);
+                              setDetail((prev) =>
+                                prev && prev.room.id === roomId
+                                  ? { ...prev, room: { ...prev.room, code: nextCode } }
+                                  : prev
+                              );
                             } catch (err) {
                               setLocalError(
                                 err instanceof Error
@@ -1911,13 +2285,17 @@ export function RoomsModal({
                                   : 'Failed to regenerate room code.'
                               );
                             } finally {
-                              setActionBusy(false);
+                              setRegeneratingCode(false);
                             }
                           }}
-                          className="h-9 px-4 rounded-full border border-gcal-border bg-gcal-shell hover:bg-gcal-hover text-[12px] font-medium text-gcal-text inline-flex items-center gap-1.5 shrink-0"
+                          className="h-9 px-4 rounded-full border border-gcal-border bg-gcal-shell hover:bg-gcal-hover text-[12px] font-medium text-gcal-text inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60"
                         >
-                          <KeyRound className="w-3.5 h-3.5" />
-                          <span>Regenerate code</span>
+                          {regeneratingCode ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <KeyRound className="w-3.5 h-3.5" />
+                          )}
+                          <span>{regeneratingCode ? 'Generating...' : 'Regenerate code'}</span>
                         </button>
                       </div>
 
@@ -1961,9 +2339,10 @@ export function RoomsModal({
                                   setActionBusy(false);
                                 }
                               }}
-                              className="h-8 px-3.5 rounded-full bg-red-600 text-white text-[12px] font-medium hover:bg-red-700"
+                              className="h-8 px-3.5 rounded-full bg-red-600 text-white text-[12px] font-medium hover:bg-red-700 inline-flex items-center gap-1.5 disabled:opacity-60"
                             >
-                              Confirm delete
+                              {actionBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                              <span>{actionBusy ? 'Deleting...' : 'Confirm delete'}</span>
                             </button>
                           </div>
                         ) : (
@@ -2018,9 +2397,10 @@ export function RoomsModal({
                                 setActionBusy(false);
                               }
                             }}
-                            className="h-8 px-3.5 rounded-full bg-red-600 text-white text-[12px] font-medium hover:bg-red-700"
+                            className="h-8 px-3.5 rounded-full bg-red-600 text-white text-[12px] font-medium hover:bg-red-700 inline-flex items-center gap-1.5 disabled:opacity-60"
                           >
-                            Confirm leave
+                            {actionBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            <span>{actionBusy ? 'Leaving...' : 'Confirm leave'}</span>
                           </button>
                         </div>
                       ) : (
@@ -2139,8 +2519,12 @@ export function RoomsModal({
                         disabled={actionBusy}
                         className="w-full sm:w-auto h-11 sm:h-10 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60"
                       >
-                        <UserCheck className="w-4 h-4" />
-                        <span>Request to join</span>
+                        {actionBusy ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <UserCheck className="w-4 h-4" />
+                        )}
+                        <span>{actionBusy ? 'Requesting...' : 'Request to join'}</span>
                       </button>
                     </div>
                     <p className="text-[11px] leading-relaxed text-gcal-textSubtle">
@@ -2174,8 +2558,12 @@ export function RoomsModal({
                         disabled={actionBusy}
                         className="w-full sm:w-auto sm:order-2 h-11 sm:h-9 px-4 rounded-full bg-gcal-blue hover:bg-gcal-blueBright text-gcal-onBlue text-[13px] font-medium inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60"
                       >
-                        <Plus className="w-4 h-4" />
-                        <span>Create room</span>
+                        {actionBusy ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Plus className="w-4 h-4" />
+                        )}
+                        <span>{actionBusy ? 'Creating...' : 'Create room'}</span>
                       </button>
                       <p className="sm:order-1 text-[11px] leading-relaxed text-gcal-textSubtle">
                         Generates an invite code. Accepted members can see each other&apos;s
@@ -2200,13 +2588,13 @@ export function RoomsModal({
                   rooms.map((room) => (
                     <div
                       key={room.id}
-                      onClick={() => setSelectedRoomId(room.id)}
+                      onClick={() => handleSelectRoom(room.id)}
                       role="button"
                       tabIndex={0}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
-                          setSelectedRoomId(room.id);
+                          handleSelectRoom(room.id);
                         }
                       }}
                       className="p-3.5 rounded-2xl border border-gcal-borderLight bg-gcal-surface hover:bg-gcal-hover/50 transition-colors cursor-pointer flex items-center justify-between gap-3"

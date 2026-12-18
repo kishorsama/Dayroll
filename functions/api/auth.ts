@@ -194,7 +194,9 @@ const CREATE_FEEDBACK_INDEX_SQL =
   'CREATE INDEX IF NOT EXISTS idx_user_feedback_user_created ON user_feedback(user_id, created_at)';
 
 const initializedAuthDbs = new WeakSet<object>();
+const initializingAuthDbs = new WeakMap<object, Promise<void>>();
 const initializedAttendanceDbs = new WeakSet<object>();
+const initializingAttendanceDbs = new WeakMap<object, Promise<void>>();
 const initializedFeedbackDbs = new WeakSet<object>();
 
 export function jsonResponse(
@@ -224,18 +226,47 @@ export function isGoogleConfigured(env?: CloudEnv): boolean {
 
 export async function ensureUsersTable(db: D1DatabaseLike): Promise<void> {
   if (initializedAuthDbs.has(db)) return;
-  await db.prepare(CREATE_USERS_TABLE_SQL).run();
-  await db.prepare(CREATE_RECOVERY_TABLE_SQL).run();
-  await db.prepare(CREATE_SESSIONS_TABLE_SQL).run();
-  await db.prepare(CREATE_RATE_LIMITS_TABLE_SQL).run();
-  await db.prepare(CREATE_AVATARS_TABLE_SQL).run();
-  initializedAuthDbs.add(db);
+  const inflight = initializingAuthDbs.get(db);
+  if (inflight) {
+    await inflight;
+    return;
+  }
+  const initPromise = Promise.all([
+    db.prepare(CREATE_USERS_TABLE_SQL).run(),
+    db.prepare(CREATE_RECOVERY_TABLE_SQL).run(),
+    db.prepare(CREATE_SESSIONS_TABLE_SQL).run(),
+    db.prepare(CREATE_RATE_LIMITS_TABLE_SQL).run(),
+    db.prepare(CREATE_AVATARS_TABLE_SQL).run(),
+  ]).then(() => {
+    initializedAuthDbs.add(db);
+  });
+  initializingAuthDbs.set(db, initPromise);
+  try {
+    await initPromise;
+  } finally {
+    initializingAuthDbs.delete(db);
+  }
 }
 
 export async function ensureAttendanceTable(db: D1DatabaseLike): Promise<void> {
   if (initializedAttendanceDbs.has(db)) return;
-  await db.prepare(CREATE_ATTENDANCE_TABLE_SQL).run();
-  initializedAttendanceDbs.add(db);
+  const inflight = initializingAttendanceDbs.get(db);
+  if (inflight) {
+    await inflight;
+    return;
+  }
+  const initPromise = db
+    .prepare(CREATE_ATTENDANCE_TABLE_SQL)
+    .run()
+    .then(() => {
+      initializedAttendanceDbs.add(db);
+    });
+  initializingAttendanceDbs.set(db, initPromise);
+  try {
+    await initPromise;
+  } finally {
+    initializingAttendanceDbs.delete(db);
+  }
 }
 
 export async function ensureFeedbackTable(db: D1DatabaseLike): Promise<void> {

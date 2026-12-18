@@ -84,7 +84,9 @@ interface RoomMemberJoinedUserRow {
   username: string;
   display_name: string;
   avatar_updated_at: string | null;
-  attendance_payload: string | null;
+  attendance_payload?: string | null;
+  subjects_json?: string | null;
+  statuses_json?: string | null;
 }
 
 interface RoomPreferenceRow {
@@ -195,6 +197,89 @@ async function readRoomJsonBody(request: Request): Promise<{
   }
 }
 
+function parseSnapshotSubjects(rawSubjects: unknown): ParsedAttendanceSnapshot['subjects'] {
+  const subjects: ParsedAttendanceSnapshot['subjects'] = [];
+  if (!Array.isArray(rawSubjects)) return subjects;
+  for (const item of rawSubjects) {
+    if (!item || typeof item !== 'object') continue;
+    const s = item as Record<string, unknown>;
+    if (
+      typeof s.id !== 'string' ||
+      !s.id.trim() ||
+      s.id.length > 128 ||
+      typeof s.name !== 'string' ||
+      !s.name.trim() ||
+      s.name.length > 200
+    ) {
+      continue;
+    }
+    const disabledMode =
+      s.disabled_mode === 'all' || s.disabled_mode === 'from_date'
+        ? s.disabled_mode
+        : 'none';
+    subjects.push({
+      id: s.id,
+      name: s.name.trim(),
+      color: isValidHexColor(s.color) ? s.color : '#4285f4',
+      disabled_mode: disabledMode,
+      disabled_from: typeof s.disabled_from === 'string' ? s.disabled_from : null,
+    });
+  }
+  return subjects;
+}
+
+function parseSnapshotStatuses(rawStatuses: unknown): ParsedAttendanceSnapshot['statuses'] {
+  const statuses: ParsedAttendanceSnapshot['statuses'] = [];
+  if (!Array.isArray(rawStatuses)) return statuses;
+  for (const item of rawStatuses) {
+    if (!item || typeof item !== 'object') continue;
+    const st = item as Record<string, unknown>;
+    if (
+      typeof st.id !== 'string' ||
+      !st.id.trim() ||
+      st.id.length > 128 ||
+      typeof st.label !== 'string' ||
+      !st.label.trim() ||
+      st.label.length > 100
+    ) {
+      continue;
+    }
+    const cat: StatusCategory =
+      st.category === 'HELD_NOT_ATTENDED' || st.category === 'EXCLUDED'
+        ? st.category
+        : 'ATTENDED';
+    statuses.push({
+      id: st.id,
+      label: st.label.trim(),
+      category: cat,
+      color: isValidHexColor(st.color) ? st.color : '#5f6368',
+    });
+  }
+  return statuses;
+}
+
+function parseJsonSafe(rawText: string | null | undefined): unknown {
+  if (!rawText) return null;
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    return null;
+  }
+}
+
+function parseMemberSnapshotMetadata(row: RoomMemberJoinedUserRow): ParsedAttendanceSnapshot {
+  if (row.subjects_json !== undefined || row.statuses_json !== undefined) {
+    return {
+      subjects: parseSnapshotSubjects(parseJsonSafe(row.subjects_json)),
+      statuses: parseSnapshotStatuses(parseJsonSafe(row.statuses_json)),
+      sessions: [],
+    };
+  }
+  return parseAttendanceSnapshot(row.attendance_payload ?? null, {
+    includeSessions: false,
+  });
+}
+
 function parseAttendanceSnapshot(
   rawText: string | null,
   options: { includeSessions?: boolean } = {}
@@ -207,62 +292,8 @@ function parseAttendanceSnapshot(
       return { subjects: [], statuses: [], sessions: [] };
     }
 
-    const subjects: ParsedAttendanceSnapshot['subjects'] = [];
-    if (Array.isArray(raw.subjects)) {
-      for (const item of raw.subjects) {
-        if (!item || typeof item !== 'object') continue;
-        const s = item as Record<string, unknown>;
-        if (
-          typeof s.id !== 'string' ||
-          !s.id.trim() ||
-          s.id.length > 128 ||
-          typeof s.name !== 'string' ||
-          !s.name.trim() ||
-          s.name.length > 200
-        ) {
-          continue;
-        }
-        const disabledMode =
-          s.disabled_mode === 'all' || s.disabled_mode === 'from_date'
-            ? s.disabled_mode
-            : 'none';
-        subjects.push({
-          id: s.id,
-          name: s.name.trim(),
-          color: isValidHexColor(s.color) ? s.color : '#4285f4',
-          disabled_mode: disabledMode,
-          disabled_from: typeof s.disabled_from === 'string' ? s.disabled_from : null,
-        });
-      }
-    }
-
-    const statuses: ParsedAttendanceSnapshot['statuses'] = [];
-    if (Array.isArray(raw.statuses)) {
-      for (const item of raw.statuses) {
-        if (!item || typeof item !== 'object') continue;
-        const st = item as Record<string, unknown>;
-        if (
-          typeof st.id !== 'string' ||
-          !st.id.trim() ||
-          st.id.length > 128 ||
-          typeof st.label !== 'string' ||
-          !st.label.trim() ||
-          st.label.length > 100
-        ) {
-          continue;
-        }
-        const cat: StatusCategory =
-          st.category === 'HELD_NOT_ATTENDED' || st.category === 'EXCLUDED'
-            ? st.category
-            : 'ATTENDED';
-        statuses.push({
-          id: st.id,
-          label: st.label.trim(),
-          category: cat,
-          color: isValidHexColor(st.color) ? st.color : '#5f6368',
-        });
-      }
-    }
+    const subjects = parseSnapshotSubjects(raw.subjects);
+    const statuses = parseSnapshotStatuses(raw.statuses);
 
     const sessions: ParsedAttendanceSnapshot['sessions'] = [];
     if (includeSessions && Array.isArray(raw.sessions)) {
@@ -431,73 +462,82 @@ async function handleListRooms(db: D1DatabaseLike, user: AuthUser): Promise<Resp
       .bind(user.id)
   );
 
+  const roomSummaries = await Promise.all(
+    memberRows.map(async (row) => {
+      const isAccepted = row.membership_status === 'accepted';
+      const isCreator = row.creator_id === user.id;
+
+      let memberCount = 0;
+      let pendingRequestCount = 0;
+      let inheritedCount = 0;
+
+      if (isAccepted) {
+        const [countRow, reqCountRow, inhCountRow] = await Promise.all([
+          db
+            .prepare(
+              `SELECT COUNT(*) AS cnt FROM room_members WHERE room_id = ? AND status = 'accepted'`
+            )
+            .bind(row.id)
+            .first<{ cnt: number }>(),
+          isCreator
+            ? db
+                .prepare(
+                  `SELECT COUNT(*) AS cnt FROM room_members WHERE room_id = ? AND status = 'pending'`
+                )
+                .bind(row.id)
+                .first<{ cnt: number }>()
+            : Promise.resolve(null),
+          db
+            .prepare(
+              `SELECT COUNT(*) AS cnt FROM room_subject_inheritances
+               WHERE room_id = ? AND viewer_user_id = ?`
+            )
+            .bind(row.id, user.id)
+            .first<{ cnt: number }>(),
+        ]);
+
+        memberCount = Number(countRow?.cnt ?? 0);
+        pendingRequestCount = Number(reqCountRow?.cnt ?? 0);
+        inheritedCount = Number(inhCountRow?.cnt ?? 0);
+      }
+
+      return {
+        isAccepted,
+        onboardingCompleted: Boolean(row.onboarding_completed),
+        pendingRequestCount,
+        summary: {
+          id: row.id,
+          name: row.name,
+          description: row.description ?? null,
+          code: isAccepted ? formatRoomCode(row.code) : null,
+          creatorId: row.creator_id,
+          role: (row.role === 'creator' ? 'creator' : 'member') as 'creator' | 'member',
+          membershipStatus: (isAccepted ? 'accepted' : 'pending') as 'accepted' | 'pending',
+          onboardingCompleted: Boolean(row.onboarding_completed),
+          memberCount,
+          pendingRequestCount,
+          inheritedCount,
+          joinedAt: row.joined_at,
+          createdAt: row.created_at,
+        } satisfies RoomSummary,
+      };
+    })
+  );
+
   const acceptedRooms: RoomSummary[] = [];
   const pendingRooms: RoomSummary[] = [];
   let unconfiguredCount = 0;
   let pendingApprovalCount = 0;
 
-  for (const row of memberRows) {
-    const isAccepted = row.membership_status === 'accepted';
-    const isCreator = row.creator_id === user.id;
-
-    let memberCount = 0;
-    let pendingRequestCount = 0;
-    let inheritedCount = 0;
-
-    if (isAccepted) {
-      const countRow = await db
-        .prepare(
-          `SELECT COUNT(*) AS cnt FROM room_members WHERE room_id = ? AND status = 'accepted'`
-        )
-        .bind(row.id)
-        .first<{ cnt: number }>();
-      memberCount = Number(countRow?.cnt ?? 0);
-
-      if (isCreator) {
-        const reqCountRow = await db
-          .prepare(
-            `SELECT COUNT(*) AS cnt FROM room_members WHERE room_id = ? AND status = 'pending'`
-          )
-          .bind(row.id)
-          .first<{ cnt: number }>();
-        pendingRequestCount = Number(reqCountRow?.cnt ?? 0);
-        pendingApprovalCount += pendingRequestCount;
-      }
-
-      const inhCountRow = await db
-        .prepare(
-          `SELECT COUNT(*) AS cnt FROM room_subject_inheritances
-           WHERE room_id = ? AND viewer_user_id = ?`
-        )
-        .bind(row.id, user.id)
-        .first<{ cnt: number }>();
-      inheritedCount = Number(inhCountRow?.cnt ?? 0);
-
-      if (!row.onboarding_completed) {
+  for (const item of roomSummaries) {
+    if (item.isAccepted) {
+      acceptedRooms.push(item.summary);
+      pendingApprovalCount += item.pendingRequestCount;
+      if (!item.onboardingCompleted) {
         unconfiguredCount += 1;
       }
-    }
-
-    const summary: RoomSummary = {
-      id: row.id,
-      name: row.name,
-      description: row.description ?? null,
-      code: isAccepted ? formatRoomCode(row.code) : null,
-      creatorId: row.creator_id,
-      role: row.role === 'creator' ? 'creator' : 'member',
-      membershipStatus: isAccepted ? 'accepted' : 'pending',
-      onboardingCompleted: Boolean(row.onboarding_completed),
-      memberCount,
-      pendingRequestCount,
-      inheritedCount,
-      joinedAt: row.joined_at,
-      createdAt: row.created_at,
-    };
-
-    if (isAccepted) {
-      acceptedRooms.push(summary);
     } else {
-      pendingRooms.push(summary);
+      pendingRooms.push(item.summary);
     }
   }
 
@@ -696,23 +736,24 @@ async function getAcceptedRoomOrError(
   roomId: string,
   userId: string
 ): Promise<{ room: RoomRow; membership: { role: string; status: string; onboarding_completed: number; joined_at: string } } | Response> {
-  const room = await db
-    .prepare(
-      'SELECT id, name, description, code, creator_id, created_at, updated_at FROM rooms WHERE id = ?'
-    )
-    .bind(roomId)
-    .first<RoomRow>();
+  const [room, membership] = await Promise.all([
+    db
+      .prepare(
+        'SELECT id, name, description, code, creator_id, created_at, updated_at FROM rooms WHERE id = ?'
+      )
+      .bind(roomId)
+      .first<RoomRow>(),
+    db
+      .prepare(
+        'SELECT role, status, onboarding_completed, joined_at FROM room_members WHERE room_id = ? AND user_id = ?'
+      )
+      .bind(roomId, userId)
+      .first<{ role: string; status: string; onboarding_completed: number; joined_at: string }>(),
+  ]);
 
   if (!room) {
     return jsonResponse({ error: 'Room not found.' }, 404);
   }
-
-  const membership = await db
-    .prepare(
-      'SELECT role, status, onboarding_completed, joined_at FROM room_members WHERE room_id = ? AND user_id = ?'
-    )
-    .bind(roomId, userId)
-    .first<{ role: string; status: string; onboarding_completed: number; joined_at: string }>();
 
   if (!membership || membership.status !== 'accepted') {
     return jsonResponse(
@@ -734,37 +775,67 @@ async function handleGetRoomDetail(
   roomId: string,
   user: AuthUser
 ): Promise<Response> {
-  const access = await getAcceptedRoomOrError(db, roomId, user.id);
+  const [access, memberRows, prefRows, inheritanceRows, statusInheritanceRows] =
+    await Promise.all([
+      getAcceptedRoomOrError(db, roomId, user.id),
+      queryAll<RoomMemberJoinedUserRow>(
+        db
+          .prepare(
+            `SELECT m.user_id, m.role, m.status, m.onboarding_completed, m.joined_at, m.accepted_at,
+                    u.username, u.display_name, a.updated_at AS avatar_updated_at,
+                    CASE
+                      WHEN att.payload IS NOT NULL AND json_valid(att.payload) AND json_type(att.payload, '$.subjects') = 'array'
+                      THEN json_extract(att.payload, '$.subjects')
+                      ELSE NULL
+                    END AS subjects_json,
+                    CASE
+                      WHEN att.payload IS NOT NULL AND json_valid(att.payload) AND json_type(att.payload, '$.statuses') = 'array'
+                      THEN json_extract(att.payload, '$.statuses')
+                      ELSE NULL
+                    END AS statuses_json
+             FROM room_members m
+             JOIN users u ON u.id = m.user_id
+             LEFT JOIN user_avatars a ON a.user_id = u.id
+             LEFT JOIN user_attendance att ON att.user_id = u.id
+             WHERE m.room_id = ? AND m.status IN ('accepted', 'pending')
+             ORDER BY CASE WHEN m.role = 'creator' THEN 0 ELSE 1 END, m.joined_at ASC`
+          )
+          .bind(roomId)
+      ),
+      queryAll<RoomPreferenceRow>(
+        db
+          .prepare(
+            `SELECT room_id, viewer_user_id, target_user_id, is_muted, is_trusted, trust_pattern_json, sessions_since_ms, updated_at
+             FROM room_member_preferences
+             WHERE room_id = ? AND viewer_user_id = ?`
+          )
+          .bind(roomId, user.id)
+      ),
+      queryAll<RoomInheritanceRow>(
+        db
+          .prepare(
+            `SELECT id, room_id, viewer_user_id, source_user_id, source_subject_id, source_subject_name, local_subject_id, created_at
+             FROM room_subject_inheritances
+             WHERE room_id = ? AND viewer_user_id = ?`
+          )
+          .bind(roomId, user.id)
+      ),
+      queryAll<RoomStatusInheritanceRow>(
+        db
+          .prepare(
+            `SELECT id, room_id, viewer_user_id, source_user_id, source_status_id, source_status_label, local_status_id, created_at
+             FROM room_status_inheritances
+             WHERE room_id = ? AND viewer_user_id = ?`
+          )
+          .bind(roomId, user.id)
+      ),
+    ]);
+
   if (access instanceof Response) return access;
   const { room, membership } = access;
 
   const isCreator = room.creator_id === user.id;
 
-  const memberRows = await queryAll<RoomMemberJoinedUserRow>(
-    db
-      .prepare(
-        `SELECT m.user_id, m.role, m.status, m.onboarding_completed, m.joined_at, m.accepted_at,
-                u.username, u.display_name, a.updated_at AS avatar_updated_at,
-                att.payload AS attendance_payload
-         FROM room_members m
-         JOIN users u ON u.id = m.user_id
-         LEFT JOIN user_avatars a ON a.user_id = u.id
-         LEFT JOIN user_attendance att ON att.user_id = u.id
-         WHERE m.room_id = ? AND m.status IN ('accepted', 'pending')
-         ORDER BY CASE WHEN m.role = 'creator' THEN 0 ELSE 1 END, m.joined_at ASC`
-      )
-      .bind(roomId)
-  );
-
-  const prefRows = await queryAll<RoomPreferenceRow>(
-    db
-      .prepare(
-        `SELECT room_id, viewer_user_id, target_user_id, is_muted, is_trusted, trust_pattern_json, sessions_since_ms, updated_at
-         FROM room_member_preferences
-         WHERE room_id = ? AND viewer_user_id = ?`
-      )
-      .bind(roomId, user.id)
-  );
   const prefMap = new Map<string, RoomMemberPreference>();
   for (const p of prefRows) {
     const isMuted = Boolean(p.is_muted);
@@ -780,16 +851,6 @@ async function handleGetRoomDetail(
     });
   }
 
-  const inheritanceRows = await queryAll<RoomInheritanceRow>(
-    db
-      .prepare(
-        `SELECT id, room_id, viewer_user_id, source_user_id, source_subject_id, source_subject_name, local_subject_id, created_at
-         FROM room_subject_inheritances
-         WHERE room_id = ? AND viewer_user_id = ?`
-      )
-      .bind(roomId, user.id)
-  );
-
   const inheritances: RoomSubjectInheritance[] = inheritanceRows.map((row) => ({
     id: row.id,
     sourceUserId: row.source_user_id,
@@ -798,15 +859,6 @@ async function handleGetRoomDetail(
     localSubjectId: row.local_subject_id,
   }));
 
-  const statusInheritanceRows = await queryAll<RoomStatusInheritanceRow>(
-    db
-      .prepare(
-        `SELECT id, room_id, viewer_user_id, source_user_id, source_status_id, source_status_label, local_status_id, created_at
-         FROM room_status_inheritances
-         WHERE room_id = ? AND viewer_user_id = ?`
-      )
-      .bind(roomId, user.id)
-  );
   const statusInheritances: RoomStatusInheritance[] = statusInheritanceRows.map((row) => ({
     id: row.id,
     sourceUserId: row.source_user_id,
@@ -827,9 +879,7 @@ async function handleGetRoomDetail(
     };
 
     if (m.status === 'accepted') {
-      const snapshot = parseAttendanceSnapshot(m.attendance_payload, {
-        includeSessions: false,
-      });
+      const snapshot = parseMemberSnapshotMetadata(m);
       members.push({
         user: profile,
         role: m.role === 'creator' ? 'creator' : 'member',
@@ -887,7 +937,14 @@ async function handleReviewJoinRequest(
   targetUserId: string,
   user: AuthUser
 ): Promise<Response> {
-  const access = await getAcceptedRoomOrError(db, roomId, user.id);
+  const [access, bodyRes, targetRow] = await Promise.all([
+    getAcceptedRoomOrError(db, roomId, user.id),
+    readRoomJsonBody(request),
+    db
+      .prepare('SELECT status FROM room_members WHERE room_id = ? AND user_id = ?')
+      .bind(roomId, targetUserId)
+      .first<{ status: string }>(),
+  ]);
   if (access instanceof Response) return access;
   if (access.room.creator_id !== user.id) {
     return jsonResponse(
@@ -896,7 +953,6 @@ async function handleReviewJoinRequest(
     );
   }
 
-  const bodyRes = await readRoomJsonBody(request);
   if (bodyRes.unsupportedMedia) {
     return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
   }
@@ -907,11 +963,6 @@ async function handleReviewJoinRequest(
   if (action !== 'accept' && action !== 'reject') {
     return jsonResponse({ error: 'Action must be "accept" or "reject".' }, 400);
   }
-
-  const targetRow = await db
-    .prepare('SELECT status FROM room_members WHERE room_id = ? AND user_id = ?')
-    .bind(roomId, targetUserId)
-    .first<{ status: string }>();
 
   if (!targetRow || targetRow.status !== 'pending') {
     return jsonResponse({ error: 'Pending join request not found.' }, 404);
@@ -1047,10 +1098,30 @@ async function handleSaveInheritances(
   roomId: string,
   user: AuthUser
 ): Promise<Response> {
-  const access = await getAcceptedRoomOrError(db, roomId, user.id);
+  const [access, bodyRes, acceptedMemberRows, existingInheritances] = await Promise.all([
+    getAcceptedRoomOrError(db, roomId, user.id),
+    readRoomJsonBody(request),
+    queryAll<{ user_id: string }>(
+      db
+        .prepare("SELECT user_id FROM room_members WHERE room_id = ? AND status = 'accepted'")
+        .bind(roomId)
+    ),
+    queryAll<{
+      source_user_id: string;
+      source_subject_id: string;
+      sessions_since_ms?: number | null;
+    }>(
+      db
+        .prepare(
+          `SELECT source_user_id, source_subject_id, sessions_since_ms
+           FROM room_subject_inheritances
+           WHERE room_id = ? AND viewer_user_id = ?`
+        )
+        .bind(roomId, user.id)
+    ),
+  ]);
   if (access instanceof Response) return access;
 
-  const bodyRes = await readRoomJsonBody(request);
   if (bodyRes.unsupportedMedia) {
     return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
   }
@@ -1069,11 +1140,6 @@ async function handleSaveInheritances(
     return jsonResponse({ error: 'Invalid inheritances payload.' }, 400);
   }
 
-  const acceptedMemberRows = await queryAll<{ user_id: string }>(
-    db
-      .prepare("SELECT user_id FROM room_members WHERE room_id = ? AND status = 'accepted'")
-      .bind(roomId)
-  );
   const validSourceIds = new Set(
     acceptedMemberRows.map((r) => r.user_id).filter((id) => id !== user.id)
   );
@@ -1182,19 +1248,6 @@ async function handleSaveInheritances(
   const statements: D1PreparedStatementLike[] = [];
 
   if (hasSubjectItems) {
-    const existingInheritances = await queryAll<{
-      source_user_id: string;
-      source_subject_id: string;
-      sessions_since_ms?: number | null;
-    }>(
-      db
-        .prepare(
-          `SELECT source_user_id, source_subject_id, sessions_since_ms
-           FROM room_subject_inheritances
-           WHERE room_id = ? AND viewer_user_id = ?`
-        )
-        .bind(roomId, user.id)
-    );
     const prevSinceByPair = new Map<string, number | null>();
     for (const row of existingInheritances) {
       prevSinceByPair.set(
@@ -1287,22 +1340,42 @@ async function handleSaveMemberPreferences(
   targetUserId: string,
   user: AuthUser
 ): Promise<Response> {
-  const access = await getAcceptedRoomOrError(db, roomId, user.id);
+  const [access, targetMember, bodyRes, existing] = await Promise.all([
+    getAcceptedRoomOrError(db, roomId, user.id),
+    targetUserId === user.id
+      ? Promise.resolve(null)
+      : db
+          .prepare("SELECT status FROM room_members WHERE room_id = ? AND user_id = ? AND status = 'accepted'")
+          .bind(roomId, targetUserId)
+          .first<{ status: string }>(),
+    readRoomJsonBody(request),
+    targetUserId === user.id
+      ? Promise.resolve(null)
+      : db
+          .prepare(
+            `SELECT is_muted, is_trusted, trust_pattern_json, sessions_since_ms
+             FROM room_member_preferences
+             WHERE room_id = ? AND viewer_user_id = ? AND target_user_id = ?`
+          )
+          .bind(roomId, user.id, targetUserId)
+          .first<{
+            is_muted: number;
+            is_trusted: number;
+            trust_pattern_json: string | null;
+            sessions_since_ms?: number | null;
+          }>(),
+  ]);
+
   if (access instanceof Response) return access;
 
   if (targetUserId === user.id) {
     return jsonResponse({ error: 'Cannot set member preferences on yourself.' }, 400);
   }
 
-  const targetMember = await db
-    .prepare("SELECT status FROM room_members WHERE room_id = ? AND user_id = ? AND status = 'accepted'")
-    .bind(roomId, targetUserId)
-    .first<{ status: string }>();
   if (!targetMember) {
     return jsonResponse({ error: 'Target member is not accepted in this room.' }, 404);
   }
 
-  const bodyRes = await readRoomJsonBody(request);
   if (bodyRes.unsupportedMedia) {
     return jsonResponse({ error: 'Content-Type must be application/json.' }, 415);
   }
@@ -1313,20 +1386,6 @@ async function handleSaveMemberPreferences(
   if (!body) {
     return jsonResponse({ error: 'Invalid JSON request body.' }, 400);
   }
-
-  const existing = await db
-    .prepare(
-      `SELECT is_muted, is_trusted, trust_pattern_json, sessions_since_ms
-       FROM room_member_preferences
-       WHERE room_id = ? AND viewer_user_id = ? AND target_user_id = ?`
-    )
-    .bind(roomId, user.id, targetUserId)
-    .first<{
-      is_muted: number;
-      is_trusted: number;
-      trust_pattern_json: string | null;
-      sessions_since_ms?: number | null;
-    }>();
 
   if (body.isMuted === true && body.isTrusted === true) {
     return jsonResponse(
@@ -1543,7 +1602,14 @@ async function handleGetFeed(db: D1DatabaseLike, user: AuthUser): Promise<Respon
   }
 
   const sourceProfiles = new Map<string, RoomUserProfile>();
-  const sourceSnapshots = new Map<string, ParsedAttendanceSnapshot>();
+  const sourceIndexes = new Map<
+    string,
+    {
+      subjectById: Map<string, ParsedAttendanceSnapshot['subjects'][number]>;
+      statusById: Map<string, ParsedAttendanceSnapshot['statuses'][number]>;
+      sessionsBySubjectId: Map<string, ParsedAttendanceSnapshot['sessions']>;
+    }
+  >();
   const sourceSessionIdsByUser = new Map<string, Set<string>>();
 
   const sourceUserRows = await Promise.all(
@@ -1576,11 +1642,20 @@ async function handleGetFeed(db: D1DatabaseLike, user: AuthUser): Promise<Respon
       avatarUrl: buildAvatarUrl(uRow.avatar_updated_at, uRow.id),
     });
     const snapshot = parseAttendanceSnapshot(uRow.attendance_payload);
-    sourceSnapshots.set(uRow.id, snapshot);
-    sourceSessionIdsByUser.set(
-      uRow.id,
-      new Set(snapshot.sessions.map((s) => s.id))
-    );
+    const sessionsBySubjectId = new Map<string, ParsedAttendanceSnapshot['sessions']>();
+    const sessionIdSet = new Set<string>();
+    for (const sess of snapshot.sessions) {
+      sessionIdSet.add(sess.id);
+      const list = sessionsBySubjectId.get(sess.subject_id);
+      if (list) list.push(sess);
+      else sessionsBySubjectId.set(sess.subject_id, [sess]);
+    }
+    sourceIndexes.set(uRow.id, {
+      subjectById: new Map(snapshot.subjects.map((s) => [s.id, s])),
+      statusById: new Map(snapshot.statuses.map((st) => [st.id, st])),
+      sessionsBySubjectId,
+    });
+    sourceSessionIdsByUser.set(uRow.id, sessionIdSet);
   }
 
   // Track globally resolved (sourceUserId:sourceSessionId) pairs across rooms so an
@@ -1605,8 +1680,8 @@ async function handleGetFeed(db: D1DatabaseLike, user: AuthUser): Promise<Respon
     activeInheritanceByKey.set(`${inh.room_id}:${inh.source_user_id}:${inh.source_subject_id}`, inh);
     const room = roomMap.get(inh.room_id);
     const sourceProfile = sourceProfiles.get(inh.source_user_id);
-    const snapshot = sourceSnapshots.get(inh.source_user_id);
-    if (!room || !sourceProfile || !snapshot) continue;
+    const sourceIndex = sourceIndexes.get(inh.source_user_id);
+    if (!room || !sourceProfile || !sourceIndex) continue;
 
     const pref = prefMap.get(`${inh.room_id}:${inh.source_user_id}`);
     const isTrusted = Boolean(pref?.is_trusted);
@@ -1614,12 +1689,11 @@ async function handleGetFeed(db: D1DatabaseLike, user: AuthUser): Promise<Respon
       ? parseStoredTrustPattern(pref?.trust_pattern_json ?? null)
       : null;
 
-    const subjectById = new Map(snapshot.subjects.map((s) => [s.id, s]));
-    const statusById = new Map(snapshot.statuses.map((st) => [st.id, st]));
+    const { subjectById, statusById, sessionsBySubjectId } = sourceIndex;
     const sourceSubj = subjectById.get(inh.source_subject_id);
+    const matchingSessions = sessionsBySubjectId.get(inh.source_subject_id) ?? [];
 
-    for (const sess of snapshot.sessions) {
-      if (sess.subject_id !== inh.source_subject_id) continue;
+    for (const sess of matchingSessions) {
       if (isSubjectExcludedOnDate(sess.date, sourceSubj)) continue;
 
       const pairKey = `${inh.source_user_id}:${sess.id}`;
@@ -1935,9 +2009,11 @@ export async function handleRoomsRequest(
   }
 
   try {
-    await ensureUsersTable(env.DB);
-    await ensureAttendanceTable(env.DB);
-    await ensureRoomsTables(env.DB);
+    await Promise.all([
+      ensureUsersTable(env.DB),
+      ensureAttendanceTable(env.DB),
+      ensureRoomsTables(env.DB),
+    ]);
   } catch {
     return finish(jsonResponse({ error: 'Failed to initialize rooms database tables.' }, 500));
   }

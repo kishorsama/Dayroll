@@ -260,6 +260,31 @@ function createMockRoomsD1(): D1DatabaseLike & {
           .map((m) => {
             const u = users.get(m.user_id)!;
             const att = attendance.get(m.user_id);
+            if (query.includes('subjects_json') && query.includes('statuses_json')) {
+              const parsed = att?.payload
+                ? (JSON.parse(att.payload) as {
+                    subjects?: unknown[];
+                    statuses?: unknown[];
+                  })
+                : null;
+              return {
+                user_id: m.user_id,
+                role: m.role,
+                status: m.status,
+                onboarding_completed: m.onboarding_completed,
+                joined_at: m.joined_at,
+                accepted_at: m.accepted_at,
+                username: u.username,
+                display_name: u.display_name,
+                avatar_updated_at: userAvatars.get(m.user_id) ?? null,
+                subjects_json: Array.isArray(parsed?.subjects)
+                  ? JSON.stringify(parsed.subjects)
+                  : null,
+                statuses_json: Array.isArray(parsed?.statuses)
+                  ? JSON.stringify(parsed.statuses)
+                  : null,
+              };
+            }
             return {
               user_id: m.user_id,
               role: m.role,
@@ -1960,6 +1985,18 @@ describe('Cloudflare D1 /api/rooms handler', () => {
       env
     );
     expect(overLimit.status).toBe(429);
+
+    // Multi-room GET /api/rooms returns accurate counts concurrently
+    const listRes = await handleRoomsRequest(
+      new Request(`${ORIGIN}/api/rooms`, { headers: { Cookie: cookieAlex } }),
+      env
+    );
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as {
+      rooms: Array<{ id: string; memberCount: number }>;
+    };
+    expect(listBody.rooms).toHaveLength(50);
+    expect(listBody.rooms.find((r) => r.id === room.id)?.memberCount).toBe(2);
   });
 });
 

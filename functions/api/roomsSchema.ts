@@ -89,37 +89,64 @@ const CREATE_INDEXES_SQL = [
 ];
 
 const initializedRoomsDbs = new WeakSet<object>();
+const initializingRoomsDbs = new WeakMap<object, Promise<void>>();
 
 export async function ensureRoomsTables(db: D1DatabaseLike): Promise<void> {
   if (initializedRoomsDbs.has(db)) return;
-  await db.prepare(CREATE_ROOMS_TABLE_SQL).run();
-  await db.prepare(CREATE_ROOM_MEMBERS_TABLE_SQL).run();
-  await db.prepare(CREATE_ROOM_PREFERENCES_TABLE_SQL).run();
-  await db.prepare(CREATE_ROOM_INHERITANCES_TABLE_SQL).run();
-  await db.prepare(CREATE_ROOM_STATUS_INHERITANCES_TABLE_SQL).run();
-  await db.prepare(CREATE_ROOM_SUGGESTIONS_TABLE_SQL).run();
-
-  const prefCols = await queryAll<{ name?: string }>(
-    db.prepare('PRAGMA table_info(room_member_preferences)')
-  );
-  if (prefCols.length > 0 && !prefCols.some((c) => c.name === 'sessions_since_ms')) {
-    await db
-      .prepare('ALTER TABLE room_member_preferences ADD COLUMN sessions_since_ms INTEGER')
-      .run();
-  }
-  const inhCols = await queryAll<{ name?: string }>(
-    db.prepare('PRAGMA table_info(room_subject_inheritances)')
-  );
-  if (inhCols.length > 0 && !inhCols.some((c) => c.name === 'sessions_since_ms')) {
-    await db
-      .prepare('ALTER TABLE room_subject_inheritances ADD COLUMN sessions_since_ms INTEGER')
-      .run();
+  const inflight = initializingRoomsDbs.get(db);
+  if (inflight) {
+    await inflight;
+    return;
   }
 
-  for (const idxSql of CREATE_INDEXES_SQL) {
-    await db.prepare(idxSql).run();
+  const initPromise = (async () => {
+    await Promise.all([
+      db.prepare(CREATE_ROOMS_TABLE_SQL).run(),
+      db.prepare(CREATE_ROOM_MEMBERS_TABLE_SQL).run(),
+      db.prepare(CREATE_ROOM_PREFERENCES_TABLE_SQL).run(),
+      db.prepare(CREATE_ROOM_INHERITANCES_TABLE_SQL).run(),
+      db.prepare(CREATE_ROOM_STATUS_INHERITANCES_TABLE_SQL).run(),
+      db.prepare(CREATE_ROOM_SUGGESTIONS_TABLE_SQL).run(),
+    ]);
+
+    const [prefCols, inhCols] = await Promise.all([
+      queryAll<{ name?: string }>(
+        db.prepare('PRAGMA table_info(room_member_preferences)')
+      ),
+      queryAll<{ name?: string }>(
+        db.prepare('PRAGMA table_info(room_subject_inheritances)')
+      ),
+    ]);
+
+    const migrations: Promise<unknown>[] = [];
+    if (prefCols.length > 0 && !prefCols.some((c) => c.name === 'sessions_since_ms')) {
+      migrations.push(
+        db
+          .prepare('ALTER TABLE room_member_preferences ADD COLUMN sessions_since_ms INTEGER')
+          .run()
+      );
+    }
+    if (inhCols.length > 0 && !inhCols.some((c) => c.name === 'sessions_since_ms')) {
+      migrations.push(
+        db
+          .prepare('ALTER TABLE room_subject_inheritances ADD COLUMN sessions_since_ms INTEGER')
+          .run()
+      );
+    }
+    if (migrations.length > 0) {
+      await Promise.all(migrations);
+    }
+
+    await Promise.all(CREATE_INDEXES_SQL.map((idxSql) => db.prepare(idxSql).run()));
+    initializedRoomsDbs.add(db);
+  })();
+
+  initializingRoomsDbs.set(db, initPromise);
+  try {
+    await initPromise;
+  } finally {
+    initializingRoomsDbs.delete(db);
   }
-  initializedRoomsDbs.add(db);
 }
 
 export async function queryAll<T = Record<string, unknown>>(

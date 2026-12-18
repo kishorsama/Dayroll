@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type {
+  RoomMemberPreference,
   RoomSuggestion,
   Session,
   SlotType,
@@ -10,14 +11,17 @@ import {
   buildAcceptedSessionFields,
   canAutoApplyTrustedStatusUpdate,
   classifyOverlappingLocalSessions,
+  createCoalescedPreferenceScheduler,
   doesSuggestionMatchTrustPattern,
   formatRoomCode,
   getCompetingDiscardSuggestions,
   groupDaySuggestionsIntoStacks,
   hasLocalOverlapConflict,
   isUntouchedAutoAcceptedSession,
+  mergeMemberPreferencePatch,
   normalizeRoomCode,
   partitionIncomingSuggestionsForAutoAccept,
+  resolveOptimisticMemberPreference,
   resolvePreferredExcludedStatusId,
 } from './rooms';
 
@@ -540,5 +544,111 @@ describe('rooms utilities', () => {
         SLOTS
       )
     ).toBe(false);
+  });
+
+  it('merges optimistic member preferences cleanly while keeping Mute and Trust mutually exclusive', () => {
+    const trusted = resolveOptimisticMemberPreference('u2', null, {
+      isTrusted: true,
+      isMuted: false,
+    });
+    expect(trusted).toMatchObject({
+      targetUserId: 'u2',
+      isTrusted: true,
+      isMuted: false,
+    });
+
+    const patternUpdate: TrustPattern = {
+      enabled: true,
+      anyDaySlotIds: ['slot-lab'],
+      weekdaySlots: { 1: ['slot-lec'] },
+    };
+    const withPattern = resolveOptimisticMemberPreference('u2', trusted, {
+      trustPattern: patternUpdate,
+    });
+    expect(withPattern).toMatchObject({
+      isTrusted: true,
+      isMuted: false,
+      trustPattern: patternUpdate,
+    });
+
+    const muted = resolveOptimisticMemberPreference('u2', withPattern, {
+      isMuted: true,
+    });
+    expect(muted).toMatchObject({
+      isMuted: true,
+      isTrusted: false,
+      trustPattern: patternUpdate,
+    });
+
+    expect(
+      mergeMemberPreferencePatch({ isTrusted: true, isMuted: false }, { isMuted: true })
+    ).toEqual({
+      isTrusted: false,
+      isMuted: true,
+    });
+  });
+
+  it('coalesces rapid in-flight preference updates per member in order', async () => {
+    const sent: Array<{
+      roomId: string;
+      targetUserId: string;
+      patch: { isMuted?: boolean; isTrusted?: boolean; trustPattern?: TrustPattern };
+    }> = [];
+    const resolvers: Array<(pref: RoomMemberPreference) => void> = [];
+
+    const scheduler = createCoalescedPreferenceScheduler((roomId, targetUserId, patch) => {
+      sent.push({ roomId, targetUserId, patch });
+      return new Promise<RoomMemberPreference>((resolve) => {
+        resolvers.push(resolve);
+      });
+    });
+
+    const p1 = scheduler.enqueue('r1', 'u2', { isTrusted: true, isMuted: false });
+    const p2 = scheduler.enqueue('r1', 'u2', {
+      trustPattern: { enabled: true, anyDaySlotIds: ['slot-lab'], weekdaySlots: {} },
+    });
+    const p3 = scheduler.enqueue('r1', 'u2', {
+      trustPattern: {
+        enabled: true,
+        anyDaySlotIds: ['slot-lab', 'slot-lec'],
+        weekdaySlots: {},
+      },
+    });
+
+    // Only the first request is in flight while p2 and p3 coalesce
+    expect(sent).toHaveLength(1);
+    expect(sent[0].patch).toEqual({ isTrusted: true, isMuted: false });
+
+    resolvers[0]({
+      targetUserId: 'u2',
+      isMuted: false,
+      isTrusted: true,
+      trustPattern: { enabled: false, anyDaySlotIds: [], weekdaySlots: {} },
+      sessionsSinceMs: 12345,
+    });
+    await p1;
+
+    // Microtask flush triggers single coalesced follow-up request with latest pattern
+    await Promise.resolve();
+    expect(sent).toHaveLength(2);
+    expect(sent[1].patch).toEqual({
+      trustPattern: {
+        enabled: true,
+        anyDaySlotIds: ['slot-lab', 'slot-lec'],
+        weekdaySlots: {},
+      },
+    });
+
+    const finalPref: RoomMemberPreference = {
+      targetUserId: 'u2',
+      isMuted: false,
+      isTrusted: true,
+      trustPattern: sent[1].patch.trustPattern!,
+      sessionsSinceMs: 12345,
+    };
+    resolvers[1](finalPref);
+
+    expect(await p2).toEqual(finalPref);
+    expect(await p3).toEqual(finalPref);
   });
 });

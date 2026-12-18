@@ -1,4 +1,5 @@
 import type {
+  RoomMemberPreference,
   RoomSuggestion,
   Session,
   SlotType,
@@ -524,5 +525,154 @@ export function countActiveTrustPatternSlots(pattern: TrustPattern): number {
     }
   }
   return count;
+}
+
+export type MemberPreferencePatch = {
+  isMuted?: boolean;
+  isTrusted?: boolean;
+  trustPattern?: TrustPattern;
+};
+
+/**
+ * Merges queued preference patches for a single member while preserving
+ * Mute/Trust mutual exclusivity.
+ */
+export function mergeMemberPreferencePatch(
+  base: MemberPreferencePatch | null,
+  incoming: MemberPreferencePatch
+): MemberPreferencePatch {
+  const merged: MemberPreferencePatch = { ...(base ?? {}), ...incoming };
+  if (incoming.isMuted === true) {
+    merged.isTrusted = false;
+  } else if (incoming.isTrusted === true) {
+    merged.isMuted = false;
+  }
+  return merged;
+}
+
+/**
+ * Computes the immediate optimistic RoomMemberPreference for UI updates.
+ */
+export function resolveOptimisticMemberPreference(
+  targetUserId: string,
+  current: RoomMemberPreference | null | undefined,
+  patch: MemberPreferencePatch
+): RoomMemberPreference {
+  const base: RoomMemberPreference = current ?? {
+    targetUserId,
+    isMuted: false,
+    isTrusted: false,
+    trustPattern: createEmptyTrustPattern(),
+    sessionsSinceMs: null,
+  };
+  const resolvedMuted =
+    patch.isTrusted === true
+      ? false
+      : typeof patch.isMuted === 'boolean'
+        ? patch.isMuted
+        : base.isMuted;
+  const resolvedTrusted =
+    patch.isMuted === true
+      ? false
+      : resolvedMuted
+        ? false
+        : typeof patch.isTrusted === 'boolean'
+          ? patch.isTrusted
+          : base.isTrusted;
+  return {
+    targetUserId,
+    isMuted: resolvedMuted,
+    isTrusted: resolvedTrusted,
+    trustPattern: patch.trustPattern ?? base.trustPattern,
+    sessionsSinceMs: base.sessionsSinceMs ?? null,
+  };
+}
+
+/**
+ * Serializes preference updates per (roomId, targetUserId) and coalesces
+ * intermediate clicks while a request is already in flight.
+ */
+export function createCoalescedPreferenceScheduler(
+  send: (
+    roomId: string,
+    targetUserId: string,
+    patch: MemberPreferencePatch
+  ) => Promise<RoomMemberPreference>
+) {
+  const queues = new Map<
+    string,
+    {
+      inFlight: Promise<RoomMemberPreference> | null;
+      pendingPatch: MemberPreferencePatch | null;
+      pendingPromise: Promise<RoomMemberPreference> | null;
+      resolvePending: ((pref: RoomMemberPreference) => void) | null;
+      rejectPending: ((err: unknown) => void) | null;
+    }
+  >();
+
+  const enqueue = (
+    roomId: string,
+    targetUserId: string,
+    patch: MemberPreferencePatch
+  ): Promise<RoomMemberPreference> => {
+    const queueKey = `${roomId}:${targetUserId}`;
+    let entry = queues.get(queueKey);
+    if (!entry) {
+      entry = {
+        inFlight: null,
+        pendingPatch: null,
+        pendingPromise: null,
+        resolvePending: null,
+        rejectPending: null,
+      };
+      queues.set(queueKey, entry);
+    }
+
+    const startRequest = (
+      reqPatch: MemberPreferencePatch
+    ): Promise<RoomMemberPreference> => {
+      const promise = send(roomId, targetUserId, reqPatch).finally(() => {
+        const cur = queues.get(queueKey);
+        if (!cur) return;
+        cur.inFlight = null;
+        if (cur.pendingPatch) {
+          const nextPatch = cur.pendingPatch;
+          const resFn = cur.resolvePending;
+          const rejFn = cur.rejectPending;
+          cur.pendingPatch = null;
+          cur.pendingPromise = null;
+          cur.resolvePending = null;
+          cur.rejectPending = null;
+          const nextFlight = startRequest(nextPatch);
+          nextFlight.then(
+            (pref) => resFn?.(pref),
+            (err) => rejFn?.(err)
+          );
+        } else {
+          queues.delete(queueKey);
+        }
+      });
+      entry!.inFlight = promise;
+      return promise;
+    };
+
+    if (!entry.inFlight) {
+      return startRequest(patch);
+    }
+
+    entry.pendingPatch = mergeMemberPreferencePatch(entry.pendingPatch, patch);
+    if (!entry.pendingPromise) {
+      entry.pendingPromise = new Promise<RoomMemberPreference>((resolve, reject) => {
+        entry!.resolvePending = resolve;
+        entry!.rejectPending = reject;
+      });
+    }
+    return entry.pendingPromise;
+  };
+
+  return {
+    enqueue,
+    clear: () => queues.clear(),
+  };
 }
 

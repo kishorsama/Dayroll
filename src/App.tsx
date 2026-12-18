@@ -2746,6 +2746,7 @@ export function App() {
         onCreateRoom={roomsHook.createRoom}
         onJoinRoom={roomsHook.joinRoom}
         onFetchRoomDetail={roomsHook.fetchRoomDetail}
+        onGetCachedRoomDetail={roomsHook.getCachedRoomDetail}
         onReviewJoinRequest={roomsHook.reviewJoinRequest}
         onRegenerateCode={roomsHook.regenerateRoomCode}
         onRemoveOrLeave={roomsHook.removeOrLeaveRoom}
