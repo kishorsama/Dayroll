@@ -239,5 +239,69 @@ describe('pushNotifications client helper', () => {
       expect.objectContaining({ method: 'DELETE' })
     );
   });
+
+  it('unsubscribes a newly created browser subscription when server registration fails', async () => {
+    const preloaded = {
+      supported: true,
+      iosInstallRequired: false,
+      permission: 'granted' as NotificationPermission,
+      serverEnabled: true,
+      subscribed: false,
+      subscriptionCount: 0,
+      maxDevices: 2,
+      publicKey: 'BA' + 'A'.repeat(85),
+    };
+
+    const unsubscribe = vi.fn(async () => true);
+    const createdSub = {
+      endpoint: 'https://fcm.googleapis.com/fcm/send/orphan',
+      toJSON: () => ({
+        endpoint: 'https://fcm.googleapis.com/fcm/send/orphan',
+        keys: { p256dh: 'p', auth: 'a' },
+      }),
+      unsubscribe,
+    };
+
+    const reg = {
+      active: {},
+      pushManager: {
+        getSubscription: vi.fn(async () => null),
+        subscribe: vi.fn(async () => createdSub),
+      },
+    };
+    vi.stubGlobal('Notification', {
+      permission: 'granted',
+      requestPermission: vi.fn(async () => 'granted'),
+    });
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 Chrome/120',
+      serviceWorker: {
+        getRegistration: vi.fn(async () => reg),
+        ready: Promise.resolve(reg),
+      },
+    });
+    vi.stubGlobal('window', {
+      PushManager: function PushManager() {},
+      Notification: globalThis.Notification,
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ error: 'Conflict' }), { status: 409 }))
+    );
+
+    const failRes = await enablePushNotifications(preloaded);
+    expect(failRes.ok).toBe(false);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('network down');
+      })
+    );
+    const netRes = await enablePushNotifications(preloaded);
+    expect(netRes.ok).toBe(false);
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
+  });
 });
 

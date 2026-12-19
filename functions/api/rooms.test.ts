@@ -536,26 +536,32 @@ function createMockRoomsD1(): D1DatabaseLike & {
       }
       if (query.includes("UPDATE room_members") && query.includes("SET status = 'accepted'")) {
         const [acceptedAt, roomId, userId] = bound as [string, string, string];
+        const requirePending = query.includes("AND status = 'pending'");
         const found = members.find(
-          (m) => m.room_id === roomId && m.user_id === userId
+          (m) =>
+            m.room_id === roomId &&
+            m.user_id === userId &&
+            (!requirePending || m.status === 'pending')
         );
-        if (found) {
-          found.status = 'accepted';
-          found.accepted_at = acceptedAt;
-          found.onboarding_completed = 0;
-        }
-        return { success: true };
+        if (!found) return { success: true, meta: { changes: 0 } };
+        found.status = 'accepted';
+        found.accepted_at = acceptedAt;
+        found.onboarding_completed = 0;
+        return { success: true, meta: { changes: 1 } };
       }
       if (query.includes("UPDATE room_members") && query.includes("SET status = 'rejected'")) {
         const [roomId, userId] = bound as [string, string];
+        const requirePending = query.includes("AND status = 'pending'");
         const found = members.find(
-          (m) => m.room_id === roomId && m.user_id === userId
+          (m) =>
+            m.room_id === roomId &&
+            m.user_id === userId &&
+            (!requirePending || m.status === 'pending')
         );
-        if (found) {
-          found.status = 'rejected';
-          found.accepted_at = null;
-        }
-        return { success: true };
+        if (!found) return { success: true, meta: { changes: 0 } };
+        found.status = 'rejected';
+        found.accepted_at = null;
+        return { success: true, meta: { changes: 1 } };
       }
       if (query.includes("UPDATE room_members") && query.includes("SET status = 'pending'")) {
         const [joinedAt, roomId, userId] = bound as [string, string, string];
@@ -2726,6 +2732,139 @@ describe('Cloudflare D1 /api/rooms handler', () => {
           url: '/',
         })
       );
+    } finally {
+      pushSpy.mockRestore();
+    }
+  });
+
+  it('throttles join-request pushes across withdraw/rejoin loops and ignores stale concurrent review updates', async () => {
+    const pushSpy = vi
+      .spyOn(webPush, 'sendPushToUser')
+      .mockResolvedValue({ sent: 1, removed: 0 });
+    const pendingTasks: Promise<unknown>[] = [];
+    const waitUntil = (p: Promise<unknown>) => {
+      pendingTasks.push(p);
+    };
+
+    try {
+      const db = createMockRoomsD1();
+      db.seedUser('u1', 'alice', 'Alice');
+      db.seedUser('u2', 'bob', 'Bob');
+      await ensureUsersTable(db);
+      await ensureRoomsTables(db);
+      const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+      const cookieAlice = (
+        await createSessionCookieHeader(
+          { id: 'u1', username: 'alice', email: null, displayName: 'Alice' },
+          TEST_SECRET,
+          true,
+          db
+        )
+      ).split(';')[0];
+      const cookieBob = (
+        await createSessionCookieHeader(
+          { id: 'u2', username: 'bob', email: null, displayName: 'Bob' },
+          TEST_SECRET,
+          true,
+          db
+        )
+      ).split(';')[0];
+
+      const createRes = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: ORIGIN,
+            Cookie: cookieAlice,
+          },
+          body: JSON.stringify({ name: 'Math Club' }),
+        }),
+        env,
+        waitUntil
+      );
+      const { room } = (await createRes.json()) as { room: { id: string; code: string } };
+
+      // First join sends a push
+      const join1 = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/join`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: ORIGIN,
+            Cookie: cookieBob,
+          },
+          body: JSON.stringify({ code: room.code }),
+        }),
+        env,
+        waitUntil
+      );
+      expect(join1.status).toBe(201);
+      await Promise.all(pendingTasks);
+      expect(pushSpy).toHaveBeenCalledTimes(1);
+
+      // Withdraw pending request and rejoin -> push is suppressed during cooldown
+      const withdraw = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/${room.id}/members/u2`, {
+          method: 'DELETE',
+          headers: { Origin: ORIGIN, Cookie: cookieBob },
+        }),
+        env,
+        waitUntil
+      );
+      expect(withdraw.status).toBe(200);
+
+      const join2 = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/join`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: ORIGIN,
+            Cookie: cookieBob,
+          },
+          body: JSON.stringify({ code: room.code }),
+        }),
+        env,
+        waitUntil
+      );
+      expect(join2.status).toBe(201);
+      await Promise.all(pendingTasks);
+      expect(pushSpy).toHaveBeenCalledTimes(1);
+
+      // Concurrent accept/reject: second call must return 404 and emit no duplicate push
+      const [review1, review2] = await Promise.all([
+        handleRoomsRequest(
+          new Request(`${ORIGIN}/api/rooms/${room.id}/requests/u2`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Origin: ORIGIN,
+              Cookie: cookieAlice,
+            },
+            body: JSON.stringify({ action: 'accept' }),
+          }),
+          env,
+          waitUntil
+        ),
+        handleRoomsRequest(
+          new Request(`${ORIGIN}/api/rooms/${room.id}/requests/u2`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Origin: ORIGIN,
+              Cookie: cookieAlice,
+            },
+            body: JSON.stringify({ action: 'reject' }),
+          }),
+          env,
+          waitUntil
+        ),
+      ]);
+      await Promise.all(pendingTasks);
+      const statuses = [review1.status, review2.status].sort();
+      expect(statuses).toEqual([200, 404]);
+      expect(pushSpy).toHaveBeenCalledTimes(2);
     } finally {
       pushSpy.mockRestore();
     }

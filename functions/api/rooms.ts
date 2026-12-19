@@ -48,6 +48,7 @@ import {
   type CloudEnv,
   type D1DatabaseLike,
   type D1PreparedStatementLike,
+  type D1RunResultLike,
 } from './auth';
 import { ensureRoomsTables, queryAll, runBatch } from './roomsSchema';
 import {
@@ -762,6 +763,13 @@ async function handleJoinRoom(
     );
   }
 
+  const submitRateKey = `room_join_submit:u:${user.id}`;
+  const submitBlocked = await checkRateLimits(db, [submitRateKey]);
+  if (submitBlocked !== null) {
+    return rateLimitResponse(submitBlocked);
+  }
+  await recordRateLimitFailure(db, submitRateKey, 20, 3600, 3600);
+
   await db
     .prepare(
       `INSERT INTO room_members (room_id, user_id, role, status, onboarding_completed, joined_at, accepted_at)
@@ -770,17 +778,26 @@ async function handleJoinRoom(
     .bind(room.id, user.id, nowIso)
     .run();
 
-  const requesterName = (user.displayName || user.username || 'Someone').trim().slice(0, 60);
-  schedulePush(
-    sendPushToUser(db, env, room.creator_id, {
-      type: 'room_join_request',
-      title: `Join request: ${room.name}`,
-      body: `${requesterName} requested to join ${room.name}.`,
-      url: `/?room=${encodeURIComponent(room.id)}`,
-      tag: `room:${room.id}:request:${user.id}`,
-    }),
-    waitUntil
-  );
+  const pairPushKey = `room_join_push:u:${user.id}:r:${room.id}`;
+  const userPushKey = `room_join_push:u:${user.id}`;
+  const pushBlocked = await checkRateLimits(db, [pairPushKey, userPushKey]);
+  if (pushBlocked === null) {
+    await Promise.all([
+      recordRateLimitFailure(db, pairPushKey, 1, 900, 900),
+      recordRateLimitFailure(db, userPushKey, 10, 3600, 3600),
+    ]);
+    const requesterName = (user.displayName || user.username || 'Someone').trim().slice(0, 60);
+    schedulePush(
+      sendPushToUser(db, env, room.creator_id, {
+        type: 'room_join_request',
+        title: `Join request: ${room.name}`,
+        body: `${requesterName} requested to join ${room.name}.`,
+        url: `/?room=${encodeURIComponent(room.id)}`,
+        tag: `room:${room.id}:request:${user.id}`,
+      }),
+      waitUntil
+    );
+  }
 
   return jsonResponse(
     {
@@ -1152,14 +1169,18 @@ async function handleReviewJoinRequest(
 
   const nowIso = new Date().toISOString();
   if (action === 'accept') {
-    await db
+    const updateRes = (await db
       .prepare(
         `UPDATE room_members
          SET status = 'accepted', accepted_at = ?, onboarding_completed = 0
-         WHERE room_id = ? AND user_id = ?`
+         WHERE room_id = ? AND user_id = ? AND status = 'pending'`
       )
       .bind(nowIso, roomId, targetUserId)
-      .run();
+      .run()) as D1RunResultLike | undefined;
+
+    if (updateRes?.meta?.changes === 0) {
+      return jsonResponse({ error: 'Pending join request not found.' }, 404);
+    }
 
     schedulePush(
       sendPushToUser(db, env, targetUserId, {
@@ -1172,14 +1193,18 @@ async function handleReviewJoinRequest(
       waitUntil
     );
   } else {
-    await db
+    const updateRes = (await db
       .prepare(
         `UPDATE room_members
          SET status = 'rejected', accepted_at = NULL
-         WHERE room_id = ? AND user_id = ?`
+         WHERE room_id = ? AND user_id = ? AND status = 'pending'`
       )
       .bind(roomId, targetUserId)
-      .run();
+      .run()) as D1RunResultLike | undefined;
+
+    if (updateRes?.meta?.changes === 0) {
+      return jsonResponse({ error: 'Pending join request not found.' }, 404);
+    }
 
     schedulePush(
       sendPushToUser(db, env, targetUserId, {

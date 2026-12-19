@@ -259,6 +259,7 @@ export async function enablePushNotifications(
   }
 
   let subscription = await reg.pushManager.getSubscription();
+  let createdSubscription = false;
   if (!subscription) {
     try {
       subscription = await subscribeWithTimeout(
@@ -269,6 +270,7 @@ export async function enablePushNotifications(
         },
         options?.subscribeTimeoutMs ?? PUSH_SUBSCRIBE_TIMEOUT_MS
       );
+      createdSubscription = true;
     } catch (err) {
       return {
         ok: false,
@@ -279,19 +281,31 @@ export async function enablePushNotifications(
   }
 
   const subJson = subscription.toJSON();
-  const res = await fetch('/api/notifications/subscribe', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      endpoint: subJson.endpoint,
-      keys: {
-        p256dh: subJson.keys?.p256dh,
-        auth: subJson.keys?.auth,
-      },
-    }),
-    cache: 'no-store',
-    credentials: 'same-origin',
-  });
+  let res: Response;
+  try {
+    res = await fetch('/api/notifications/subscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: subJson.endpoint,
+        keys: {
+          p256dh: subJson.keys?.p256dh,
+          auth: subJson.keys?.auth,
+        },
+      }),
+      cache: 'no-store',
+      credentials: 'same-origin',
+    });
+  } catch {
+    if (createdSubscription) {
+      await subscription.unsubscribe().catch(() => {});
+    }
+    return {
+      ok: false,
+      error: 'Could not reach the server to save notification settings.',
+      state: { ...current, permission },
+    };
+  }
 
   const body = await parseJsonSafe<{
     ok?: boolean;
@@ -301,6 +315,9 @@ export async function enablePushNotifications(
   }>(res);
 
   if (!res.ok || !body?.ok) {
+    if (createdSubscription) {
+      await subscription.unsubscribe().catch(() => {});
+    }
     return {
       ok: false,
       error: body?.error || `Failed to save notification settings (HTTP ${res.status}).`,

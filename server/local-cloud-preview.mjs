@@ -147,6 +147,25 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
       };
     }
 
+    if (sql.includes('FROM auth_sessions WHERE id = ? AND user_id = ?')) {
+      const [sid, uid] = bound;
+      const sess = state.auth_sessions.find((s) => s.id === sid && s.user_id === uid);
+      return sess ? { id: sess.id, expires_at: sess.expires_at } : null;
+    }
+
+    if (sql.includes('FROM push_subscriptions WHERE endpoint = ?')) {
+      const endpoint = bound[0];
+      const sub = state.push_subscriptions.find((p) => p.endpoint === endpoint);
+      return sub
+        ? {
+            id: sub.id,
+            user_id: sub.user_id,
+            p256dh: sub.p256dh,
+            auth: sub.auth,
+          }
+        : null;
+    }
+
     if (sql.includes('FROM auth_rate_limits')) {
       return state.auth_rate_limits.find((r) => r.key === bound[0]) ?? null;
     }
@@ -449,6 +468,21 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
       };
     }
 
+    if (sql.includes('PRAGMA table_info(push_subscriptions)')) {
+      return {
+        results: [
+          { name: 'id' },
+          { name: 'user_id' },
+          { name: 'session_id' },
+          { name: 'endpoint' },
+          { name: 'p256dh' },
+          { name: 'auth' },
+          { name: 'created_at' },
+          { name: 'updated_at' },
+        ],
+      };
+    }
+
     if (sql.includes('FROM push_subscriptions')) {
       const userId = bound[0];
       const rows = state.push_subscriptions
@@ -459,7 +493,9 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
             String(b.created_at).localeCompare(String(a.created_at)) ||
             String(b.id).localeCompare(String(a.id))
         );
-      return { results: rows.map((r) => ({ ...r })) };
+      return {
+        results: rows.map((r) => ({ ...r, session_id: r.session_id ?? null })),
+      };
     }
 
     return { results: [] };
@@ -471,7 +507,8 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
     if (
       sql.startsWith('CREATE TABLE') ||
       sql.startsWith('CREATE INDEX') ||
-      sql.startsWith('CREATE UNIQUE INDEX')
+      sql.startsWith('CREATE UNIQUE INDEX') ||
+      sql.startsWith('ALTER TABLE push_subscriptions ADD COLUMN session_id')
     ) {
       return { success: true, mutated: false };
     }
@@ -861,41 +898,103 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
 
     if (sql.startsWith('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?')) {
       const [userId, endpoint] = bound;
+      const before = state.push_subscriptions.length;
       state.push_subscriptions = state.push_subscriptions.filter(
         (p) => !(p.user_id === userId && p.endpoint === endpoint)
       );
-      return { success: true, mutated: true };
+      const changes = before - state.push_subscriptions.length;
+      return { success: true, meta: { changes }, mutated: changes > 0 };
+    }
+    if (sql.startsWith('DELETE FROM push_subscriptions WHERE session_id = ?')) {
+      const sessionId = bound[0];
+      const before = state.push_subscriptions.length;
+      state.push_subscriptions = state.push_subscriptions.filter(
+        (p) => p.session_id !== sessionId
+      );
+      const changes = before - state.push_subscriptions.length;
+      return { success: true, meta: { changes }, mutated: changes > 0 };
     }
     if (sql.startsWith('DELETE FROM push_subscriptions WHERE user_id = ?')) {
       const userId = bound[0];
+      const before = state.push_subscriptions.length;
       state.push_subscriptions = state.push_subscriptions.filter((p) => p.user_id !== userId);
-      return { success: true, mutated: true };
+      const changes = before - state.push_subscriptions.length;
+      return { success: true, meta: { changes }, mutated: changes > 0 };
+    }
+    if (sql.startsWith('DELETE FROM push_subscriptions WHERE id = ? AND user_id = ?')) {
+      const [id, userId] = bound;
+      const before = state.push_subscriptions.length;
+      state.push_subscriptions = state.push_subscriptions.filter(
+        (p) => !(p.id === id && p.user_id === userId)
+      );
+      const changes = before - state.push_subscriptions.length;
+      return { success: true, meta: { changes }, mutated: changes > 0 };
     }
     if (sql.startsWith('DELETE FROM push_subscriptions WHERE id = ?')) {
       const id = bound[0];
+      const before = state.push_subscriptions.length;
       state.push_subscriptions = state.push_subscriptions.filter((p) => p.id !== id);
-      return { success: true, mutated: true };
+      const changes = before - state.push_subscriptions.length;
+      return { success: true, meta: { changes }, mutated: changes > 0 };
+    }
+    if (sql.startsWith('UPDATE push_subscriptions SET p256dh = ?')) {
+      const [p256dh, auth, session_id, updated_at, id, user_id] = bound;
+      const existing = state.push_subscriptions.find(
+        (p) => p.id === id && p.user_id === user_id
+      );
+      if (!existing) {
+        return { success: true, meta: { changes: 0 }, mutated: false };
+      }
+      existing.p256dh = p256dh;
+      existing.auth = auth;
+      existing.session_id = session_id;
+      existing.updated_at = updated_at;
+      return { success: true, meta: { changes: 1 }, mutated: true };
+    }
+    if (sql.startsWith('UPDATE push_subscriptions SET id = ?')) {
+      const [nextId, nextUserId, session_id, updated_at, oldId, oldUserId, p256dh, auth] =
+        bound;
+      const existing = state.push_subscriptions.find(
+        (p) =>
+          p.id === oldId &&
+          p.user_id === oldUserId &&
+          p.p256dh === p256dh &&
+          p.auth === auth
+      );
+      if (!existing) {
+        return { success: true, meta: { changes: 0 }, mutated: false };
+      }
+      existing.id = nextId;
+      existing.user_id = nextUserId;
+      existing.session_id = session_id;
+      existing.updated_at = updated_at;
+      return { success: true, meta: { changes: 1 }, mutated: true };
     }
     if (sql.startsWith('INSERT INTO push_subscriptions')) {
-      const [id, user_id, endpoint, p256dh, auth, created_at, updated_at] = bound;
+      const [id, user_id, session_id, endpoint, p256dh, auth, created_at, updated_at] = bound;
       const existing = state.push_subscriptions.find((p) => p.endpoint === endpoint);
       if (existing) {
+        if (sql.includes('DO NOTHING')) {
+          return { success: true, meta: { changes: 0 }, mutated: false };
+        }
         existing.user_id = user_id;
+        existing.session_id = session_id;
         existing.p256dh = p256dh;
         existing.auth = auth;
         existing.updated_at = updated_at;
-      } else {
-        state.push_subscriptions.push({
-          id,
-          user_id,
-          endpoint,
-          p256dh,
-          auth,
-          created_at,
-          updated_at,
-        });
+        return { success: true, meta: { changes: 1 }, mutated: true };
       }
-      return { success: true, mutated: true };
+      state.push_subscriptions.push({
+        id,
+        user_id,
+        session_id,
+        endpoint,
+        p256dh,
+        auth,
+        created_at,
+        updated_at,
+      });
+      return { success: true, meta: { changes: 1 }, mutated: true };
     }
 
     if (sql.startsWith('INSERT INTO rooms')) {
@@ -989,25 +1088,36 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
       return { success: true, mutated: true };
     }
     if (sql.startsWith('UPDATE room_members SET status = ')) {
+      const requirePending = sql.includes("AND status = 'pending'");
       if (sql.includes("SET status = 'accepted'")) {
         const [accepted_at, room_id, user_id] = bound;
         const m = state.room_members.find(
-          (row) => row.room_id === room_id && row.user_id === user_id
+          (row) =>
+            row.room_id === room_id &&
+            row.user_id === user_id &&
+            (!requirePending || row.status === 'pending')
         );
-        if (m) {
-          m.status = 'accepted';
-          m.accepted_at = accepted_at;
-          m.onboarding_completed = 0;
+        if (!m) {
+          return { success: true, meta: { changes: 0 }, mutated: false };
         }
+        m.status = 'accepted';
+        m.accepted_at = accepted_at;
+        m.onboarding_completed = 0;
+        return { success: true, meta: { changes: 1 }, mutated: true };
       } else if (sql.includes("SET status = 'rejected'")) {
         const [room_id, user_id] = bound;
         const m = state.room_members.find(
-          (row) => row.room_id === room_id && row.user_id === user_id
+          (row) =>
+            row.room_id === room_id &&
+            row.user_id === user_id &&
+            (!requirePending || row.status === 'pending')
         );
-        if (m) {
-          m.status = 'rejected';
-          m.accepted_at = null;
+        if (!m) {
+          return { success: true, meta: { changes: 0 }, mutated: false };
         }
+        m.status = 'rejected';
+        m.accepted_at = null;
+        return { success: true, meta: { changes: 1 }, mutated: true };
       } else if (sql.includes("SET status = 'pending'")) {
         const [joined_at, room_id, user_id] = bound;
         const m = state.room_members.find(
@@ -1021,7 +1131,7 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
           m.accepted_at = null;
         }
       }
-      return { success: true, mutated: true };
+      return { success: true, meta: { changes: 1 }, mutated: true };
     }
     if (sql.startsWith('UPDATE room_members SET onboarding_completed = 1')) {
       const [room_id, user_id] = bound;

@@ -1,4 +1,4 @@
-import { cleanupUserPushSubscriptionsOnAccountDelete } from './notificationsSchema';
+import { ensurePushSubscriptionsTable } from './notificationsSchema';
 import { cleanupUserRoomsOnAccountDelete, ensureRoomsTables } from './roomsSchema';
 import { cleanupUserSharesOnAccountDelete } from './sharesSchema';
 import {
@@ -393,7 +393,7 @@ function fromBase64Url(input: string): Uint8Array | null {
   }
 }
 
-function constantTimeBytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+export function constantTimeBytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i += 1) {
@@ -769,11 +769,11 @@ export async function createSessionCookieHeader(
   );
 }
 
-export async function authenticateSession(
+export async function authenticateSessionWithMeta(
   request: Request,
   env?: CloudEnv,
   options?: { ensureReferralCode?: boolean }
-): Promise<AuthUser | null> {
+): Promise<{ user: AuthUser; sessionId: string } | null> {
   const secret = getSigningSecret(env);
   if (!secret || !env?.DB) return null;
 
@@ -819,14 +819,26 @@ export async function authenticateSession(
       : row.referral_code ?? null;
 
   return {
-    id: row.id,
-    username: row.username,
-    email: row.email,
-    displayName: row.display_name || row.username,
-    hasPassword: Boolean(row.password_hash),
-    avatarUrl: buildAvatarUrl(row.avatar_updated_at, row.id),
-    ...(referralCode ? { referralCode } : {}),
+    user: {
+      id: row.id,
+      username: row.username,
+      email: row.email,
+      displayName: row.display_name || row.username,
+      hasPassword: Boolean(row.password_hash),
+      avatarUrl: buildAvatarUrl(row.avatar_updated_at, row.id),
+      ...(referralCode ? { referralCode } : {}),
+    },
+    sessionId: payload.sid,
   };
+}
+
+export async function authenticateSession(
+  request: Request,
+  env?: CloudEnv,
+  options?: { ensureReferralCode?: boolean }
+): Promise<AuthUser | null> {
+  const session = await authenticateSessionWithMeta(request, env, options);
+  return session?.user ?? null;
 }
 
 async function derivePbkdf2(
@@ -1768,19 +1780,18 @@ async function handleResetPassword(
     return jsonResponse({ error: 'Invalid username/email or recovery code.' }, 401);
   }
 
+  await ensurePushSubscriptionsTable(db);
   const updatePwdStmt = db
     .prepare('UPDATE users SET password_hash = ? WHERE id = ?')
     .bind(nextPasswordHash, row.id);
   const revokeSessionsStmt = db
     .prepare('DELETE FROM auth_sessions WHERE user_id = ?')
     .bind(row.id);
+  const revokePushSubsStmt = db
+    .prepare('DELETE FROM push_subscriptions WHERE user_id = ?')
+    .bind(row.id);
 
-  if (typeof db.batch === 'function') {
-    await db.batch([updatePwdStmt, revokeSessionsStmt]);
-  } else {
-    await updatePwdStmt.run();
-    await revokeSessionsStmt.run();
-  }
+  await runBatch(db, [updatePwdStmt, revokeSessionsStmt, revokePushSubsStmt]);
 
   await clearRateLimit(db, resetUserKey);
 
@@ -1989,7 +2000,7 @@ async function handleDeleteAccount(
   await ensureFeedbackTable(db);
   await cleanupUserRoomsOnAccountDelete(db, userRow.id);
   await cleanupUserSharesOnAccountDelete(db, userRow.id);
-  await cleanupUserPushSubscriptionsOnAccountDelete(db, userRow.id);
+  await ensurePushSubscriptionsTable(db);
 
   const clientIp = getClientIp(request);
   const rateKeysToClearSet = new Set<string>([
@@ -1998,6 +2009,8 @@ async function handleDeleteAccount(
     `feedback:u:${userRow.id}`,
     `share_create:u:${userRow.id}`,
     `push_sub:u:${userRow.id}`,
+    `room_join_push:u:${userRow.id}`,
+    `room_join_submit:u:${userRow.id}`,
   ]);
   for (const identifier of [userRow.username, userRow.email]) {
     if (!identifier) continue;
@@ -2023,6 +2036,7 @@ async function handleDeleteAccount(
     db.prepare('DELETE FROM user_avatars WHERE user_id = ?').bind(userRow.id),
     db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').bind(userRow.id),
     db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').bind(userRow.id),
+    db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').bind(userRow.id),
     ...rateKeysToClear.map((key) =>
       db.prepare('DELETE FROM auth_rate_limits WHERE key = ?').bind(key)
     ),
@@ -2533,7 +2547,11 @@ async function revokeSessionFromRequest(
   const payload = await verifySignedPayload<SessionPayload>(rawToken, 'session', secret);
   if (!payload?.sid) return;
   await ensureUsersTable(env.DB);
-  await env.DB.prepare('DELETE FROM auth_sessions WHERE id = ?').bind(payload.sid).run();
+  await ensurePushSubscriptionsTable(env.DB);
+  await runBatch(env.DB, [
+    env.DB.prepare('DELETE FROM auth_sessions WHERE id = ?').bind(payload.sid),
+    env.DB.prepare('DELETE FROM push_subscriptions WHERE session_id = ?').bind(payload.sid),
+  ]);
 }
 
 async function handleGetAvatar(
@@ -2663,8 +2681,11 @@ async function dispatchAuthRequest(
       return jsonResponse({ error: 'Sign in required.' }, 401);
     }
     await ensureUsersTable(env.DB);
-    await env.DB.prepare('DELETE FROM auth_sessions WHERE user_id = ?').bind(user.id).run();
-    await cleanupUserPushSubscriptionsOnAccountDelete(env.DB, user.id);
+    await ensurePushSubscriptionsTable(env.DB);
+    await runBatch(env.DB, [
+      env.DB.prepare('DELETE FROM auth_sessions WHERE user_id = ?').bind(user.id),
+      env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').bind(user.id),
+    ]);
     const isHttps = isHttpsRequest(request);
     const logoutHeaders = new Headers();
     appendClearSessionCookies(logoutHeaders, isHttps);

@@ -1,6 +1,7 @@
 import {
-  authenticateSession,
+  authenticateSessionWithMeta,
   checkRateLimits,
+  constantTimeBytesEqual,
   ensureUsersTable,
   getSigningSecret,
   isGoogleConfigured,
@@ -11,6 +12,7 @@ import {
   rateLimitResponse,
   type CloudEnv,
   type D1DatabaseLike,
+  type D1RunResultLike,
 } from './auth';
 import {
   ensurePushSubscriptionsTable,
@@ -30,6 +32,120 @@ import {
 } from './webPush';
 
 const MAX_NOTIFICATION_BODY_BYTES = 4 * 1024; // 4 KB
+const TEXT_ENCODER = new TextEncoder();
+
+interface ExistingPushSubscriptionRow {
+  id: string;
+  user_id: string;
+  p256dh: string;
+  auth: string;
+}
+
+function constantTimeStringEqual(a: string, b: string): boolean {
+  return constantTimeBytesEqual(TEXT_ENCODER.encode(a), TEXT_ENCODER.encode(b));
+}
+
+async function upsertOwnedPushSubscription(
+  db: D1DatabaseLike,
+  params: {
+    id: string;
+    userId: string;
+    sessionId: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    nowIso: string;
+  }
+): Promise<boolean> {
+  const selectExisting = () =>
+    db
+      .prepare(
+        'SELECT id, user_id, p256dh, auth FROM push_subscriptions WHERE endpoint = ?'
+      )
+      .bind(params.endpoint)
+      .first<ExistingPushSubscriptionRow>();
+
+  const updateExisting = async (
+    existing: ExistingPushSubscriptionRow
+  ): Promise<boolean> => {
+    if (existing.user_id === params.userId) {
+      const updateRes = (await db
+        .prepare(
+          `UPDATE push_subscriptions
+           SET p256dh = ?, auth = ?, session_id = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`
+        )
+        .bind(
+          params.p256dh,
+          params.auth,
+          params.sessionId,
+          params.nowIso,
+          existing.id,
+          params.userId
+        )
+        .run()) as D1RunResultLike | undefined;
+      return updateRes?.meta?.changes !== 0;
+    }
+
+    // Only allow cross-user handover on a shared browser when both subscription keys match
+    const p256dhMatches = constantTimeStringEqual(existing.p256dh, params.p256dh);
+    const authMatches = constantTimeStringEqual(existing.auth, params.auth);
+    if (!p256dhMatches || !authMatches) {
+      return false;
+    }
+
+    // Rotate id atomically on ownership transfer so in-flight deletes for the old owner cannot match
+    const transferRes = (await db
+      .prepare(
+        `UPDATE push_subscriptions
+         SET id = ?, user_id = ?, session_id = ?, updated_at = ?
+         WHERE id = ? AND user_id = ? AND p256dh = ? AND auth = ?`
+      )
+      .bind(
+        params.id,
+        params.userId,
+        params.sessionId,
+        params.nowIso,
+        existing.id,
+        existing.user_id,
+        existing.p256dh,
+        existing.auth
+      )
+      .run()) as D1RunResultLike | undefined;
+    return transferRes?.meta?.changes !== 0;
+  };
+
+  const existing = await selectExisting();
+  if (existing) {
+    return updateExisting(existing);
+  }
+
+  const insertRes = (await db
+    .prepare(
+      `INSERT INTO push_subscriptions (id, user_id, session_id, endpoint, p256dh, auth, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(endpoint) DO NOTHING`
+    )
+    .bind(
+      params.id,
+      params.userId,
+      params.sessionId,
+      params.endpoint,
+      params.p256dh,
+      params.auth,
+      params.nowIso,
+      params.nowIso
+    )
+    .run()) as D1RunResultLike | undefined;
+
+  if (insertRes?.meta?.changes === 0) {
+    const raced = await selectExisting();
+    if (!raced) return false;
+    return updateExisting(raced);
+  }
+
+  return true;
+}
 
 async function readNotificationJsonBody(request: Request): Promise<{
   data: Record<string, unknown> | null;
@@ -108,7 +224,10 @@ async function enforceMaxSubscriptionsPerUser(
   const keptIds = new Set(kept.map((r) => r.id));
   for (const row of rows) {
     if (!keptIds.has(row.id)) {
-      await db.prepare('DELETE FROM push_subscriptions WHERE id = ?').bind(row.id).run();
+      await db
+        .prepare('DELETE FROM push_subscriptions WHERE id = ? AND user_id = ?')
+        .bind(row.id, userId)
+        .run();
     }
   }
   return kept.length;
@@ -146,8 +265,8 @@ export async function handleNotificationsRequest(
   }
 
   const googleEnabled = isGoogleConfigured(env);
-  const user = await authenticateSession(request, env);
-  if (!user) {
+  const session = await authenticateSessionWithMeta(request, env);
+  if (!session) {
     return finish(
       jsonResponse(
         {
@@ -159,6 +278,7 @@ export async function handleNotificationsRequest(
       )
     );
   }
+  const { user, sessionId } = session;
 
   try {
     await ensureUsersTable(env.DB);
@@ -217,26 +337,18 @@ export async function handleNotificationsRequest(
 
     const nowIso = new Date().toISOString();
     const id = globalThis.crypto.randomUUID();
-    await env.DB
-      .prepare(
-        `INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(endpoint) DO UPDATE SET
-           user_id = excluded.user_id,
-           p256dh = excluded.p256dh,
-           auth = excluded.auth,
-           updated_at = excluded.updated_at`
-      )
-      .bind(
-        id,
-        user.id,
-        validated.endpoint,
-        validated.p256dh,
-        validated.auth,
-        nowIso,
-        nowIso
-      )
-      .run();
+    const saved = await upsertOwnedPushSubscription(env.DB, {
+      id,
+      userId: user.id,
+      sessionId,
+      endpoint: validated.endpoint,
+      p256dh: validated.p256dh,
+      auth: validated.auth,
+      nowIso,
+    });
+    if (!saved) {
+      return finish(jsonResponse({ error: 'Could not save push subscription.' }, 409));
+    }
 
     const subscriptionCount = await enforceMaxSubscriptionsPerUser(
       env.DB,

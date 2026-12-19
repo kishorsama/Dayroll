@@ -43,6 +43,7 @@ async function generateVapidKeys() {
 interface SubRow {
   id: string;
   user_id: string;
+  session_id: string | null;
   endpoint: string;
   p256dh: string;
   auth: string;
@@ -60,10 +61,12 @@ function createMockNotificationsD1() {
   const subs: SubRow[] = [];
   let seq = 0;
 
-  const makeStmt = (q: string, bound: unknown[] = []): D1PreparedStatementLike => ({
+  const makeStmt = (q: string, bound: unknown[] = []): D1PreparedStatementLike => {
+    const sql = q.replace(/\s+/g, ' ').trim();
+    return {
     bind: (...vals: unknown[]) => makeStmt(q, vals),
     async first<T>() {
-      if (q.includes('FROM auth_sessions s')) {
+      if (sql.includes('FROM auth_sessions s')) {
         const [sid, uid] = bound as [string, string];
         const sess = sessions.get(sid);
         if (!sess || sess.user_id !== uid) return null;
@@ -80,13 +83,41 @@ function createMockNotificationsD1() {
           expires_at: sess.expires_at,
         } as unknown as T;
       }
-      if (q.includes('FROM auth_rate_limits')) {
+      if (sql.includes('FROM push_subscriptions WHERE endpoint = ?')) {
+        const ep = String(bound[0] ?? '');
+        const existing = subs.find((s) => s.endpoint === ep);
+        return (
+          existing
+            ? {
+                id: existing.id,
+                user_id: existing.user_id,
+                p256dh: existing.p256dh,
+                auth: existing.auth,
+              }
+            : null
+        ) as T | null;
+      }
+      if (sql.includes('FROM auth_rate_limits')) {
         return (rateLimits.get(String(bound[0] ?? '')) ?? null) as T | null;
       }
       return null;
     },
     async all<T>() {
-      if (q.includes('FROM push_subscriptions')) {
+      if (sql.includes('PRAGMA table_info(push_subscriptions)')) {
+        return {
+          results: [
+            { name: 'id' },
+            { name: 'user_id' },
+            { name: 'session_id' },
+            { name: 'endpoint' },
+            { name: 'p256dh' },
+            { name: 'auth' },
+            { name: 'created_at' },
+            { name: 'updated_at' },
+          ] as unknown as T[],
+        };
+      }
+      if (sql.includes('FROM push_subscriptions')) {
         const uid = String(bound[0] ?? '');
         const rows = subs
           .filter((s) => s.user_id === uid)
@@ -101,12 +132,12 @@ function createMockNotificationsD1() {
       return { results: [] };
     },
     async run() {
-      if (q.includes('INSERT INTO auth_sessions')) {
+      if (sql.includes('INSERT INTO auth_sessions')) {
         const [id, userId, expiresAt] = bound as [string, string, number];
         sessions.set(id, { id, user_id: userId, expires_at: expiresAt });
         return { success: true };
       }
-      if (q.includes('INSERT INTO auth_rate_limits')) {
+      if (sql.includes('INSERT INTO auth_rate_limits')) {
         const [key, nowSec, immediateBlock] = bound as [string, number, number];
         rateLimits.set(key, {
           key,
@@ -116,10 +147,9 @@ function createMockNotificationsD1() {
         });
         return { success: true };
       }
-      if (q.includes('INSERT INTO push_subscriptions')) {
+      if (sql.includes('UPDATE push_subscriptions SET p256dh = ?')) {
         seq += 1;
-        const [id, user_id, endpoint, p256dh, auth, created_at, updated_at] = bound as [
-          string,
+        const [p256dh, auth, session_id, updated_at, id, user_id] = bound as [
           string,
           string,
           string,
@@ -127,43 +157,71 @@ function createMockNotificationsD1() {
           string,
           string,
         ];
-        const stamp = `${updated_at}:${String(seq).padStart(4, '0')}`;
+        const existing = subs.find((s) => s.id === id && s.user_id === user_id);
+        if (!existing) return { success: true, meta: { changes: 0 } };
+        existing.p256dh = p256dh;
+        existing.auth = auth;
+        existing.session_id = session_id;
+        existing.updated_at = `${updated_at}:${String(seq).padStart(4, '0')}`;
+        return { success: true, meta: { changes: 1 } };
+      }
+      if (sql.includes('UPDATE push_subscriptions SET id = ?')) {
+        seq += 1;
+        const [nextId, nextUserId, session_id, updated_at, oldId, oldUserId, p256dh, auth] =
+          bound as [string, string, string, string, string, string, string, string];
+        const existing = subs.find(
+          (s) =>
+            s.id === oldId &&
+            s.user_id === oldUserId &&
+            s.p256dh === p256dh &&
+            s.auth === auth
+        );
+        if (!existing) return { success: true, meta: { changes: 0 } };
+        existing.id = nextId;
+        existing.user_id = nextUserId;
+        existing.session_id = session_id;
+        existing.updated_at = `${updated_at}:${String(seq).padStart(4, '0')}`;
+        return { success: true, meta: { changes: 1 } };
+      }
+      if (sql.includes('INSERT INTO push_subscriptions')) {
+        seq += 1;
+        const [id, user_id, session_id, endpoint, p256dh, auth, created_at, updated_at] =
+          bound as [string, string, string, string, string, string, string, string];
         const existing = subs.find((s) => s.endpoint === endpoint);
         if (existing) {
-          existing.user_id = user_id;
-          existing.p256dh = p256dh;
-          existing.auth = auth;
-          existing.updated_at = stamp;
-        } else {
-          subs.push({
-            id,
-            user_id,
-            endpoint,
-            p256dh,
-            auth,
-            created_at: stamp,
-            updated_at: stamp,
-          });
+          return { success: true, meta: { changes: 0 } };
         }
-        return { success: true };
+        const stamp = `${updated_at}:${String(seq).padStart(4, '0')}`;
+        subs.push({
+          id,
+          user_id,
+          session_id,
+          endpoint,
+          p256dh,
+          auth,
+          created_at: `${created_at}:${String(seq).padStart(4, '0')}`,
+          updated_at: stamp,
+        });
+        return { success: true, meta: { changes: 1 } };
       }
-      if (q.includes('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?')) {
+      if (sql.includes('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?')) {
         const [uid, ep] = bound as [string, string];
         for (let i = subs.length - 1; i >= 0; i -= 1) {
           if (subs[i].user_id === uid && subs[i].endpoint === ep) subs.splice(i, 1);
         }
         return { success: true };
       }
-      if (q.includes('DELETE FROM push_subscriptions WHERE id = ?')) {
-        const id = String(bound[0] ?? '');
+      if (sql.includes('DELETE FROM push_subscriptions WHERE id = ? AND user_id = ?')) {
+        const [id, uid] = bound as [string, string];
         for (let i = subs.length - 1; i >= 0; i -= 1) {
-          if (subs[i].id === id) subs.splice(i, 1);
+          if (subs[i].id === id && subs[i].user_id === uid) subs.splice(i, 1);
         }
         return { success: true };
       }
       return { success: true };
     },
-  });
+    };
+  };
 
   return {
     db: { prepare: (q: string) => makeStmt(q) } as D1DatabaseLike,
@@ -174,14 +232,14 @@ function createMockNotificationsD1() {
   };
 }
 
-function makeSubBody(endpoint: string) {
+function makeSubBody(endpoint: string, authFill = 5) {
   const p256dh = new Uint8Array(65);
   p256dh[0] = 0x04;
   return {
     endpoint,
     keys: {
       p256dh: bytesToBase64Url(p256dh),
-      auth: bytesToBase64Url(new Uint8Array(16).fill(5)),
+      auth: bytesToBase64Url(new Uint8Array(16).fill(authFill)),
     },
   };
 }
@@ -273,17 +331,37 @@ describe('/api/notifications endpoints', () => {
       'https://fcm.googleapis.com/fcm/send/ep3',
     ]);
 
-    // Shared device: Bob subscribing ep3 transfers ownership from Alice to Bob
+    // Endpoint-only hijack with mismatched keys is rejected without modifying Alice's row
+    const ep3Before = mock.getSubs().find((s) => s.endpoint.endsWith('/ep3'))!;
+    expect(ep3Before.session_id).toBeTruthy();
+    const hijackAttempt = await handleNotificationsRequest(
+      new Request(`${ORIGIN}/api/notifications/subscribe`, {
+        method: 'POST',
+        headers: headersFor(bobCookie),
+        body: JSON.stringify(makeSubBody('https://fcm.googleapis.com/fcm/send/ep3', 9)),
+      }),
+      env
+    );
+    expect(hijackAttempt.status).toBe(409);
+    const ep3AfterHijack = mock.getSubs().find((s) => s.endpoint.endsWith('/ep3'))!;
+    expect(ep3AfterHijack.user_id).toBe('u1');
+    expect(ep3AfterHijack.id).toBe(ep3Before.id);
+    expect(ep3AfterHijack.auth).toBe(ep3Before.auth);
+
+    // Shared device: Bob subscribing ep3 with matching subscription keys transfers ownership and rotates id
     const transfer = await handleNotificationsRequest(
       new Request(`${ORIGIN}/api/notifications/subscribe`, {
         method: 'POST',
         headers: headersFor(bobCookie),
-        body: JSON.stringify(makeSubBody('https://fcm.googleapis.com/fcm/send/ep3')),
+        body: JSON.stringify(makeSubBody('https://fcm.googleapis.com/fcm/send/ep3', 5)),
       }),
       env
     );
     expect(transfer.status).toBe(201);
-    expect(mock.getSubs().find((s) => s.endpoint.endsWith('/ep3'))?.user_id).toBe('u2');
+    const ep3Transferred = mock.getSubs().find((s) => s.endpoint.endsWith('/ep3'))!;
+    expect(ep3Transferred.user_id).toBe('u2');
+    expect(ep3Transferred.id).not.toBe(ep3Before.id);
+    expect(ep3Transferred.session_id).not.toBe(ep3Before.session_id);
 
     // Alice cannot delete Bob's subscription
     const crossDel = await handleNotificationsRequest(

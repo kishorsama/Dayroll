@@ -2357,4 +2357,176 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     expect(((await bobMe.json()) as { authenticated: boolean }).authenticated).toBe(true);
     expect(pushRows).toEqual([{ id: 'ps2', user_id: bobBody.user.id }]);
   });
+
+  it('revokes linked push subscriptions on single-device logout, all push subscriptions on password reset, and batches logout-all atomically', async () => {
+    const pushRows: Array<{ id: string; user_id: string; session_id: string }> = [];
+    const callOrder: string[] = [];
+    let batchedCount = 0;
+    const baseDb = createMockAuthD1();
+
+    const makePushDeleteStmt = (query: string, bound: unknown[] = []) => ({
+      bind: (...vals: unknown[]) => makePushDeleteStmt(query, vals),
+      async first<T>() {
+        return null as T | null;
+      },
+      async all<T>() {
+        return { results: [] as T[] };
+      },
+      async run() {
+        if (query.includes('WHERE user_id = ?')) {
+          callOrder.push('delete_push_user');
+          const uid = String(bound[0] ?? '');
+          for (let i = pushRows.length - 1; i >= 0; i -= 1) {
+            if (pushRows[i].user_id === uid) pushRows.splice(i, 1);
+          }
+        } else if (query.includes('WHERE session_id = ?')) {
+          callOrder.push('delete_push_session');
+          const sid = String(bound[0] ?? '');
+          for (let i = pushRows.length - 1; i >= 0; i -= 1) {
+            if (pushRows[i].session_id === sid) pushRows.splice(i, 1);
+          }
+        }
+        return { success: true };
+      },
+    });
+
+    const wrapStmt = (query: string) => {
+      if (query.includes('DELETE FROM push_subscriptions')) {
+        return makePushDeleteStmt(query);
+      }
+      const stmt = baseDb.prepare(query);
+      if (query.includes('CREATE TABLE IF NOT EXISTS push_subscriptions')) {
+        const origRun = stmt.run.bind(stmt);
+        stmt.run = async () => {
+          callOrder.push('ensure_push_table');
+          return origRun();
+        };
+      }
+      if (query.includes('DELETE FROM auth_sessions')) {
+        const origBind = stmt.bind.bind(stmt);
+        stmt.bind = (...vals: unknown[]) => {
+          const boundStmt = origBind(...vals);
+          const origRun = boundStmt.run.bind(boundStmt);
+          boundStmt.run = async () => {
+            callOrder.push('delete_sessions');
+            return origRun();
+          };
+          return boundStmt;
+        };
+      }
+      return stmt;
+    };
+
+    const db: D1DatabaseLike = {
+      prepare: wrapStmt,
+      async batch(statements) {
+        batchedCount += 1;
+        const results = [];
+        for (const s of statements) {
+          results.push(await s.run());
+        }
+        return results;
+      },
+    };
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+    // Sign up Alice (gets recovery codes) and log in on a second device
+    const signupRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'alice_life', password: 'password123' }),
+      }),
+      env
+    );
+    const signupBody = (await signupRes.json()) as {
+      user: { id: string };
+      recoveryCodes: string[];
+    };
+    const aliceCookie1 = signupRes.headers.get('set-cookie')!.split(';')[0];
+
+    const loginRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/login', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'alice_life', password: 'password123' }),
+      }),
+      env
+    );
+    const aliceCookie2 = loginRes.headers.get('set-cookie')!.split(';')[0];
+
+    const bobRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'bob_life', password: 'password123' }),
+      }),
+      env
+    );
+    const bobBody = (await bobRes.json()) as { user: { id: string } };
+
+    // Read session IDs created in mock DB via the signed cookies' payload segments
+    const extractSid = (cookiePair: string) => {
+      const token = cookiePair.split('=')[1];
+      const payloadPart = token.split('.')[0];
+      const padded =
+        payloadPart.replace(/-/g, '+').replace(/_/g, '/') +
+        '='.repeat((4 - (payloadPart.length % 4)) % 4);
+      return (JSON.parse(atob(padded)) as { sid: string }).sid;
+    };
+    const sid1 = extractSid(aliceCookie1);
+    const sid2 = extractSid(aliceCookie2);
+
+    pushRows.push(
+      { id: 'p1', user_id: signupBody.user.id, session_id: sid1 },
+      { id: 'p2', user_id: signupBody.user.id, session_id: sid2 },
+      { id: 'p3', user_id: bobBody.user.id, session_id: 'bob-sid' }
+    );
+
+    // 1. Single-device logout deletes only session 1's push subscription
+    callOrder.length = 0;
+    const logout1 = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/logout', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, Cookie: aliceCookie1 },
+      }),
+      env
+    );
+    expect(logout1.status).toBe(200);
+    expect(pushRows.map((r) => r.id)).toEqual(['p2', 'p3']);
+
+    // 2. Password reset deletes all remaining push subscriptions for Alice atomically
+    const batchesBeforeReset = batchedCount;
+    const resetRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/reset-password', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({
+          username: 'alice_life',
+          recoveryCode: signupBody.recoveryCodes[0],
+          newPassword: 'new-password-456',
+        }),
+      }),
+      env
+    );
+    expect(resetRes.status).toBe(200);
+    expect(batchedCount).toBeGreaterThan(batchesBeforeReset);
+    expect(pushRows.map((r) => r.id)).toEqual(['p3']);
+
+    // 3. logout-all ensures push table exists before deleting sessions and batches both deletes
+    const aliceCookie3 = resetRes.headers.get('set-cookie')!.split(';')[0];
+    const sid3 = extractSid(aliceCookie3);
+    pushRows.push({ id: 'p4', user_id: signupBody.user.id, session_id: sid3 });
+    const freshBatchBefore = batchedCount;
+    const logoutAllRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/logout-all', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, Cookie: aliceCookie3 },
+      }),
+      env
+    );
+    expect(logoutAllRes.status).toBe(200);
+    expect(batchedCount).toBe(freshBatchBefore + 1);
+    expect(pushRows.map((r) => r.id)).toEqual(['p3']);
+  });
 });

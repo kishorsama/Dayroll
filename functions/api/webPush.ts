@@ -4,6 +4,7 @@ import { ensurePushSubscriptionsTable } from './notificationsSchema';
 export interface PushSubscriptionRecord {
   id: string;
   user_id: string;
+  session_id?: string | null;
   endpoint: string;
   p256dh: string;
   auth: string;
@@ -81,13 +82,61 @@ function concatBytes(...arrays: Uint8Array[]): Uint8Array {
   return merged;
 }
 
-function isAllowedPushHost(hostname: string): boolean {
-  const host = hostname.toLowerCase();
-  if (host === 'fcm.googleapis.com') return true;
-  if (host.endsWith('.push.services.mozilla.com')) return true;
-  if (host.endsWith('.push.apple.com')) return true;
-  if (host.endsWith('.notify.windows.com')) return true;
+const DISALLOWED_APPLE_PUSH_HOSTS = new Set([
+  'api.push.apple.com',
+  'gateway.push.apple.com',
+  'api.sandbox.push.apple.com',
+  'gateway.sandbox.push.apple.com',
+]);
+
+const MAX_PUSH_RELATIVE_URL_LENGTH = 256;
+
+function isAllowedPushEndpointUrl(parsed: URL): boolean {
+  const host = parsed.hostname.toLowerCase();
+  const pathname = parsed.pathname;
+  if (!pathname || pathname.includes('..') || pathname.includes('\\')) {
+    return false;
+  }
+
+  if (host === 'fcm.googleapis.com') {
+    return /^\/(?:fcm\/send|wp)\/[^/]+/.test(pathname);
+  }
+  if (host.endsWith('.push.services.mozilla.com')) {
+    return /^\/wpush\/v[12]\/[^/]+/.test(pathname);
+  }
+  if (
+    host === 'web.push.apple.com' ||
+    (host.endsWith('.push.apple.com') && !DISALLOWED_APPLE_PUSH_HOSTS.has(host))
+  ) {
+    return parsed.search === '' && /^\/[A-Za-z0-9\-_~]+(?:\/[A-Za-z0-9\-_~]+)?$/.test(pathname);
+  }
+  if (host.endsWith('.notify.windows.com')) {
+    return (pathname === '/w/' || pathname === '/w') && Boolean(parsed.searchParams.get('token'));
+  }
   return false;
+}
+
+export function sanitizePushRelativeUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_PUSH_RELATIVE_URL_LENGTH ||
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.includes('\\') ||
+    /[\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
+    return '/';
+  }
+  try {
+    const resolved = new URL(trimmed, 'https://placeholder.invalid');
+    if (resolved.origin !== 'https://placeholder.invalid') {
+      return '/';
+    }
+    return resolved.pathname + resolved.search + resolved.hash;
+  } catch {
+    return '/';
+  }
 }
 
 export function validatePushEndpoint(raw: unknown): string | null {
@@ -102,7 +151,7 @@ export function validatePushEndpoint(raw: unknown): string | null {
   }
   if (parsed.protocol !== 'https:') return null;
   if (parsed.username || parsed.password || parsed.port || parsed.hash) return null;
-  if (!isAllowedPushHost(parsed.hostname)) return null;
+  if (!isAllowedPushEndpointUrl(parsed)) return null;
   return parsed.toString();
 }
 
@@ -339,7 +388,12 @@ export async function encryptWebPushPayload(
     false,
     ['encrypt']
   );
-  const padded = concatBytes(TEXT_ENCODER.encode(plaintext), new Uint8Array([0x02]));
+  const plaintextBytes = TEXT_ENCODER.encode(plaintext);
+  // RFC 8188 single record: plaintext + delimiter(1) + AES-GCM tag(16) <= rs
+  if (plaintextBytes.byteLength + 1 + 16 > RECORD_SIZE_BYTES) {
+    throw new Error('Web Push payload exceeds maximum single-record size.');
+  }
+  const padded = concatBytes(plaintextBytes, new Uint8Array([0x02]));
   const ciphertext = new Uint8Array(
     await subtle.encrypt(
       { name: 'AES-GCM', iv: nonce as BufferSource, tagLength: 128 },
@@ -386,7 +440,7 @@ export async function sendPushToSubscription(
     type: payload.type,
     title: payload.title.trim().slice(0, 80),
     body: payload.body.trim().slice(0, 180),
-    url: payload.url.startsWith('/') ? payload.url : '/',
+    url: sanitizePushRelativeUrl(payload.url),
     tag: payload.tag.trim().slice(0, 100),
   };
 
@@ -407,11 +461,26 @@ export async function sendPushToSubscription(
     body: encryptedBody as BodyInit,
   });
 
+  void res.body?.cancel?.().catch(() => {});
+
   return {
     ok: res.ok,
     status: res.status,
     gone: res.status === 404 || res.status === 410,
   };
+}
+
+async function isLinkedSessionActive(
+  db: D1DatabaseLike,
+  userId: string,
+  sessionId: string
+): Promise<boolean> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const sess = await db
+    .prepare('SELECT id, expires_at FROM auth_sessions WHERE id = ? AND user_id = ?')
+    .bind(sessionId, userId)
+    .first<{ id: string; expires_at: number }>();
+  return Boolean(sess && sess.expires_at > nowSec);
 }
 
 export async function sendPushToUser(
@@ -427,7 +496,7 @@ export async function sendPushToUser(
   await ensurePushSubscriptionsTable(db);
   const stmt = db
     .prepare(
-      'SELECT id, user_id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?'
+      'SELECT id, user_id, session_id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?'
     )
     .bind(userId);
   let rows: PushSubscriptionRecord[] = [];
@@ -448,13 +517,24 @@ export async function sendPushToUser(
   await Promise.allSettled(
     rows.map(async (sub) => {
       try {
+        if (typeof sub.session_id === 'string' && sub.session_id) {
+          const active = await isLinkedSessionActive(db, userId, sub.session_id);
+          if (!active) {
+            await db
+              .prepare('DELETE FROM push_subscriptions WHERE id = ? AND user_id = ?')
+              .bind(sub.id, userId)
+              .run();
+            removed += 1;
+            return;
+          }
+        }
         const result = await sendPushToSubscription(sub, payload, env);
         if (result.ok) {
           sent += 1;
         } else if (result.gone) {
           await db
-            .prepare('DELETE FROM push_subscriptions WHERE id = ?')
-            .bind(sub.id)
+            .prepare('DELETE FROM push_subscriptions WHERE id = ? AND user_id = ?')
+            .bind(sub.id, userId)
             .run();
           removed += 1;
         }

@@ -7,6 +7,7 @@ import {
   createVapidAuthorizationHeader,
   encryptWebPushPayload,
   isPushConfigured,
+  sanitizePushRelativeUrl,
   sendPushToUser,
   validatePushEndpoint,
   validatePushSubscriptionInput,
@@ -137,19 +138,44 @@ describe('webPush helper', () => {
     expect(validatePushEndpoint('https://fcm.googleapis.com/fcm/send/abc')).toBe(
       'https://fcm.googleapis.com/fcm/send/abc'
     );
+    expect(validatePushEndpoint('https://fcm.googleapis.com/wp/abc')).toBe(
+      'https://fcm.googleapis.com/wp/abc'
+    );
+    expect(
+      validatePushEndpoint('https://updates.push.services.mozilla.com/wpush/v1/abc')
+    ).toBeTruthy();
     expect(
       validatePushEndpoint('https://updates.push.services.mozilla.com/wpush/v2/abc')
     ).toBeTruthy();
     expect(validatePushEndpoint('https://web.push.apple.com/abc')).toBeTruthy();
     expect(validatePushEndpoint('https://wns2-bl2p.notify.windows.com/w/?token=x')).toBeTruthy();
 
-    // Disallowed hosts, schemes, ports, userinfo
+    // Disallowed hosts, schemes, ports, userinfo, and non-push paths/subdomains
     expect(validatePushEndpoint('http://fcm.googleapis.com/fcm/send/abc')).toBeNull();
     expect(validatePushEndpoint('https://evil.example/push')).toBeNull();
     expect(validatePushEndpoint('https://127.0.0.1/push')).toBeNull();
     expect(validatePushEndpoint('https://fcm.googleapis.com:8443/fcm/send/abc')).toBeNull();
     expect(validatePushEndpoint('https://user:pass@fcm.googleapis.com/fcm/send/abc')).toBeNull();
     expect(validatePushEndpoint('https://fcm.googleapis.com.evil.example/push')).toBeNull();
+    expect(
+      validatePushEndpoint('https://fcm.googleapis.com/v1/projects/victim/messages:send')
+    ).toBeNull();
+    expect(
+      validatePushEndpoint('https://updates.push.services.mozilla.com/other/path')
+    ).toBeNull();
+    expect(validatePushEndpoint('https://api.push.apple.com/3/device/abc')).toBeNull();
+    expect(validatePushEndpoint('https://web.push.apple.com/abc?q=1')).toBeNull();
+    expect(validatePushEndpoint('https://wns2-bl2p.notify.windows.com/w/')).toBeNull();
+    expect(validatePushEndpoint('https://wns2-bl2p.notify.windows.com/other/?token=x')).toBeNull();
+    expect(validatePushEndpoint('https://fcm.googleapis.com/fcm/send/../admin')).toBeNull();
+
+    // Relative URL sanitization blocks protocol-relative, backslash, and control chars
+    expect(sanitizePushRelativeUrl('/?room=abc')).toBe('/?room=abc');
+    expect(sanitizePushRelativeUrl('//evil.example/x')).toBe('/');
+    expect(sanitizePushRelativeUrl('/\\evil.example/x')).toBe('/');
+    expect(sanitizePushRelativeUrl('https://evil.example/x')).toBe('/');
+    expect(sanitizePushRelativeUrl('/?room=a\nb')).toBe('/');
+    expect(sanitizePushRelativeUrl(`/${'a'.repeat(300)}`)).toBe('/');
 
     const validP256dh = new Uint8Array(65);
     validP256dh[0] = 0x04;
@@ -220,6 +246,15 @@ describe('webPush helper', () => {
     const decrypted = await decryptRfc8291(encrypted, uaKeyPair, uaPublicBytes, authSecret);
     expect(decrypted).toBe(payload);
 
+    // Reject payloads exceeding single-record RFC 8188 size (4096 - 17 = 4079 bytes)
+    await expect(
+      encryptWebPushPayload(
+        'a'.repeat(4080),
+        bytesToBase64Url(uaPublicBytes),
+        bytesToBase64Url(authSecret)
+      )
+    ).rejects.toThrow(/single-record/i);
+
     // Verify both PKCS#8 and raw 32-byte private key produce valid ES256 VAPID JWTs
     for (const testEnv of [env, { ...env, VAPID_PRIVATE_KEY: rawPrivD }]) {
       const authHeader = await createVapidAuthorizationHeader(
@@ -260,12 +295,18 @@ describe('webPush helper', () => {
     const p256dh = bytesToBase64Url(pubRaw);
     const auth = bytesToBase64Url(new Uint8Array(16).fill(3));
 
+    const nowSec = Math.floor(Date.now() / 1000);
+    const sessions = new Map<string, { id: string; user_id: string; expires_at: number }>([
+      ['s-active', { id: 's-active', user_id: 'u1', expires_at: nowSec + 3600 }],
+      ['s-expired', { id: 's-expired', user_id: 'u1', expires_at: nowSec - 10 }],
+    ]);
     const subs = new Map<string, PushSubscriptionRecord>([
       [
         'sub-ok',
         {
           id: 'sub-ok',
           user_id: 'u1',
+          session_id: 's-active',
           endpoint: 'https://fcm.googleapis.com/fcm/send/ok',
           p256dh,
           auth,
@@ -276,7 +317,19 @@ describe('webPush helper', () => {
         {
           id: 'sub-gone',
           user_id: 'u1',
+          session_id: null,
           endpoint: 'https://fcm.googleapis.com/fcm/send/gone',
+          p256dh,
+          auth,
+        },
+      ],
+      [
+        'sub-expired-sess',
+        {
+          id: 'sub-expired-sess',
+          user_id: 'u1',
+          session_id: 's-expired',
+          endpoint: 'https://fcm.googleapis.com/fcm/send/expired',
           p256dh,
           auth,
         },
@@ -286,9 +339,19 @@ describe('webPush helper', () => {
     const makeStmt = (q: string, bound: unknown[] = []): D1PreparedStatementLike => ({
       bind: (...vals: unknown[]) => makeStmt(q, vals),
       async first<T>() {
+        if (q.includes('FROM auth_sessions WHERE id = ? AND user_id = ?')) {
+          const [sid, uid] = bound as [string, string];
+          const s = sessions.get(sid);
+          return (s && s.user_id === uid ? s : null) as unknown as T | null;
+        }
         return null as T | null;
       },
       async all<T>() {
+        if (q.includes('PRAGMA table_info(push_subscriptions)')) {
+          return {
+            results: [{ name: 'id' }, { name: 'session_id' }] as unknown as T[],
+          };
+        }
         if (q.includes('FROM push_subscriptions')) {
           return {
             results: Array.from(subs.values()).filter(
@@ -299,8 +362,10 @@ describe('webPush helper', () => {
         return { results: [] };
       },
       async run() {
-        if (q.includes('DELETE FROM push_subscriptions WHERE id = ?')) {
-          subs.delete(String(bound[0] ?? ''));
+        if (q.includes('DELETE FROM push_subscriptions WHERE id = ? AND user_id = ?')) {
+          const [id, uid] = bound as [string, string];
+          const existing = subs.get(id);
+          if (existing && existing.user_id === uid) subs.delete(id);
         }
         return { success: true };
       },
@@ -309,7 +374,7 @@ describe('webPush helper', () => {
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const u = String(input);
-      return new Response(null, { status: u.endsWith('/gone') ? 410 : 201 });
+      return new Response('ok', { status: u.endsWith('/gone') ? 410 : 201 });
     });
     vi.stubGlobal('fetch', fetchMock);
 
@@ -321,9 +386,10 @@ describe('webPush helper', () => {
       tag: 'room:r1:request:u2',
     });
 
-    expect(res).toEqual({ sent: 1, removed: 1 });
+    expect(res).toEqual({ sent: 1, removed: 2 });
     expect(subs.has('sub-ok')).toBe(true);
     expect(subs.has('sub-gone')).toBe(false);
+    expect(subs.has('sub-expired-sess')).toBe(false);
   });
 });
 
