@@ -1,6 +1,6 @@
 import { formatRoomCode, normalizeRoomCode } from './rooms';
 
-export type AppRoute = 'app' | 'privacy' | 'terms' | 'invite' | 'share';
+export type AppRoute = 'app' | 'privacy' | 'terms' | 'credits' | 'invite' | 'share';
 
 export const APP_NAVIGATE_EVENT = 'dayroll:navigate';
 
@@ -57,6 +57,7 @@ export function resolveAppRoute(pathname: string): AppRoute {
   const normalized = pathname.replace(/\/+$/, '') || '/';
   if (normalized === '/privacy') return 'privacy';
   if (normalized === '/terms') return 'terms';
+  if (normalized === '/credits') return 'credits';
   if (parseInviteCodeFromPath(normalized)) return 'invite';
   if (parseShareCodeFromPath(normalized)) return 'share';
   return 'app';

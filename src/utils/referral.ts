@@ -15,6 +15,7 @@ const CANONICAL_ROUTE_PATHS: Record<AppRoute, string> = {
   app: '/',
   privacy: '/privacy',
   terms: '/terms',
+  credits: '/credits',
   invite: '/invite',
   share: '/share',
 };

@@ -84,6 +84,8 @@ describe('Sidebar mobile navigation layout', () => {
     expect(html).toContain('Quick app tour');
     expect(html).toContain('Gestures &amp; shortcuts');
     expect(html).toContain('App info &amp; version');
+    expect(html).toContain('href="/credits"');
+    expect(html).toContain('>Credits</a>');
     expect(html).toContain(`aria-label="App version ${APP_VERSION_LABEL}"`);
     expect(html).toContain(APP_VERSION_LABEL);
   });

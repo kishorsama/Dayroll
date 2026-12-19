@@ -12,12 +12,12 @@ import {
   Sun,
   Trash2,
 } from 'lucide-react';
-import { handleInternalLinkClick, type AppRoute } from '../utils/appRoute';
+import { handleInternalLinkClick } from '../utils/appRoute';
 import { isMobilePlatform } from '../utils/pwaInstall';
 import { useTheme, type ThemePreference } from '../utils/theme';
 
 interface LegalPageProps {
-  page: Exclude<AppRoute, 'app'>;
+  page: 'privacy' | 'terms';
 }
 
 const LAST_UPDATED = 'December 19, 2026';

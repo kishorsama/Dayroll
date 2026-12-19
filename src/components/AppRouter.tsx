@@ -12,6 +12,7 @@ import {
   resolveAppRoute,
   type AppRoute,
 } from '../utils/appRoute';
+import { CreditsPage } from './CreditsPage';
 import { LegalPage } from './LegalPage';
 import { RoomInvitePage } from './RoomInvitePage';
 import { ShareSetupPage } from './ShareSetupPage';
@@ -38,6 +39,7 @@ const ROUTE_PAGE_META: Record<AppRoute, { path: string; title: string }> = {
   app: { path: '/', title: 'Dayroll' },
   privacy: { path: '/privacy', title: 'Privacy Policy — Dayroll' },
   terms: { path: '/terms', title: 'Terms of Service — Dayroll' },
+  credits: { path: '/credits', title: 'Credits — Dayroll' },
   invite: { path: '/invite', title: 'Room Invite — Dayroll' },
   share: { path: '/share', title: 'Shared Setup — Dayroll' },
 };
@@ -93,6 +95,10 @@ export function AppRouter() {
 
   if (route === 'privacy' || route === 'terms') {
     return <LegalPage page={route} />;
+  }
+
+  if (route === 'credits') {
+    return <CreditsPage />;
   }
 
   if (route === 'invite' && inviteCode) {

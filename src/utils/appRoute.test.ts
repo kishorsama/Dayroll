@@ -12,13 +12,15 @@ import {
 } from './appRoute';
 
 describe('appRoute helpers', () => {
-  it('resolves /, /privacy, /terms, /invite/:code, and /share/:code routes with optional trailing slashes', () => {
+  it('resolves /, /privacy, /terms, /credits, /invite/:code, and /share/:code routes with optional trailing slashes', () => {
     expect(resolveAppRoute('/')).toBe('app');
     expect(resolveAppRoute('/index.html')).toBe('app');
     expect(resolveAppRoute('/privacy')).toBe('privacy');
     expect(resolveAppRoute('/privacy/')).toBe('privacy');
     expect(resolveAppRoute('/terms')).toBe('terms');
     expect(resolveAppRoute('/terms/')).toBe('terms');
+    expect(resolveAppRoute('/credits')).toBe('credits');
+    expect(resolveAppRoute('/credits/')).toBe('credits');
     expect(resolveAppRoute('/invite/275F-CMNM')).toBe('invite');
     expect(resolveAppRoute('/invite/275FCMNM/')).toBe('invite');
     expect(resolveAppRoute('/invite/bad')).toBe('app');

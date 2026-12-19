@@ -753,17 +753,18 @@ export function Sidebar({
           </button>
         )}
 
-        <div className="px-2.5 flex items-center justify-between gap-2 text-[11px] text-gcal-textSubtle">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="px-1 flex items-center justify-between gap-1.5 text-[10.5px] text-gcal-textSubtle">
+          <div className="flex items-center gap-1 min-w-0 whitespace-nowrap">
             <a
               href="/privacy"
+              aria-label="Privacy Policy"
               onClick={(e) => {
                 onCloseMobile();
                 handleInternalLinkClick(e, '/privacy');
               }}
               className="hover:text-gcal-blue hover:underline transition-colors"
             >
-              Privacy Policy
+              Privacy
             </a>
             <span aria-hidden="true">·</span>
             <a
@@ -776,6 +777,17 @@ export function Sidebar({
             >
               Terms
             </a>
+            <span aria-hidden="true">·</span>
+            <a
+              href="/credits"
+              onClick={(e) => {
+                onCloseMobile();
+                handleInternalLinkClick(e, '/credits');
+              }}
+              className="hover:text-gcal-blue hover:underline transition-colors"
+            >
+              Credits
+            </a>
           </div>
           <button
             type="button"
@@ -787,7 +799,7 @@ export function Sidebar({
               APP_BUILD_DATE ? ` · Built ${APP_BUILD_DATE}` : ''
             } — View app info`}
             aria-label={`App version ${APP_VERSION_LABEL}`}
-            className="font-mono text-[10.5px] text-gcal-textSubtle hover:text-gcal-blue hover:underline transition-colors tabular-nums shrink-0"
+            className="font-mono text-[10px] text-gcal-textSubtle hover:text-gcal-blue hover:underline transition-colors tabular-nums shrink-0"
           >
             {APP_VERSION_LABEL}
           </button>
