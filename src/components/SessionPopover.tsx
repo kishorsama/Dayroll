@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useState } from 'react';
 import {
   autoUpdate,
   flip,
@@ -8,7 +8,7 @@ import {
   useFloating,
   useInteractions,
 } from '@floating-ui/react';
-import { Copy, Plus, Repeat, RotateCcw, Trash2, Users, X } from 'lucide-react';
+import { Calendar, Copy, Plus, Repeat, RotateCcw, Trash2, Users, X } from 'lucide-react';
 import type { RecurrenceScope } from '../hooks/useAttendanceData';
 import type {
   RecurrenceRule,
@@ -51,6 +51,7 @@ import {
   computeDurationHours,
   formatShortDateLabel,
   getDefaultWeightModeForSubject,
+  parseLocalDate,
 } from '../utils/time';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { CustomRecurrenceModal } from './CustomRecurrenceModal';
@@ -175,6 +176,7 @@ function SessionPopoverContent({
 }: SessionPopoverContentProps) {
   const isEdit = state.mode === 'edit' && Boolean(state.session);
   const editSession = state.session;
+  const dateInputId = useId();
 
   const initialDate = isEdit ? editSession!.date : state.date;
   const initialSemester =
@@ -405,6 +407,30 @@ function SessionPopoverContent({
   }, [customRecurrenceOpen, pendingScopeAction, repeatRule, date]);
 
   const repeatPresetOptions = useMemo(() => getRepeatPresetOptions(date), [date]);
+
+  const { dayAndDateLabel, dayAndDateTitle } = useMemo(() => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return { dayAndDateLabel: '', dayAndDateTitle: undefined };
+    }
+    const parsed = parseLocalDate(date);
+    if (Number.isNaN(parsed.getTime())) {
+      return { dayAndDateLabel: '', dayAndDateTitle: undefined };
+    }
+    return {
+      dayAndDateLabel: parsed.toLocaleDateString(undefined, {
+        weekday: 'short',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      }),
+      dayAndDateTitle: parsed.toLocaleDateString(undefined, {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      }),
+    };
+  }, [date]);
 
   const { previewRepeatDates, skippedRepeatCount, hasFutureRepeatDates } = useMemo(() => {
     if (!repeatRule) {
@@ -723,18 +749,42 @@ function SessionPopoverContent({
           }}
           className="space-y-3"
         >
-          {/* Date & Slot Type Preset */}
+          {/* Day & Date & Slot Type Preset */}
           <div className="grid grid-cols-2 gap-2">
             <div className="min-w-0">
-              <label className="block text-[11px] font-medium text-gcal-textMuted mb-1">
-                Date
+              <label
+                htmlFor={dateInputId}
+                className="block text-[11px] font-medium text-gcal-textMuted mb-1"
+              >
+                Day &amp; date
               </label>
-              <input
-                type="date"
-                value={date}
-                onChange={(e) => handleDateChange(e.target.value)}
-                className="w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] focus:outline-none focus:border-gcal-blue"
-              />
+              <div
+                title={dayAndDateTitle}
+                className="relative w-full min-w-0 h-9 px-2.5 rounded-xl border border-gcal-border bg-gcal-surface text-gcal-text text-[13px] flex items-center justify-between gap-1.5 focus-within:border-gcal-blue transition-colors"
+              >
+                <span
+                  className={`truncate tabular-nums ${
+                    dayAndDateLabel ? 'text-gcal-text' : 'text-gcal-textSubtle'
+                  }`}
+                >
+                  {dayAndDateLabel || 'Select date'}
+                </span>
+                <Calendar className="w-4 h-4 text-gcal-textMuted shrink-0" aria-hidden="true" />
+                <input
+                  id={dateInputId}
+                  type="date"
+                  value={date}
+                  onChange={(e) => handleDateChange(e.target.value)}
+                  onClick={(e) => {
+                    try {
+                      e.currentTarget.showPicker?.();
+                    } catch {
+                      // Fall back to default browser date input interaction
+                    }
+                  }}
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                />
+              </div>
             </div>
 
             <div className="min-w-0">
