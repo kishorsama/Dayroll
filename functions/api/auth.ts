@@ -63,6 +63,7 @@ interface OAuthStatePayload {
 
 interface AuthEventPayload {
   typ?: TokenPurpose;
+  jti?: string;
   sub: string;
   kind: 'google_signup' | 'google_login';
   ref?: string;
@@ -553,6 +554,7 @@ async function createAuthEventCookieHeader(
   const token = await signPayload(
     {
       typ: 'auth_event',
+      jti: randomBase64Url(16),
       sub: userId,
       kind,
       ...(normalizedRef ? { ref: normalizedRef } : {}),
@@ -604,11 +606,28 @@ export async function consumeAuthEventCookie(
   if (
     !payload ||
     payload.sub !== expectedUserId ||
+    typeof payload.jti !== 'string' ||
+    !payload.jti ||
     typeof payload.exp !== 'number' ||
     payload.exp <= nowSec ||
     (payload.kind !== 'google_signup' && payload.kind !== 'google_login')
   ) {
     return { event: null, clearCookies };
+  }
+
+  if (env.DB) {
+    await ensureUsersTable(env.DB);
+    const consumeRes = (await env.DB
+      .prepare(
+        `INSERT INTO auth_rate_limits (key, attempts, window_start, blocked_until)
+         VALUES (?, 1, ?, ?)
+         ON CONFLICT(key) DO NOTHING`
+      )
+      .bind(`auth_event:${payload.jti}`, nowSec, payload.exp)
+      .run()) as D1RunResultLike | undefined;
+    if (consumeRes?.meta?.changes === 0) {
+      return { event: null, clearCookies };
+    }
   }
 
   return {
@@ -1601,9 +1620,17 @@ async function handleSignup(
     isHttpsRequest(request),
     db
   );
-  return jsonResponse({ user, recoveryCodes: recovery.plainCodes }, 201, {
-    'Set-Cookie': cookie,
-  });
+  return jsonResponse(
+    {
+      user,
+      recoveryCodes: recovery.plainCodes,
+      attributedReferralCode: referrer?.code ?? null,
+    },
+    201,
+    {
+      'Set-Cookie': cookie,
+    }
+  );
 }
 
 async function handleResetPassword(

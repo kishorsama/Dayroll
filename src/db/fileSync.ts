@@ -69,6 +69,7 @@ interface AuthResponse {
   user?: CloudAuthUser;
   recoveryCodes?: string[];
   remainingRecoveryCodes?: number;
+  attributedReferralCode?: string | null;
   error?: string;
 }
 
@@ -503,6 +504,7 @@ async function submitAuthEndpoint(
   ok: boolean;
   recoveryCodes?: string[];
   remainingRecoveryCodes?: number;
+  attributedReferralCode?: string | null;
 }> {
   emit({
     ...state,
@@ -541,6 +543,7 @@ async function submitAuthEndpoint(
       ok: state.status === 'synced' || state.status === 'conflict',
       recoveryCodes: json.recoveryCodes,
       remainingRecoveryCodes: json.remainingRecoveryCodes,
+      attributedReferralCode: json.attributedReferralCode,
     };
   } catch (err) {
     emit({
@@ -576,22 +579,30 @@ export async function signUpCloudAccount(
   }
   const result = await submitAuthEndpoint('/api/auth/signup', payload);
   if (result.ok) {
-    trackSignUp('password', referralCode);
+    const attributedCode =
+      result.attributedReferralCode !== undefined
+        ? result.attributedReferralCode
+        : referralCode;
+    trackSignUp('password', attributedCode);
     clearStoredReferralCode();
   }
   return result;
 }
 
-export function resetCloudPassword(
+export async function resetCloudPassword(
   username: string,
   recoveryCode: string,
   newPassword: string
 ): Promise<{ ok: boolean; remainingRecoveryCodes?: number }> {
-  return submitAuthEndpoint('/api/auth/reset-password', {
+  const result = await submitAuthEndpoint('/api/auth/reset-password', {
     username,
     recoveryCode,
     newPassword,
   });
+  if (result.ok) {
+    clearStoredReferralCode();
+  }
+  return result;
 }
 
 export async function getRecoveryCodeCount(): Promise<number | null> {

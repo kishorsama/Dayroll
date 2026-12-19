@@ -489,6 +489,20 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
     }
 
     if (sql.startsWith('INSERT INTO auth_rate_limits')) {
+      if (sql.includes('ON CONFLICT(key) DO NOTHING')) {
+        const [key, nowSec, blockedUntil] = bound;
+        const existing = state.auth_rate_limits.find((r) => r.key === key);
+        if (existing) {
+          return { success: true, meta: { changes: 0 }, mutated: false };
+        }
+        state.auth_rate_limits.push({
+          key,
+          attempts: 1,
+          window_start: nowSec,
+          blocked_until: blockedUntil,
+        });
+        return { success: true, meta: { changes: 1 }, mutated: true };
+      }
       const [key, nowSec, immediateBlock, , windowSeconds, , , , , , , maxAttempts, blockUntil] =
         bound;
       const existing = state.auth_rate_limits.find((r) => r.key === key);

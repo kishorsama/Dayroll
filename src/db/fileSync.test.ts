@@ -361,6 +361,102 @@ describe('multi-user cloud & local file sync client', () => {
     expect(localStorage.getItem('dayroll_ref_code')).toBeNull();
   });
 
+  it('uses server-confirmed attributedReferralCode on password signup and clears stored referral code on password reset', async () => {
+    const fakeWindow: {
+      dataLayer?: unknown[];
+      gtag?: (...args: unknown[]) => void;
+      addEventListener: ReturnType<typeof vi.fn>;
+    } = {
+      addEventListener: vi.fn(),
+    };
+    vi.stubGlobal('window', fakeWindow);
+    vi.stubGlobal('document', {
+      title: 'Dayroll',
+      addEventListener: vi.fn(),
+      querySelector: () => null,
+      createElement: () => ({ async: false, src: '', dataset: {} }),
+      head: { appendChild: vi.fn() },
+    });
+
+    const analytics = await import('../utils/analytics');
+    analytics.resetAnalyticsForTests();
+    analytics.initAnalytics('G-TEST9988');
+
+    let authed = false;
+    const fetchMock = vi.fn((url: string) => {
+      if (url === '/api/auth/signup') {
+        authed = true;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              user: USER_ALICE,
+              recoveryCodes: ['AAAAA-BBBBB'],
+              attributedReferralCode: null,
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      if (url === '/api/auth/reset-password') {
+        authed = true;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ user: USER_ALICE, remainingRecoveryCodes: 9 }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      if (!authed) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ authRequired: true, googleEnabled: false }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            exists: false,
+            storage: 'cloud',
+            user: USER_ALICE,
+            googleEnabled: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    localStorage.setItem('dayroll_ref_code', 'FAKE9999');
+    const mod = await import('./fileSync');
+    await mod.initFileSync();
+    const signupRes = await mod.signUpCloudAccount('alice', 'pass123');
+    expect(signupRes.ok).toBe(true);
+    expect(localStorage.getItem('dayroll_ref_code')).toBeNull();
+
+    const calls = fakeWindow.dataLayer!.map((entry) =>
+      Array.from(entry as ArrayLike<unknown>)
+    );
+    expect(calls).toContainEqual([
+      'event',
+      'sign_up',
+      {
+        method: 'password',
+        acquisition_type: 'organic',
+        referral_code: 'none',
+      },
+    ]);
+
+    authed = false;
+    localStorage.setItem('dayroll_ref_code', 'STALE123');
+    const resetRes = await mod.resetCloudPassword('alice', 'AAAAA-BBBBB', 'newpass123');
+    expect(resetRes.ok).toBe(true);
+    expect(localStorage.getItem('dayroll_ref_code')).toBeNull();
+
+    analytics.resetAnalyticsForTests();
+  });
+
   it('prevents an in-flight refreshFromRemote from leaking data after logoutCloudAccount', async () => {
     let resolvePendingGet!: (res: Response) => void;
     let getCallCount = 0;

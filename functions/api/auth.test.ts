@@ -279,6 +279,19 @@ function createMockAuthD1(): D1DatabaseLike {
         return { success: true };
       }
       if (query.includes('INSERT INTO auth_rate_limits')) {
+        if (query.includes('ON CONFLICT(key) DO NOTHING')) {
+          const [key, nowSec, blockedUntil] = bound as [string, number, number];
+          if (rateLimits.has(key)) {
+            return { success: true, meta: { changes: 0 } };
+          }
+          rateLimits.set(key, {
+            key,
+            attempts: 1,
+            window_start: nowSec,
+            blocked_until: blockedUntil,
+          });
+          return { success: true, meta: { changes: 1 } };
+        }
         const [
           key,
           nowSec,
@@ -2028,9 +2041,11 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     expect(bobRes.status).toBe(201);
     const bobBody = (await bobRes.json()) as {
       user: { id: string; referralCode?: string };
+      attributedReferralCode?: string | null;
     };
     expect(bobBody.user.referralCode).toMatch(/^[A-Z0-9]{8}$/);
     expect(bobBody.user.referralCode).not.toBe(aliceCode);
+    expect(bobBody.attributedReferralCode).toBe(aliceCode);
 
     const bobRow = await db
       .prepare('SELECT id FROM users WHERE id = ?')
@@ -2054,7 +2069,11 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
       env
     );
     expect(charlieRes.status).toBe(201);
-    const charlieBody = (await charlieRes.json()) as { user: { id: string } };
+    const charlieBody = (await charlieRes.json()) as {
+      user: { id: string };
+      attributedReferralCode?: string | null;
+    };
+    expect(charlieBody.attributedReferralCode).toBeNull();
     const charlieRow = await db
       .prepare('SELECT id FROM users WHERE id = ?')
       .bind(charlieBody.user.id)
@@ -2133,7 +2152,7 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     expect(wrongUserConsume.event).toBeNull();
     expect(wrongUserConsume.clearCookies.length).toBeGreaterThan(0);
 
-    // Dave consumes his own signed auth_event cookie cleanly
+    // Dave consumes his own signed auth_event cookie cleanly once; replay is rejected
     const daveConsume = await consumeAuthEventCookie(
       new Request('https://example.workers.dev/api/data', {
         headers: { Cookie: authEventCookie },
@@ -2146,6 +2165,16 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
       referralCode: aliceCode,
     });
     expect(daveConsume.clearCookies.length).toBeGreaterThan(0);
+
+    const daveReplay = await consumeAuthEventCookie(
+      new Request('https://example.workers.dev/api/data', {
+        headers: { Cookie: authEventCookie },
+      }),
+      env,
+      daveRow!.id
+    );
+    expect(daveReplay.event).toBeNull();
+    expect(daveReplay.clearCookies.length).toBeGreaterThan(0);
 
     // Cross-site direct navigation to /api/auth/google?ref=... ignores ref in signed oauth_state
     const crossStart = await handleAuthRequest(

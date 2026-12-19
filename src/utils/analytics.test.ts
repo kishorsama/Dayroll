@@ -253,4 +253,105 @@ describe('Google Tag / GA4 analytics helper', () => {
       },
     ]);
   });
+
+  it('pushes sanitized page_location and same-origin page_referrer for GTM and strips ref on organic acquisition', () => {
+    const fakeWindow: {
+      location: { href: string; origin: string };
+      dataLayer?: unknown[];
+      gtag?: (...args: unknown[]) => void;
+    } = {
+      location: {
+        href: 'https://dayroll.app/invite/ABCD-1234?room=secret#hash',
+        origin: 'https://dayroll.app',
+      },
+    };
+
+    vi.stubGlobal('window', fakeWindow);
+    vi.stubGlobal('document', {
+      title: 'Room Invite',
+      referrer: 'https://dayroll.app/share/WXYZ-9876?token=secret#frag',
+      querySelector: () => null,
+      createElement: () => ({ async: false, src: '', dataset: {} }),
+      head: { appendChild: vi.fn() },
+    });
+
+    expect(initAnalytics('GTM-KWRTPX4V')).toBe(true);
+    expect(fakeWindow.dataLayer).toContainEqual({
+      page_location: 'https://dayroll.app/invite',
+      page_referrer: 'https://dayroll.app/share',
+    });
+
+    trackAcquisition({
+      acquisitionType: 'organic',
+      referralCode: null,
+      pageLocation: 'https://dayroll.app/invite/ZXCV-1234?ref=FAKE1234&utm_source=x',
+      setUserProperties: false,
+    });
+    expect(fakeWindow.dataLayer).toContainEqual({
+      event: 'app_acquisition',
+      acquisition_type: 'organic',
+      referral_code: 'none',
+      page_location: 'https://dayroll.app/invite?utm_source=x',
+    });
+  });
+
+  it('sanitizes same-origin page_referrer in GA4 config and page_view while leaving cross-origin referrers alone', () => {
+    const fakeWindow: {
+      location: { href: string; origin: string };
+      dataLayer?: unknown[];
+      gtag?: (...args: unknown[]) => void;
+    } = {
+      location: {
+        href: 'https://dayroll.app/',
+        origin: 'https://dayroll.app',
+      },
+    };
+    const doc = {
+      title: 'Dayroll',
+      referrer: 'https://dayroll.app/invite/ABCD-1234?room=secret',
+      querySelector: () => null,
+      createElement: () => ({ async: false, src: '', dataset: {} }),
+      head: { appendChild: vi.fn() },
+    };
+
+    vi.stubGlobal('window', fakeWindow);
+    vi.stubGlobal('document', doc);
+
+    initAnalytics('G-TEST9988');
+    trackPageView('/privacy', 'Privacy Policy — Dayroll');
+    doc.referrer = 'https://google.com/search?q=dayroll';
+    trackPageView('/terms', 'Terms — Dayroll');
+
+    const calls = fakeWindow.dataLayer!.map((entry) =>
+      Array.from(entry as ArrayLike<unknown>)
+    );
+    expect(calls).toContainEqual([
+      'config',
+      'G-TEST9988',
+      {
+        send_page_view: false,
+        page_location: 'https://dayroll.app/',
+        page_referrer: 'https://dayroll.app/invite',
+      },
+    ]);
+    expect(calls).toContainEqual([
+      'event',
+      'page_view',
+      {
+        page_path: '/privacy',
+        page_title: 'Privacy Policy — Dayroll',
+        page_location: 'https://dayroll.app/privacy',
+        page_referrer: 'https://dayroll.app/invite',
+      },
+    ]);
+    expect(calls).toContainEqual([
+      'event',
+      'page_view',
+      {
+        page_path: '/terms',
+        page_title: 'Terms — Dayroll',
+        page_location: 'https://dayroll.app/terms',
+      },
+    ]);
+  });
 });

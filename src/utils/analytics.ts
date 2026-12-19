@@ -12,6 +12,28 @@ declare global {
 let initializedTagId: string | null = null;
 let initializedTagKind: 'ga4' | 'gtm' | null = null;
 
+function getSanitizedSameOriginReferrer(): string | null {
+  if (
+    typeof document === 'undefined' ||
+    typeof document.referrer !== 'string' ||
+    !document.referrer
+  ) {
+    return null;
+  }
+  const currentOrigin =
+    typeof window !== 'undefined' ? window.location?.origin : '';
+  if (!currentOrigin) return null;
+  try {
+    const parsed = new URL(document.referrer);
+    if (parsed.origin !== currentOrigin) {
+      return null;
+    }
+    return sanitizeAnalyticsPageLocation(parsed, {});
+  } catch {
+    return null;
+  }
+}
+
 export function normalizeMeasurementId(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
@@ -56,16 +78,32 @@ export function initAnalytics(overrideId?: string | null): boolean {
   }
 
   window.gtag('js', new Date());
+  const safeLocation =
+    typeof window.location?.href === 'string'
+      ? sanitizeAnalyticsPageLocation(window.location.href)
+      : null;
+  const safeReferrer = getSanitizedSameOriginReferrer();
+
   if (kind === 'ga4') {
     const configParams: Record<string, unknown> = { send_page_view: false };
-    const safeLocation =
-      typeof window.location?.href === 'string'
-        ? sanitizeAnalyticsPageLocation(window.location.href)
-        : null;
     if (safeLocation) {
       configParams.page_location = safeLocation;
     }
+    if (safeReferrer) {
+      configParams.page_referrer = safeReferrer;
+    }
     window.gtag('config', tagId, configParams);
+  } else {
+    const gtmContext: Record<string, string> = {};
+    if (safeLocation) {
+      gtmContext.page_location = safeLocation;
+    }
+    if (safeReferrer) {
+      gtmContext.page_referrer = safeReferrer;
+    }
+    if (Object.keys(gtmContext).length > 0) {
+      window.dataLayer.push(gtmContext);
+    }
   }
 
   const scriptPath = kind === 'gtm' ? 'gtm.js' : 'gtag/js';
@@ -100,6 +138,10 @@ export function trackPageView(pagePath: string, pageTitle?: string): void {
       eventParams.page_location = safeLocation;
     }
   }
+  const safeReferrer = getSanitizedSameOriginReferrer();
+  if (safeReferrer) {
+    eventParams.page_referrer = safeReferrer;
+  }
   window.gtag('event', 'page_view', eventParams);
 }
 
@@ -130,7 +172,14 @@ export function trackAcquisition(payload: AcquisitionEventPayload): void {
   if (payload.utmMedium) params.campaign_medium = payload.utmMedium;
   if (payload.utmCampaign) params.campaign_name = payload.utmCampaign;
   if (payload.pageLocation) {
-    const safeLocation = sanitizeAnalyticsPageLocation(payload.pageLocation);
+    let safeLocation = sanitizeAnalyticsPageLocation(payload.pageLocation);
+    if (safeLocation && payload.acquisitionType !== 'referral') {
+      const sanitizedUrl = new URL(safeLocation);
+      if (sanitizedUrl.searchParams.has('ref')) {
+        sanitizedUrl.searchParams.delete('ref');
+        safeLocation = sanitizedUrl.toString();
+      }
+    }
     if (safeLocation) {
       params.page_location = safeLocation;
     }
