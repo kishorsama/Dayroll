@@ -436,45 +436,48 @@ export function OnboardingWelcomeCard({
         </div>
 
         {/* Footer Actions */}
-        <div className="grid grid-cols-2 gap-2.5 pt-1">
+        <div className="space-y-2.5 pt-1">
           <button
             type="button"
-            disabled={(!isPresetMode && selectedCount === 0) || applying}
-            onClick={() => void handleApply()}
-            className="col-span-2 w-full h-10 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright disabled:opacity-50 disabled:pointer-events-none text-gcal-onBlue text-[13px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
-          >
-            {isPresetMode ? (
-              <LayoutTemplate className="w-4 h-4" />
-            ) : (
-              <CalendarPlus className="w-4 h-4" />
-            )}
-            <span>
-              {applying
-                ? 'Loading…'
-                : isPresetMode && activePreset
-                  ? `Use ${activePreset.shortName}`
-                  : selectedCount > 0
-                    ? `Use starter setup (${selectedCount})`
-                    : 'Select items above'}
-            </span>
-          </button>
-
-          <button
-            type="button"
+            disabled={applying}
             onClick={onDismissBlank}
-            className="justify-self-start h-9 px-3 rounded-full text-[13px] font-medium text-gcal-textMuted hover:bg-gcal-hover transition-colors"
+            className="w-full h-10 px-5 rounded-full bg-gcal-blue hover:bg-gcal-blueBright disabled:opacity-50 disabled:pointer-events-none text-gcal-onBlue text-[13px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
           >
-            {isPostTour ? 'Start with blank canvas' : 'Start blank'}
+            <span>{isPostTour ? 'Start with blank canvas' : 'Start blank'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={onStartTour}
-            className="justify-self-end h-9 px-3.5 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[13px] font-medium text-gcal-text inline-flex items-center gap-1.5 transition-colors shrink-0"
-          >
-            <Compass className="w-4 h-4 text-gcal-blue" />
-            <span>{isPostTour ? 'Replay tour' : 'Take quick tour'}</span>
-          </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              disabled={(!isPresetMode && selectedCount === 0) || applying}
+              onClick={() => void handleApply()}
+              className="h-9 px-3 rounded-full text-[13px] font-medium text-gcal-textMuted hover:bg-gcal-hover disabled:opacity-50 disabled:pointer-events-none inline-flex items-center gap-1.5 transition-colors shrink-0"
+            >
+              {isPresetMode ? (
+                <LayoutTemplate className="w-4 h-4 shrink-0" />
+              ) : (
+                <CalendarPlus className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {applying
+                  ? 'Loading…'
+                  : isPresetMode && activePreset
+                    ? `Use ${activePreset.shortName}`
+                    : selectedCount > 0
+                      ? `Use starter setup (${selectedCount})`
+                      : 'Select items above'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onStartTour}
+              className="h-9 px-3.5 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[13px] font-medium text-gcal-text inline-flex items-center gap-1.5 transition-colors shrink-0"
+            >
+              <Compass className="w-4 h-4 text-gcal-blue" />
+              <span>{isPostTour ? 'Replay tour' : 'Take quick tour'}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

@@ -2,7 +2,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { FileSyncState } from '../db/fileSync';
 import { DEFAULT_SETTINGS } from '../db/database';
-import { CollapsibleCardHeader, RoomsModal } from './RoomsModal';
+import type { RoomMemberDetail } from '../types';
+import {
+  CollapsibleCardHeader,
+  RoomsModal,
+  hasUnsavedInheritanceChanges,
+} from './RoomsModal';
 
 const signedOutSync: FileSyncState = {
   storage: 'cloud',
@@ -168,5 +173,121 @@ describe('RoomsModal lobby tabs', () => {
     expect(lobbyWithSuggestionsHtml).toMatch(
       /<button type="button" aria-expanded="false" aria-label="Expand pending suggestions"[^>]*>.*Pending Suggestions \(1\).*<\/button>/
     );
+  });
+});
+
+describe('hasUnsavedInheritanceChanges', () => {
+  const members: RoomMemberDetail[] = [
+    {
+      user: { id: 'u2', username: 'alice', displayName: 'Alice' },
+      role: 'member',
+      joinedAt: '2026-01-01T00:00:00.000Z',
+      acceptedAt: '2026-01-01T00:00:00.000Z',
+      subjects: [
+        { id: 's1', name: 'Math', color: '#1a73e8', disabled_mode: 'none' },
+      ],
+      statuses: [
+        { id: 'st1', label: 'Present', category: 'ATTENDED', color: '#188038' },
+        { id: 'st-pending', label: 'Pending', category: 'EXCLUDED', color: '#80868b' },
+      ],
+      preference: null,
+    },
+  ];
+
+  it('returns false when nothing is inherited or draft matches saved baseline', () => {
+    expect(
+      hasUnsavedInheritanceChanges(
+        members,
+        { 'u2:s1': { selected: false, localSubjectId: '__NEW__' } },
+        { 'u2:s1': { selected: false, localSubjectId: '__NEW__' } },
+        { 'u2:st1': { selected: false, localStatusId: '__NEW__' } },
+        { 'u2:st1': { selected: false, localStatusId: '__NEW__' } }
+      )
+    ).toBe(false);
+
+    expect(
+      hasUnsavedInheritanceChanges(
+        members,
+        { 'u2:s1': { selected: true, localSubjectId: 'ls1' } },
+        { 'u2:s1': { selected: true, localSubjectId: 'ls1' } },
+        { 'u2:st1': { selected: true, localStatusId: 'lst1' } },
+        { 'u2:st1': { selected: true, localStatusId: 'lst1' } }
+      )
+    ).toBe(false);
+  });
+
+  it('detects subject selection, deselection, and target mapping changes', () => {
+    expect(
+      hasUnsavedInheritanceChanges(
+        members,
+        { 'u2:s1': { selected: true, localSubjectId: '__NEW__' } },
+        { 'u2:s1': { selected: false, localSubjectId: '__NEW__' } },
+        {},
+        {}
+      )
+    ).toBe(true);
+
+    expect(
+      hasUnsavedInheritanceChanges(
+        members,
+        { 'u2:s1': { selected: false, localSubjectId: 'ls1' } },
+        { 'u2:s1': { selected: true, localSubjectId: 'ls1' } },
+        {},
+        {}
+      )
+    ).toBe(true);
+
+    expect(
+      hasUnsavedInheritanceChanges(
+        members,
+        { 'u2:s1': { selected: true, localSubjectId: 'ls2' } },
+        { 'u2:s1': { selected: true, localSubjectId: 'ls1' } },
+        {},
+        {}
+      )
+    ).toBe(true);
+
+    // Changing target of an unselected item does not count as an unsaved change
+    expect(
+      hasUnsavedInheritanceChanges(
+        members,
+        { 'u2:s1': { selected: false, localSubjectId: 'ls2' } },
+        { 'u2:s1': { selected: false, localSubjectId: '__NEW__' } },
+        {},
+        {}
+      )
+    ).toBe(false);
+  });
+
+  it('detects shareable status changes while ignoring pending statuses and removed members', () => {
+    expect(
+      hasUnsavedInheritanceChanges(
+        members,
+        {},
+        {},
+        { 'u2:st1': { selected: true, localStatusId: '__NEW__' } },
+        { 'u2:st1': { selected: false, localStatusId: '__NEW__' } }
+      )
+    ).toBe(true);
+
+    expect(
+      hasUnsavedInheritanceChanges(
+        members,
+        {},
+        {},
+        { 'u2:st1': { selected: true, localStatusId: 'lst2' } },
+        { 'u2:st1': { selected: true, localStatusId: 'lst1' } }
+      )
+    ).toBe(true);
+
+    expect(
+      hasUnsavedInheritanceChanges(
+        members,
+        { 'removed:s9': { selected: true, localSubjectId: 'ls1' } },
+        {},
+        { 'u2:st-pending': { selected: true, localStatusId: '__NEW__' } },
+        {}
+      )
+    ).toBe(false);
   });
 });

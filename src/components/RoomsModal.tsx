@@ -216,6 +216,56 @@ export function CollapsibleCardHeader({
   );
 }
 
+export interface InheritanceDraftEntry {
+  selected: boolean;
+  localSubjectId: string;
+}
+
+export interface StatusInheritanceDraftEntry {
+  selected: boolean;
+  localStatusId: string;
+}
+
+export function hasUnsavedInheritanceChanges(
+  members: RoomMemberDetail[],
+  subjectDraft: Record<string, InheritanceDraftEntry>,
+  subjectBaseline: Record<string, InheritanceDraftEntry>,
+  statusDraft: Record<string, StatusInheritanceDraftEntry>,
+  statusBaseline: Record<string, StatusInheritanceDraftEntry>
+): boolean {
+  for (const member of members) {
+    for (const subj of member.subjects) {
+      const key = `${member.user.id}:${subj.id}`;
+      const draft = subjectDraft[key];
+      const saved = subjectBaseline[key];
+      const draftSelected = Boolean(draft?.selected);
+      const savedSelected = Boolean(saved?.selected);
+      if (draftSelected !== savedSelected) return true;
+      if (
+        draftSelected &&
+        (draft?.localSubjectId ?? '__NEW__') !== (saved?.localSubjectId ?? '__NEW__')
+      ) {
+        return true;
+      }
+    }
+    for (const st of (member.statuses ?? []).filter((s) => !isPendingStatus(s))) {
+      const key = `${member.user.id}:${st.id}`;
+      const draft = statusDraft[key];
+      const saved = statusBaseline[key];
+      const draftSelected = Boolean(draft?.selected);
+      const savedSelected = Boolean(saved?.selected);
+      if (draftSelected !== savedSelected) return true;
+      if (
+        draftSelected &&
+        (draft?.localStatusId ?? '__NEW__') !== (saved?.localStatusId ?? '__NEW__')
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function RoomsModal({
   open,
   isCloudReady,
@@ -284,12 +334,18 @@ export function RoomsModal({
 
   // Inheritance draft map: `${sourceUserId}:${sourceSubjectId}` -> { selected, localSubjectId }
   const [inheritanceDraft, setInheritanceDraft] = useState<
-    Record<string, { selected: boolean; localSubjectId: string }>
+    Record<string, InheritanceDraftEntry>
+  >({});
+  const [inheritanceBaseline, setInheritanceBaseline] = useState<
+    Record<string, InheritanceDraftEntry>
   >({});
 
   // Status inheritance draft map: `${sourceUserId}:${sourceStatusId}` -> { selected, localStatusId }
   const [statusInheritanceDraft, setStatusInheritanceDraft] = useState<
-    Record<string, { selected: boolean; localStatusId: string }>
+    Record<string, StatusInheritanceDraftEntry>
+  >({});
+  const [statusInheritanceBaseline, setStatusInheritanceBaseline] = useState<
+    Record<string, StatusInheritanceDraftEntry>
   >({});
 
   // Expanded pattern editor per member ID
@@ -425,6 +481,7 @@ export function RoomsModal({
       }
     }
     setInheritanceDraft(next);
+    setInheritanceBaseline(next);
 
     const existingStatusMap = new Map<string, string>();
     for (const sInh of roomDetail.statusInheritances ?? []) {
@@ -434,7 +491,7 @@ export function RoomsModal({
       );
     }
 
-    const nextStatuses: Record<string, { selected: boolean; localStatusId: string }> = {};
+    const nextStatuses: Record<string, StatusInheritanceDraftEntry> = {};
     for (const member of roomDetail.members) {
       if (member.user.id === activeUserId) continue;
       for (const st of (member.statuses ?? []).filter((s) => !isPendingStatus(s))) {
@@ -457,6 +514,7 @@ export function RoomsModal({
       }
     }
     setStatusInheritanceDraft(nextStatuses);
+    setStatusInheritanceBaseline(nextStatuses);
   }, []);
 
   const loadRoomDetail = useCallback(
@@ -525,6 +583,10 @@ export function RoomsModal({
     prefVersionByUserRef.current.clear();
     confirmedPrefByUserRef.current.clear();
     setSavingPrefCountByUserId({});
+    setInheritanceDraft({});
+    setInheritanceBaseline({});
+    setStatusInheritanceDraft({});
+    setStatusInheritanceBaseline({});
     draftDirtySeqRef.current = 0;
     const cached = onGetCachedRoomDetailRef.current?.(roomId) ?? null;
     setDetail(cached);
@@ -549,6 +611,10 @@ export function RoomsModal({
       setRegeneratingCode(false);
       setCopiedCodeRoomId(null);
       setCopiedLinkRoomId(null);
+      setInheritanceDraft({});
+      setInheritanceBaseline({});
+      setStatusInheritanceDraft({});
+      setStatusInheritanceBaseline({});
       prefVersionByUserRef.current.clear();
       confirmedPrefByUserRef.current.clear();
       draftDirtySeqRef.current = 0;
@@ -1134,6 +1200,13 @@ export function RoomsModal({
   const otherMembers = detail
     ? detail.members.filter((m) => m.user.id !== currentUserId)
     : [];
+  const hasInheritanceChanges = hasUnsavedInheritanceChanges(
+    otherMembers,
+    inheritanceDraft,
+    inheritanceBaseline,
+    statusInheritanceDraft,
+    statusInheritanceBaseline
+  );
 
   return (
     <div
@@ -1827,7 +1900,8 @@ export function RoomsModal({
                     </div>
                   )}
 
-                  {otherMembers.length > 0 && (
+                  {otherMembers.length > 0 &&
+                    (!detail.room.onboardingCompleted || hasInheritanceChanges) && (
                     <div className="flex items-center justify-end gap-2 pt-2">
                       <button
                         type="button"
