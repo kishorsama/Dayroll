@@ -78,7 +78,10 @@ function createMockDataD1(): D1DatabaseLike & {
         query.includes('CREATE TABLE IF NOT EXISTS recovery_codes') ||
         query.includes('CREATE TABLE IF NOT EXISTS auth_sessions') ||
         query.includes('CREATE TABLE IF NOT EXISTS auth_rate_limits') ||
-        query.includes('CREATE TABLE IF NOT EXISTS user_avatars')
+        query.includes('CREATE TABLE IF NOT EXISTS user_avatars') ||
+        query.includes('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_referral_code') ||
+        query.includes('CREATE INDEX IF NOT EXISTS idx_users_referred_by') ||
+        query.includes('PRAGMA table_info(users)')
       ) {
         return { success: true };
       }

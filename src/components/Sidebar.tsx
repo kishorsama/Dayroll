@@ -16,6 +16,7 @@ import {
   MoreVertical,
   Plus,
   Settings,
+  Share2,
   SlidersHorizontal,
   Smartphone,
   Sun,
@@ -78,6 +79,7 @@ interface SidebarProps {
   canInstallApp?: boolean;
   hasNativeInstallPrompt?: boolean;
   onInstallApp?: () => void;
+  onShareApp?: () => void;
 }
 
 export function Sidebar({
@@ -113,6 +115,7 @@ export function Sidebar({
   canInstallApp = false,
   hasNativeInstallPrompt = false,
   onInstallApp,
+  onShareApp,
 }: SidebarProps) {
   const [subjectsExpanded, setSubjectsExpanded] = useState(true);
   const [statusesExpanded, setStatusesExpanded] = useState(true);
@@ -699,8 +702,31 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Install prompt + subtle legal footer */}
+      {/* Share + Install prompt + subtle legal footer */}
       <div className="mt-auto pt-4 space-y-2.5">
+        {onShareApp && (
+          <button
+            type="button"
+            onClick={() => {
+              onCloseMobile();
+              onShareApp();
+            }}
+            className="w-full px-3 py-2 rounded-xl bg-gcal-surface hover:bg-gcal-hover border border-gcal-borderLight flex items-center gap-2.5 text-left transition-colors"
+          >
+            <Share2 className="w-4 h-4 text-gcal-blue shrink-0" />
+            <div className="min-w-0 flex-1">
+              <div className="text-[12.5px] font-medium text-gcal-text leading-tight">
+                Share Dayroll
+              </div>
+              <div className="text-[10.5px] text-gcal-textSubtle leading-tight truncate mt-0.5">
+                {fileSync.user?.referralCode
+                  ? 'Invite friends with your link'
+                  : 'Send app link to friends'}
+              </div>
+            </div>
+          </button>
+        )}
+
         {canInstallApp && onInstallApp && (
           <button
             type="button"

@@ -4,6 +4,11 @@ import {
   exportBackupData,
   importBackupData,
 } from './database';
+import { trackSignUp } from '../utils/analytics';
+import {
+  clearStoredReferralCode,
+  getStoredReferralCode,
+} from '../utils/referral';
 
 export type SyncStorageTarget = 'local-file' | 'cloud' | null;
 
@@ -23,6 +28,7 @@ export interface CloudAuthUser {
   displayName: string;
   hasPassword?: boolean;
   avatarUrl?: string | null;
+  referralCode?: string | null;
 }
 
 export interface FileSyncState {
@@ -553,12 +559,22 @@ export async function loginCloudAccount(
   return result.ok;
 }
 
-export function signUpCloudAccount(
+export async function signUpCloudAccount(
   username: string,
   password: string,
   displayName?: string
 ): Promise<{ ok: boolean; recoveryCodes?: string[] }> {
-  return submitAuthEndpoint('/api/auth/signup', { username, password, displayName });
+  const referralCode = getStoredReferralCode();
+  const payload: Record<string, unknown> = { username, password, displayName };
+  if (referralCode) {
+    payload.referralCode = referralCode;
+  }
+  const result = await submitAuthEndpoint('/api/auth/signup', payload);
+  if (result.ok) {
+    trackSignUp('password', referralCode);
+    clearStoredReferralCode();
+  }
+  return result;
 }
 
 export function resetCloudPassword(

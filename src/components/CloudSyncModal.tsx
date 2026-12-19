@@ -36,6 +36,7 @@ import {
   type FileSyncState,
 } from '../db/fileSync';
 import { handleInternalLinkClick } from '../utils/appRoute';
+import { appendReferralToGoogleAuthUrl } from '../utils/referral';
 import { UserAvatar } from './UserAvatar';
 
 const POST_AUTH_INTENT_KEY = 'dayroll_post_auth_intent';
@@ -836,7 +837,7 @@ export function CloudSyncModal({
                 {fileSync.googleEnabled && (
                   <>
                     <a
-                      href="/api/auth/google"
+                      href={appendReferralToGoogleAuthUrl('/api/auth/google')}
                       onClick={() => {
                         const nextIntent =
                           initialIntent === 'delete'

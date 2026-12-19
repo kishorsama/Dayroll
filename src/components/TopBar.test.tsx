@@ -81,9 +81,11 @@ describe('TopBar Option A header layout', () => {
         onOpenTour={vi.fn()}
         onOpenShortcuts={vi.fn()}
         onOpenAbout={vi.fn()}
+        onShareApp={vi.fn()}
       />
     );
 
+    expect(html).toContain('Share Dayroll');
     expect(html).toContain('Quick app tour');
     expect(html).toContain('Gestures &amp; shortcuts');
     expect(html).toContain('App info &amp; version');

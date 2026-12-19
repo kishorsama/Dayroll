@@ -83,6 +83,97 @@ export function trackPageView(pagePath: string, pageTitle?: string): void {
   });
 }
 
+export interface AcquisitionEventPayload {
+  acquisitionType: 'referral' | 'organic';
+  referralCode?: string | null;
+  utmSource?: string | null;
+  utmMedium?: string | null;
+  utmCampaign?: string | null;
+  pageLocation?: string;
+}
+
+/**
+ * Reports organic vs referral acquisition and short referral code to GA4 or GTM.
+ */
+export function trackAcquisition(payload: AcquisitionEventPayload): void {
+  if (!initializedTagId || typeof window === 'undefined') {
+    return;
+  }
+
+  const refCode = payload.referralCode || 'none';
+  const params: Record<string, string> = {
+    acquisition_type: payload.acquisitionType,
+    referral_code: refCode,
+  };
+  if (payload.utmSource) params.campaign_source = payload.utmSource;
+  if (payload.utmMedium) params.campaign_medium = payload.utmMedium;
+  if (payload.utmCampaign) params.campaign_name = payload.utmCampaign;
+  if (payload.pageLocation) params.page_location = payload.pageLocation;
+
+  if (initializedTagKind === 'ga4' && typeof window.gtag === 'function') {
+    window.gtag('set', 'user_properties', {
+      acquisition_type: payload.acquisitionType,
+      referral_code: refCode,
+    });
+    window.gtag('event', 'app_acquisition', params);
+  } else if (initializedTagKind === 'gtm' && Array.isArray(window.dataLayer)) {
+    window.dataLayer.push({
+      event: 'app_acquisition',
+      ...params,
+    });
+  }
+}
+
+export function trackSignUp(
+  method: 'password' | 'google',
+  referralCode?: string | null
+): void {
+  if (!initializedTagId || typeof window === 'undefined') {
+    return;
+  }
+
+  const refCode = referralCode || 'none';
+  const acquisitionType = referralCode ? 'referral' : 'organic';
+  const params = {
+    method,
+    acquisition_type: acquisitionType,
+    referral_code: refCode,
+  };
+
+  if (initializedTagKind === 'ga4' && typeof window.gtag === 'function') {
+    window.gtag('event', 'sign_up', params);
+  } else if (initializedTagKind === 'gtm' && Array.isArray(window.dataLayer)) {
+    window.dataLayer.push({
+      event: 'sign_up',
+      ...params,
+    });
+  }
+}
+
+export function trackShareApp(
+  method: 'shared' | 'copied',
+  hasReferralCode: boolean
+): void {
+  if (!initializedTagId || typeof window === 'undefined') {
+    return;
+  }
+
+  const params = {
+    method,
+    content_type: 'app_link',
+    has_referral_code: hasReferralCode ? 'true' : 'false',
+  };
+
+  if (initializedTagKind === 'ga4' && typeof window.gtag === 'function') {
+    window.gtag('event', 'share', params);
+  } else if (initializedTagKind === 'gtm' && Array.isArray(window.dataLayer)) {
+    window.dataLayer.push({
+      event: 'share',
+      ...params,
+    });
+  }
+}
+
 export function resetAnalyticsForTests(): void {
   initializedTagId = null;
   initializedTagKind = null;

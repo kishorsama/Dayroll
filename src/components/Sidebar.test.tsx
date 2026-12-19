@@ -63,11 +63,13 @@ describe('Sidebar mobile navigation layout', () => {
         onOpenRooms={vi.fn()}
         onApplyStarterSubjects={vi.fn(async () => {})}
         onApplyStarterStatuses={vi.fn(async () => {})}
+        onShareApp={vi.fn()}
       />
     );
 
     expect(html).toContain('Alice');
     expect(html).toContain('Cloud synced');
+    expect(html).toContain('Share Dayroll');
     expect(html).toContain('Collaborate &amp; Data');
     expect(html).toContain('Rooms &amp; Clubs');
     expect(html).toContain('Sync &amp; share with classmates');

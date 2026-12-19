@@ -33,6 +33,10 @@ interface MockUserRow {
   display_name: string;
   password_hash: string | null;
   created_at: string;
+  referral_code: string | null;
+  referred_by_user_id: string | null;
+  referred_by_code: string | null;
+  referred_at: string | null;
 }
 
 function createMockAuthD1(): D1DatabaseLike {
@@ -93,6 +97,7 @@ function createMockAuthD1(): D1DatabaseLike {
           display_name: user.display_name,
           password_hash: user.password_hash,
           avatar_updated_at: avatar?.updated_at ?? null,
+          referral_code: user.referral_code,
           expires_at: sess.expires_at,
         } as unknown as T;
       }
@@ -128,6 +133,15 @@ function createMockAuthD1(): D1DatabaseLike {
           for (const row of users.values()) {
             if (row.google_sub === sub) {
               return row as unknown as T;
+            }
+          }
+          return null;
+        }
+        if (query.includes('WHERE referral_code = ?')) {
+          const code = String(bound[0] ?? '');
+          for (const row of users.values()) {
+            if (row.referral_code === code) {
+              return { id: row.id, referral_code: row.referral_code } as unknown as T;
             }
           }
           return null;
@@ -356,6 +370,26 @@ function createMockAuthD1(): D1DatabaseLike {
         }
         return { success: true };
       }
+      if (query.includes('UPDATE users SET referral_code = ? WHERE id = ? AND referral_code IS NULL')) {
+        const [code, id] = bound as [string, string];
+        const existing = users.get(id);
+        if (existing && existing.referral_code === null) {
+          users.set(id, { ...existing, referral_code: code });
+          return { success: true, meta: { changes: 1 } };
+        }
+        return { success: true, meta: { changes: 0 } };
+      }
+      if (query.includes('UPDATE users SET referred_by_user_id = NULL WHERE referred_by_user_id = ?')) {
+        const targetId = String(bound[0] ?? '');
+        let changes = 0;
+        for (const [id, row] of users.entries()) {
+          if (row.referred_by_user_id === targetId) {
+            users.set(id, { ...row, referred_by_user_id: null });
+            changes += 1;
+          }
+        }
+        return { success: true, meta: { changes } };
+      }
       if (query.includes('UPDATE users SET email = ? WHERE id = ?')) {
         const [email, id] = bound as [string, string];
         const existing = users.get(id);
@@ -382,14 +416,29 @@ function createMockAuthD1(): D1DatabaseLike {
       }
       if (query.includes('INSERT INTO users')) {
         if (!usersTable) throw new Error('no such table: users');
-        if (query.includes('NULL, ?, ?, ?')) {
-          const [id, username, email, displayName, passwordHash, createdAt] = bound as [
+        if (query.includes('NULL, ?, ?, ?, ?, ?, ?, ?')) {
+          const [
+            id,
+            username,
+            email,
+            displayName,
+            passwordHash,
+            createdAt,
+            referralCode,
+            referredByUserId,
+            referredByCode,
+            referredAt,
+          ] = bound as [
             string,
             string,
             string | null,
             string,
             string | null,
             string,
+            string | null,
+            string | null,
+            string | null,
+            string | null,
           ];
           users.set(id, {
             id,
@@ -399,16 +448,35 @@ function createMockAuthD1(): D1DatabaseLike {
             display_name: displayName,
             password_hash: passwordHash,
             created_at: createdAt,
+            referral_code: referralCode,
+            referred_by_user_id: referredByUserId,
+            referred_by_code: referredByCode,
+            referred_at: referredAt,
           });
           return { success: true };
         }
-        const [id, username, email, googleSub, displayName, createdAt] = bound as [
+        const [
+          id,
+          username,
+          email,
+          googleSub,
+          displayName,
+          createdAt,
+          referralCode,
+          referredByUserId,
+          referredByCode,
+          referredAt,
+        ] = bound as [
           string,
           string,
           string | null,
           string | null,
           string,
           string,
+          string | null,
+          string | null,
+          string | null,
+          string | null,
         ];
         users.set(id, {
           id,
@@ -418,6 +486,10 @@ function createMockAuthD1(): D1DatabaseLike {
           display_name: displayName,
           password_hash: null,
           created_at: createdAt,
+          referral_code: referralCode,
+          referred_by_user_id: referredByUserId,
+          referred_by_code: referredByCode,
+          referred_at: referredAt,
         });
         return { success: true };
       }
@@ -1907,5 +1979,152 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
       env
     );
     expect(creatorReadsPending.status).toBe(404);
+  });
+
+  it('assigns short referral codes and tracks password, Google, and deleted-referrer attribution', async () => {
+    const db = createMockAuthD1();
+    const env = {
+      DB: db,
+      AUTH_SECRET: TEST_SECRET,
+      GOOGLE_CLIENT_ID: 'gid',
+      GOOGLE_CLIENT_SECRET: 'gsecret',
+    };
+
+    // Alice signs up organically and receives an 8-char short referral code
+    const aliceRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({
+          username: 'alice_ref',
+          password: 'password123',
+          displayName: 'Alice',
+        }),
+      }),
+      env
+    );
+    expect(aliceRes.status).toBe(201);
+    const aliceBody = (await aliceRes.json()) as {
+      user: { id: string; referralCode?: string };
+    };
+    const aliceCode = aliceBody.user.referralCode;
+    expect(aliceCode).toMatch(/^[A-Z0-9]{8}$/);
+    const aliceCookie = aliceRes.headers.get('set-cookie')!.split(';')[0];
+
+    // Bob signs up with Alice's referral code (lowercase should normalize)
+    const bobRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({
+          username: 'bob_ref',
+          password: 'password123',
+          referralCode: aliceCode!.toLowerCase(),
+        }),
+      }),
+      env
+    );
+    expect(bobRes.status).toBe(201);
+    const bobBody = (await bobRes.json()) as {
+      user: { id: string; referralCode?: string };
+    };
+    expect(bobBody.user.referralCode).toMatch(/^[A-Z0-9]{8}$/);
+    expect(bobBody.user.referralCode).not.toBe(aliceCode);
+
+    const bobRow = await db
+      .prepare('SELECT id FROM users WHERE id = ?')
+      .bind(bobBody.user.id)
+      .first<MockUserRow>();
+    expect(bobRow?.referred_by_user_id).toBe(aliceBody.user.id);
+    expect(bobRow?.referred_by_code).toBe(aliceCode);
+    expect(bobRow?.referred_at).toBeTruthy();
+
+    // Charlie signs up with an unknown referral code -> signup still succeeds with null attribution
+    const charlieRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({
+          username: 'charlie_ref',
+          password: 'password123',
+          referralCode: 'ZZZZ9999',
+        }),
+      }),
+      env
+    );
+    expect(charlieRes.status).toBe(201);
+    const charlieBody = (await charlieRes.json()) as { user: { id: string } };
+    const charlieRow = await db
+      .prepare('SELECT id FROM users WHERE id = ?')
+      .bind(charlieBody.user.id)
+      .first<MockUserRow>();
+    expect(charlieRow?.referred_by_user_id).toBeNull();
+    expect(charlieRow?.referred_by_code).toBeNull();
+
+    // Dave signs up via Google OAuth carrying Alice's ref code
+    const gStart = await handleAuthRequest(
+      new Request(`https://example.workers.dev/api/auth/google?ref=${aliceCode}`),
+      env
+    );
+    expect(gStart.status).toBe(302);
+    const gState = new URL(gStart.headers.get('location')!).searchParams.get('state')!;
+    const gStateCookie = gStart.headers.get('set-cookie')!.split(';')[0];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.includes('oauth2.googleapis.com/token')) {
+          return new Response(JSON.stringify({ access_token: 'tok' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            sub: 'google-dave-ref',
+            email: 'dave.ref@example.com',
+            email_verified: true,
+            name: 'Dave',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      })
+    );
+
+    const gCb = await handleAuthRequest(
+      new Request(
+        `https://example.workers.dev/api/auth/callback?code=ok&state=${encodeURIComponent(gState)}`,
+        { headers: { Cookie: gStateCookie } }
+      ),
+      env
+    );
+    expect(gCb.status).toBe(302);
+    expect(gCb.headers.get('location')).toBe(
+      'https://example.workers.dev/?auth_new=google'
+    );
+    const daveRow = await db
+      .prepare('SELECT id FROM users WHERE google_sub = ?')
+      .bind('google-dave-ref')
+      .first<MockUserRow>();
+    expect(daveRow?.referred_by_user_id).toBe(aliceBody.user.id);
+    expect(daveRow?.referred_by_code).toBe(aliceCode);
+
+    // Deleting Alice nulls referred_by_user_id on Bob while preserving Bob's account and referred_by_code
+    const delRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/delete-account', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, Cookie: aliceCookie },
+        body: JSON.stringify({ password: 'password123' }),
+      }),
+      env
+    );
+    expect(delRes.status).toBe(200);
+    const bobAfterDelete = await db
+      .prepare('SELECT id FROM users WHERE id = ?')
+      .bind(bobBody.user.id)
+      .first<MockUserRow>();
+    expect(bobAfterDelete?.referred_by_user_id).toBeNull();
+    expect(bobAfterDelete?.referred_by_code).toBe(aliceCode);
   });
 });

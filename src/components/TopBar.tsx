@@ -21,6 +21,7 @@ import {
   Menu,
   Moon,
   Settings,
+  Share2,
   Smartphone,
   Sun,
   Users,
@@ -62,6 +63,7 @@ interface TopBarProps {
   onOpenShortcuts: () => void;
   onOpenTour: () => void;
   onOpenAbout?: () => void;
+  onShareApp?: () => void;
   onRetryFileSync: () => void;
   onOpenSyncModal: () => void;
   onOpenRooms: () => void;
@@ -118,6 +120,7 @@ export function TopBar({
   onOpenShortcuts,
   onOpenTour,
   onOpenAbout,
+  onShareApp,
   onRetryFileSync,
   onOpenSyncModal,
   onOpenRooms,
@@ -538,6 +541,14 @@ export function TopBar({
                   setHelpMenuOpen(false);
                   (onOpenAbout ?? onOpenSettings)();
                 }}
+                onShareApp={
+                  onShareApp
+                    ? () => {
+                        setHelpMenuOpen(false);
+                        onShareApp();
+                      }
+                    : undefined
+                }
               />
             )}
           </div>
@@ -613,10 +624,12 @@ export function TopBarHelpMenu({
   onOpenTour,
   onOpenShortcuts,
   onOpenAbout,
+  onShareApp,
 }: {
   onOpenTour: () => void;
   onOpenShortcuts: () => void;
   onOpenAbout: () => void;
+  onShareApp?: () => void;
 }) {
   return (
     <div
@@ -624,6 +637,17 @@ export function TopBarHelpMenu({
       aria-label="Help options"
       className="absolute right-0 top-full mt-1.5 w-60 rounded-2xl bg-gcal-elevated shadow-gcal-popover ring-1 ring-black/[0.06] dark:ring-white/10 border border-gcal-borderLight p-1.5 z-50"
     >
+      {onShareApp && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={onShareApp}
+          className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 text-left text-[13px] text-gcal-text hover:bg-gcal-hover transition-colors"
+        >
+          <Share2 className="w-4 h-4 text-gcal-blue shrink-0" />
+          <span>Share Dayroll</span>
+        </button>
+      )}
       <button
         type="button"
         role="menuitem"

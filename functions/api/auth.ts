@@ -41,6 +41,7 @@ export interface AuthUser {
   displayName: string;
   hasPassword?: boolean;
   avatarUrl?: string | null;
+  referralCode?: string | null;
 }
 
 type TokenPurpose = 'session' | 'oauth_state';
@@ -57,6 +58,7 @@ interface OAuthStatePayload {
   typ?: TokenPurpose;
   state: string;
   exp: number;
+  ref?: string;
 }
 
 interface UserRow {
@@ -67,6 +69,7 @@ interface UserRow {
   display_name: string;
   password_hash: string | null;
   created_at: string;
+  referral_code?: string | null;
 }
 
 interface SessionJoinRow {
@@ -76,6 +79,7 @@ interface SessionJoinRow {
   display_name: string;
   password_hash: string | null;
   avatar_updated_at?: string | null;
+  referral_code?: string | null;
   expires_at: number;
 }
 
@@ -119,6 +123,8 @@ const ALLOWED_AVATAR_MIMES = new Set([
 ]);
 const RECOVERY_CODE_COUNT = 10;
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 chars (no 0/O/1/I)
+const REFERRAL_CODE_LENGTH = 8;
+const REFERRAL_CODE_PATTERN = /^[A-Z0-9]{6,16}$/;
 const DUMMY_PASSWORD_HASH =
   'pbkdf2_sha256$100000$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
@@ -130,9 +136,28 @@ const CREATE_USERS_TABLE_SQL = `
     google_sub TEXT UNIQUE,
     display_name TEXT NOT NULL,
     password_hash TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    referral_code TEXT UNIQUE,
+    referred_by_user_id TEXT,
+    referred_by_code TEXT,
+    referred_at TEXT
   )
 `;
+
+const USER_REFERRAL_COLUMNS: ReadonlyArray<{ name: string; sql: string }> = [
+  { name: 'referral_code', sql: 'ALTER TABLE users ADD COLUMN referral_code TEXT' },
+  {
+    name: 'referred_by_user_id',
+    sql: 'ALTER TABLE users ADD COLUMN referred_by_user_id TEXT',
+  },
+  { name: 'referred_by_code', sql: 'ALTER TABLE users ADD COLUMN referred_by_code TEXT' },
+  { name: 'referred_at', sql: 'ALTER TABLE users ADD COLUMN referred_at TEXT' },
+];
+
+const USER_REFERRAL_INDEXES_SQL = [
+  'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_referral_code ON users(referral_code)',
+  'CREATE INDEX IF NOT EXISTS idx_users_referred_by ON users(referred_by_user_id)',
+];
 
 const CREATE_RECOVERY_TABLE_SQL = `
   CREATE TABLE IF NOT EXISTS recovery_codes (
@@ -266,15 +291,39 @@ export function isGoogleConfigured(env?: CloudEnv): boolean {
 
 export async function ensureUsersTable(db: D1DatabaseLike): Promise<void> {
   if (initializedAuthDbs.has(db)) return;
-  await runSchemaInitStep(() =>
-    runBatch(db, [
+  await runSchemaInitStep(async () => {
+    await runBatch(db, [
       db.prepare(CREATE_USERS_TABLE_SQL),
       db.prepare(CREATE_RECOVERY_TABLE_SQL),
       db.prepare(CREATE_SESSIONS_TABLE_SQL),
       db.prepare(CREATE_RATE_LIMITS_TABLE_SQL),
       db.prepare(CREATE_AVATARS_TABLE_SQL),
-    ])
-  );
+    ]);
+
+    const colsStmt = db.prepare('PRAGMA table_info(users)');
+    if (typeof colsStmt.all === 'function') {
+      const colsRes = await colsStmt.all<{ name?: string }>();
+      const cols = Array.isArray(colsRes?.results) ? colsRes.results : [];
+      if (cols.length > 0) {
+        for (const col of USER_REFERRAL_COLUMNS) {
+          if (cols.some((c) => c.name === col.name)) continue;
+          try {
+            await db.prepare(col.sql).run();
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err ?? '');
+            if (!/duplicate column name/i.test(msg)) {
+              throw err;
+            }
+          }
+        }
+      }
+    }
+
+    await runBatch(
+      db,
+      USER_REFERRAL_INDEXES_SQL.map((idxSql) => db.prepare(idxSql))
+    );
+  });
   initializedAuthDbs.add(db);
 }
 
@@ -624,7 +673,7 @@ export async function authenticateSession(
   await ensureUsersTable(env.DB);
   const row = await env.DB
     .prepare(
-      `SELECT u.id, u.username, u.email, u.display_name, u.password_hash, a.updated_at AS avatar_updated_at, s.expires_at
+      `SELECT u.id, u.username, u.email, u.display_name, u.password_hash, u.referral_code, a.updated_at AS avatar_updated_at, s.expires_at
        FROM auth_sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN user_avatars a ON a.user_id = u.id
@@ -637,6 +686,11 @@ export async function authenticateSession(
     return null;
   }
 
+  const referralCode =
+    row.referral_code === null
+      ? await ensureUserReferralCode(env.DB, row.id)
+      : row.referral_code ?? null;
+
   return {
     id: row.id,
     username: row.username,
@@ -644,6 +698,7 @@ export async function authenticateSession(
     displayName: row.display_name || row.username,
     hasPassword: Boolean(row.password_hash),
     avatarUrl: buildAvatarUrl(row.avatar_updated_at, row.id),
+    ...(referralCode ? { referralCode } : {}),
   };
 }
 
@@ -772,7 +827,92 @@ export function buildAvatarUrl(
   return `/api/auth/avatar?${params.toString()}`;
 }
 
-function toAuthUser(row: UserRow, avatarUpdatedAt?: string | null): AuthUser {
+export function normalizeReferralCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toUpperCase();
+  if (!cleaned || !REFERRAL_CODE_PATTERN.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+export function generateReferralCode(): string {
+  const bytes = new Uint8Array(REFERRAL_CODE_LENGTH);
+  getCrypto().getRandomValues(bytes);
+  let code = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    code += RECOVERY_ALPHABET[bytes[i] & 31];
+  }
+  return code;
+}
+
+async function resolveReferrer(
+  db: D1DatabaseLike,
+  rawCode: unknown,
+  excludeUserId?: string
+): Promise<{ userId: string; code: string } | null> {
+  const normalized = normalizeReferralCode(rawCode);
+  if (!normalized) return null;
+  const row = await db
+    .prepare('SELECT id, referral_code FROM users WHERE referral_code = ?')
+    .bind(normalized)
+    .first<{ id: string; referral_code: string | null }>();
+  if (!row || !row.id || !row.referral_code) return null;
+  if (excludeUserId && row.id === excludeUserId) return null;
+  return { userId: row.id, code: row.referral_code };
+}
+
+async function generateAvailableReferralCode(db: D1DatabaseLike): Promise<string> {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const candidate = generateReferralCode();
+    const existing = await db
+      .prepare('SELECT id FROM users WHERE referral_code = ?')
+      .bind(candidate)
+      .first<{ id: string }>();
+    if (!existing) return candidate;
+  }
+  return generateReferralCode();
+}
+
+async function ensureUserReferralCode(
+  db: D1DatabaseLike,
+  userId: string
+): Promise<string | null> {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const candidate = generateReferralCode();
+    try {
+      const res = (await db
+        .prepare(
+          'UPDATE users SET referral_code = ? WHERE id = ? AND referral_code IS NULL'
+        )
+        .bind(candidate, userId)
+        .run()) as D1RunResultLike | undefined;
+      if (res?.meta?.changes === 0) {
+        const current = await db
+          .prepare('SELECT referral_code FROM users WHERE id = ?')
+          .bind(userId)
+          .first<{ referral_code: string | null }>();
+        return current?.referral_code ?? null;
+      }
+      return candidate;
+    } catch (err) {
+      if (!isUniqueConstraintError(err)) {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function toAuthUser(
+  row: UserRow,
+  avatarUpdatedAt?: string | null,
+  referralCodeOverride?: string | null
+): AuthUser {
+  const referralCode =
+    referralCodeOverride !== undefined
+      ? referralCodeOverride
+      : row.referral_code ?? null;
   return {
     id: row.id,
     username: row.username,
@@ -780,6 +920,7 @@ function toAuthUser(row: UserRow, avatarUpdatedAt?: string | null): AuthUser {
     displayName: row.display_name,
     hasPassword: Boolean(row.password_hash),
     avatarUrl: buildAvatarUrl(avatarUpdatedAt, row.id),
+    ...(referralCode ? { referralCode } : {}),
   };
 }
 
@@ -1232,12 +1373,17 @@ async function handleSignup(
     return jsonResponse({ error: 'That username or email is already registered.' }, 409);
   }
 
+  const userId = getCrypto().randomUUID();
+  const referralCode = await generateAvailableReferralCode(db);
+  const referrer = await resolveReferrer(db, body.referralCode, userId);
+
   const user: AuthUser = {
-    id: getCrypto().randomUUID(),
+    id: userId,
     username: normalized.identifier,
     email: null, // Unverified password signups never claim a verified email
     displayName,
     hasPassword: true,
+    referralCode,
   };
   const passwordHash = await hashPassword(password);
   const createdAt = new Date().toISOString();
@@ -1245,10 +1391,21 @@ async function handleSignup(
 
   const insertUserStmt = db
     .prepare(
-      `INSERT INTO users (id, username, email, google_sub, display_name, password_hash, created_at)
-       VALUES (?, ?, ?, NULL, ?, ?, ?)`
+      `INSERT INTO users (id, username, email, google_sub, display_name, password_hash, created_at, referral_code, referred_by_user_id, referred_by_code, referred_at)
+       VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .bind(user.id, user.username, user.email, user.displayName, passwordHash, createdAt);
+    .bind(
+      user.id,
+      user.username,
+      user.email,
+      user.displayName,
+      passwordHash,
+      createdAt,
+      referralCode,
+      referrer?.userId ?? null,
+      referrer?.code ?? null,
+      referrer ? createdAt : null
+    );
 
   const insertRecoveryStmt = db
     .prepare(
@@ -1347,7 +1504,7 @@ async function handleResetPassword(
 
   const row = await db
     .prepare(
-      `SELECT id, username, email, google_sub, display_name, password_hash, created_at
+      `SELECT id, username, email, google_sub, display_name, password_hash, created_at, referral_code
        FROM users
        WHERE username = ? OR email = ?
        ORDER BY CASE WHEN username = ? THEN 0 ELSE 1 END,
@@ -1438,7 +1595,11 @@ async function handleResetPassword(
 
   await clearRateLimit(db, resetUserKey);
 
-  const user = toAuthUser(row, await getUserAvatarUpdatedAt(db, row.id));
+  const referralCode =
+    row.referral_code === null
+      ? await ensureUserReferralCode(db, row.id)
+      : row.referral_code ?? null;
+  const user = toAuthUser(row, await getUserAvatarUpdatedAt(db, row.id), referralCode);
   const cookie = await createSessionCookieHeader(
     user,
     secret,
@@ -1663,6 +1824,9 @@ async function handleDeleteAccount(
   const rateKeysToClear = Array.from(rateKeysToClearSet);
 
   const deleteStatements: D1PreparedStatementLike[] = [
+    db
+      .prepare('UPDATE users SET referred_by_user_id = NULL WHERE referred_by_user_id = ?')
+      .bind(userRow.id),
     db.prepare('DELETE FROM user_attendance WHERE user_id = ?').bind(userRow.id),
     db.prepare('DELETE FROM user_feedback WHERE user_id = ?').bind(userRow.id),
     db.prepare('DELETE FROM user_avatars WHERE user_id = ?').bind(userRow.id),
@@ -1738,7 +1902,7 @@ async function handleLogin(
 
   const row = await db
     .prepare(
-      `SELECT id, username, email, google_sub, display_name, password_hash, created_at
+      `SELECT id, username, email, google_sub, display_name, password_hash, created_at, referral_code
        FROM users
        WHERE username = ? OR email = ?
        ORDER BY CASE WHEN username = ? THEN 0 ELSE 1 END,
@@ -1773,7 +1937,11 @@ async function handleLogin(
       .run();
   }
 
-  const user = toAuthUser(row, await getUserAvatarUpdatedAt(db, row.id));
+  const referralCode =
+    row.referral_code === null
+      ? await ensureUserReferralCode(db, row.id)
+      : row.referral_code ?? null;
+  const user = toAuthUser(row, await getUserAvatarUpdatedAt(db, row.id), referralCode);
   const cookie = await createSessionCookieHeader(
     user,
     secret,
@@ -1810,11 +1978,13 @@ async function handleGoogleStart(
   const url = new URL(request.url);
   const isHttps = isHttpsRequest(request);
   const state = randomBase64Url(16);
+  const refCode = normalizeReferralCode(url.searchParams.get('ref'));
   const stateToken = await signPayload(
     {
       typ: 'oauth_state',
       state,
       exp: Math.floor(Date.now() / 1000) + OAUTH_STATE_TTL_SECONDS,
+      ...(refCode ? { ref: refCode } : {}),
     } satisfies OAuthStatePayload,
     'oauth_state',
     secret
@@ -2016,12 +2186,14 @@ async function handleGoogleCallback(
   // Match strictly by verified google_sub so unverified password signups can never pre-hijack a Google login
   let row = await db
     .prepare(
-      `SELECT id, username, email, google_sub, display_name, password_hash, created_at
+      `SELECT id, username, email, google_sub, display_name, password_hash, created_at, referral_code
        FROM users
        WHERE google_sub = ?`
     )
     .bind(profile.sub)
     .first<UserRow>();
+
+  let isNewGoogleUser = false;
 
   if (row) {
     if (row.email !== normalizedEmail) {
@@ -2042,6 +2214,10 @@ async function handleGoogleCallback(
         throw err;
       }
     }
+    if (row.referral_code === null) {
+      const assignedCode = await ensureUserReferralCode(db, row.id);
+      row = { ...row, referral_code: assignedCode };
+    }
   } else {
     const basePrefix = normalizedEmail
       .split('@')[0]
@@ -2061,13 +2237,26 @@ async function handleGoogleCallback(
 
     const id = getCrypto().randomUUID();
     const createdAt = new Date().toISOString();
+    const referralCode = await generateAvailableReferralCode(db);
+    const referrer = await resolveReferrer(db, verifiedState.ref, id);
     try {
       await db
         .prepare(
-          `INSERT INTO users (id, username, email, google_sub, display_name, password_hash, created_at)
-           VALUES (?, ?, ?, ?, ?, NULL, ?)`
+          `INSERT INTO users (id, username, email, google_sub, display_name, password_hash, created_at, referral_code, referred_by_user_id, referred_by_code, referred_at)
+           VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`
         )
-        .bind(id, candidateUsername, normalizedEmail, profile.sub, displayName, createdAt)
+        .bind(
+          id,
+          candidateUsername,
+          normalizedEmail,
+          profile.sub,
+          displayName,
+          createdAt,
+          referralCode,
+          referrer?.userId ?? null,
+          referrer?.code ?? null,
+          referrer ? createdAt : null
+        )
         .run();
     } catch (err) {
       if (isUniqueConstraintError(err)) {
@@ -2080,6 +2269,7 @@ async function handleGoogleCallback(
       throw err;
     }
 
+    isNewGoogleUser = true;
     row = {
       id,
       username: candidateUsername,
@@ -2088,13 +2278,19 @@ async function handleGoogleCallback(
       display_name: displayName,
       password_hash: null,
       created_at: createdAt,
+      referral_code: referralCode,
     };
   }
 
   const avatarUpdatedAt = await syncGoogleUserAvatar(db, row.id, profile.picture);
 
+  const redirectUrl = new URL('/', url.origin);
+  if (isNewGoogleUser) {
+    redirectUrl.searchParams.set('auth_new', 'google');
+  }
+
   const headers = new Headers();
-  headers.set('Location', `${url.origin}/`);
+  headers.set('Location', redirectUrl.toString());
   headers.set('Cache-Control', 'no-store');
   headers.append(
     'Set-Cookie',

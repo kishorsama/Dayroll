@@ -3,7 +3,10 @@ import {
   initAnalytics,
   normalizeMeasurementId,
   resetAnalyticsForTests,
+  trackAcquisition,
   trackPageView,
+  trackShareApp,
+  trackSignUp,
 } from './analytics';
 
 describe('Google Tag / GA4 analytics helper', () => {
@@ -126,6 +129,70 @@ describe('Google Tag / GA4 analytics helper', () => {
       'event',
       'page_view',
       { page_path: '/privacy', page_title: 'Privacy Policy — Dayroll' },
+    ]);
+  });
+
+  it('tracks organic vs referral acquisition, signups, and shares for GA4', () => {
+    const fakeWindow: {
+      dataLayer?: unknown[];
+      gtag?: (...args: unknown[]) => void;
+    } = {};
+
+    vi.stubGlobal('window', fakeWindow);
+    vi.stubGlobal('document', {
+      title: 'Dayroll',
+      querySelector: () => null,
+      createElement: () => ({ async: false, src: '', dataset: {} }),
+      head: { appendChild: vi.fn() },
+    });
+
+    initAnalytics('G-TEST9988');
+    trackAcquisition({
+      acquisitionType: 'referral',
+      referralCode: 'K7M9P2QX',
+      utmSource: 'app_share',
+      utmMedium: 'referral',
+      pageLocation: 'https://dayroll.app/?ref=K7M9P2QX',
+    });
+    trackSignUp('password', 'K7M9P2QX');
+    trackShareApp('copied', true);
+
+    const calls = fakeWindow.dataLayer!.map((entry) =>
+      Array.from(entry as ArrayLike<unknown>)
+    );
+    expect(calls).toContainEqual([
+      'set',
+      'user_properties',
+      { acquisition_type: 'referral', referral_code: 'K7M9P2QX' },
+    ]);
+    expect(calls).toContainEqual([
+      'event',
+      'app_acquisition',
+      {
+        acquisition_type: 'referral',
+        referral_code: 'K7M9P2QX',
+        campaign_source: 'app_share',
+        campaign_medium: 'referral',
+        page_location: 'https://dayroll.app/?ref=K7M9P2QX',
+      },
+    ]);
+    expect(calls).toContainEqual([
+      'event',
+      'sign_up',
+      {
+        method: 'password',
+        acquisition_type: 'referral',
+        referral_code: 'K7M9P2QX',
+      },
+    ]);
+    expect(calls).toContainEqual([
+      'event',
+      'share',
+      {
+        method: 'copied',
+        content_type: 'app_link',
+        has_referral_code: 'true',
+      },
     ]);
   });
 });

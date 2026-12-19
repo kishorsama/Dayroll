@@ -88,6 +88,8 @@ import {
   isPendingStatus,
   sortStatuses,
 } from './utils/attendance';
+import { trackShareApp } from './utils/analytics';
+import { shareApp } from './utils/referral';
 import { pickNextSubjectColor } from './utils/colors';
 import { planSeriesReconciliation } from './utils/recurrence';
 import { isEditableEventTarget, resolveGlobalShortcut } from './utils/shortcuts';
@@ -334,6 +336,19 @@ export function App() {
   const showInfoToast = useCallback((message: string) => {
     setUndoToast({ id: Date.now() + Math.random(), message });
   }, []);
+
+  const handleShareApp = useCallback(async () => {
+    const refCode = fileSync.user?.referralCode ?? null;
+    const result = await shareApp(refCode);
+    if (result === 'copied') {
+      trackShareApp('copied', Boolean(refCode));
+      showInfoToast(refCode ? 'Invite link copied to clipboard.' : 'Share link copied to clipboard.');
+    } else if (result === 'shared') {
+      trackShareApp('shared', Boolean(refCode));
+    } else if (result === 'error') {
+      showInfoToast('Could not share link. Please try again.');
+    }
+  }, [fileSync.user?.referralCode, showInfoToast]);
 
   const cloudSyncDismissLockedRef = useRef(false);
   const handleCloudSyncDismissLockedChange = useCallback((locked: boolean) => {
@@ -2249,6 +2264,7 @@ export function App() {
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenTour={startTour}
         onOpenAbout={() => setManageState({ open: true, tab: 'about' })}
+        onShareApp={() => void handleShareApp()}
         onRetryFileSync={() => void retryFileSync()}
         onOpenSyncModal={() => {
           setCloudSyncIntent('default');
@@ -2334,6 +2350,7 @@ export function App() {
           canInstallApp={pwaInstall.canManualInstall}
           hasNativeInstallPrompt={pwaInstall.hasNativePrompt}
           onInstallApp={handleInstallAppClick}
+          onShareApp={() => void handleShareApp()}
         />
 
         <main className="flex-1 min-w-0 min-h-0 flex flex-col gap-2">
