@@ -600,10 +600,14 @@ export function useRooms({
   }, []);
 
   const reviewJoinRequest = useCallback(
-    async (roomId: string, targetUserId: string, action: 'accept' | 'reject') => {
+    async (
+      roomId: string,
+      targetUserId: string,
+      action: 'accept' | 'reject' | 'dismiss'
+    ) => {
       const res = await apiJson<{
         ok: boolean;
-        action: 'accept' | 'reject';
+        action: 'accept' | 'reject' | 'dismiss';
         previousStatus?: RoomMemberStatus;
       }>(
         `/api/rooms/${encodeURIComponent(roomId)}/requests/${encodeURIComponent(targetUserId)}`,
@@ -612,22 +616,21 @@ export function useRooms({
           body: JSON.stringify({ action }),
         }
       );
-      const wasPending = res.previousStatus !== 'rejected';
-      setRooms((prev) =>
-        prev.map((r) =>
-          r.id === roomId
-            ? {
-                ...r,
-                pendingRequestCount: wasPending
-                  ? Math.max(0, r.pendingRequestCount - 1)
-                  : r.pendingRequestCount,
-                memberCount:
-                  action === 'accept' ? r.memberCount + 1 : r.memberCount,
-              }
-            : r
-        )
-      );
+      const isDismiss = action === 'dismiss';
+      const wasPending = !isDismiss && res.previousStatus !== 'rejected';
       if (wasPending) {
+        setRooms((prev) =>
+          prev.map((r) =>
+            r.id === roomId
+              ? {
+                  ...r,
+                  pendingRequestCount: Math.max(0, r.pendingRequestCount - 1),
+                  memberCount:
+                    action === 'accept' ? r.memberCount + 1 : r.memberCount,
+                }
+              : r
+          )
+        );
         setPendingApprovalCount((c) => Math.max(0, c - 1));
       }
       patchCachedRoomDetail(roomId, (prev) => {
@@ -639,7 +642,13 @@ export function useRooms({
           action === 'reject'
             ? matchedPending &&
               !existingRejected.some((req) => req.user.id === targetUserId)
-              ? [...existingRejected, matchedPending]
+              ? [
+                  {
+                    ...matchedPending,
+                    user: { ...matchedPending.user, avatarUrl: null },
+                  },
+                  ...existingRejected,
+                ]
               : existingRejected
             : existingRejected.filter((req) => req.user.id !== targetUserId);
         return {
@@ -650,7 +659,7 @@ export function useRooms({
               ? Math.max(0, prev.room.pendingRequestCount - 1)
               : prev.room.pendingRequestCount,
             memberCount:
-              action === 'accept'
+              wasPending && action === 'accept'
                 ? prev.room.memberCount + 1
                 : prev.room.memberCount,
           },

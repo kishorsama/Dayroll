@@ -216,13 +216,13 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
       const [viewerUserId, targetUserId] = bound;
       for (const viewer of state.room_members) {
         if (viewer.user_id !== viewerUserId || viewer.status !== 'accepted') continue;
+        const room = state.rooms.find((r) => r.id === viewer.room_id);
         const target = state.room_members.find(
           (m) =>
             m.room_id === viewer.room_id &&
             m.user_id === targetUserId &&
             (m.status === 'accepted' ||
-              ((m.status === 'pending' || m.status === 'rejected') &&
-                viewer.role === 'creator'))
+              (m.status === 'pending' && room?.creator_id === viewer.user_id))
         );
         if (target) {
           return { room_id: viewer.room_id };
@@ -366,17 +366,40 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
       return { results };
     }
 
+    if (
+      sql.includes('FROM room_members m') &&
+      sql.includes('JOIN users u') &&
+      sql.includes("m.status = 'rejected'")
+    ) {
+      const roomId = bound[0];
+      const limit = Number.isFinite(Number(bound[1])) ? Math.max(0, Number(bound[1])) : 101;
+      const results = state.room_members
+        .filter((m) => m.room_id === roomId && m.status === 'rejected')
+        .sort((a, b) => String(b.joined_at).localeCompare(String(a.joined_at)))
+        .slice(0, limit)
+        .map((m) => {
+          const u = state.users.find((usr) => usr.id === m.user_id);
+          if (!u) return null;
+          return {
+            user_id: m.user_id,
+            joined_at: m.joined_at,
+            username: u.username,
+            display_name: u.display_name,
+          };
+        })
+        .filter(Boolean);
+      return { results };
+    }
+
     if (sql.includes('FROM room_members m') && sql.includes('JOIN users u')) {
       const roomId = bound[0];
-      const includeNonAccepted =
-        !sql.includes('? = 1') || Number(bound[1]) === 1;
+      const includePending =
+        sql.includes('? = 1') && Number(bound[1]) === 1;
       const results = state.room_members
         .filter(
           (m) =>
             m.room_id === roomId &&
-            (m.status === 'accepted' ||
-              (includeNonAccepted &&
-                (m.status === 'pending' || m.status === 'rejected')))
+            (m.status === 'accepted' || (includePending && m.status === 'pending'))
         )
         .sort((a, b) => {
           const roleDiff = (a.role === 'creator' ? 0 : 1) - (b.role === 'creator' ? 0 : 1);
@@ -386,7 +409,10 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
           const u = state.users.find((usr) => usr.id === m.user_id);
           if (!u) return null;
           const avatar = state.user_avatars.find((av) => av.user_id === m.user_id);
-          const att = state.user_attendance.find((at) => at.user_id === m.user_id);
+          const att =
+            m.status === 'accepted'
+              ? state.user_attendance.find((at) => at.user_id === m.user_id)
+              : null;
           return {
             user_id: m.user_id,
             role: m.role,
@@ -1125,6 +1151,21 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
         m.status = 'rejected';
         m.accepted_at = null;
         return { success: true, meta: { changes: 1 }, mutated: true };
+      } else if (sql.includes("SET status = 'blocked'")) {
+        const [room_id, user_id] = bound;
+        const requireRejected = sql.includes("AND status = 'rejected'");
+        const m = state.room_members.find(
+          (row) =>
+            row.room_id === room_id &&
+            row.user_id === user_id &&
+            (!requireRejected || row.status === 'rejected')
+        );
+        if (!m) {
+          return { success: true, meta: { changes: 0 }, mutated: false };
+        }
+        m.status = 'blocked';
+        m.accepted_at = null;
+        return { success: true, meta: { changes: 1 }, mutated: true };
       } else if (sql.includes("SET status = 'pending'")) {
         const [joined_at, room_id, user_id] = bound;
         const m = state.room_members.find(
@@ -1157,10 +1198,18 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
       return { success: true, mutated: true };
     }
     if (sql.startsWith('DELETE FROM room_members WHERE room_id = ? AND user_id = ?')) {
+      const requireStatus = sql.includes('AND status = ?');
+      const before = state.room_members.length;
       state.room_members = state.room_members.filter(
-        (m) => !(m.room_id === bound[0] && m.user_id === bound[1])
+        (m) =>
+          !(
+            m.room_id === bound[0] &&
+            m.user_id === bound[1] &&
+            (!requireStatus || m.status === bound[2])
+          )
       );
-      return { success: true, mutated: true };
+      const changes = before - state.room_members.length;
+      return { success: true, meta: { changes }, mutated: changes > 0 };
     }
     if (sql.startsWith('DELETE FROM room_members WHERE room_id = ?')) {
       state.room_members = state.room_members.filter((m) => m.room_id !== bound[0]);
@@ -1178,6 +1227,14 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
       return { success: true, mutated: true };
     }
     if (sql.startsWith('DELETE FROM room_subject_inheritances WHERE room_id = ? AND')) {
+      if (
+        sql.includes('AND EXISTS') &&
+        !state.room_members.some(
+          (m) => m.room_id === bound[3] && m.user_id === bound[4] && m.status === bound[5]
+        )
+      ) {
+        return { success: true, mutated: false };
+      }
       state.room_subject_inheritances = state.room_subject_inheritances.filter(
         (i) =>
           !(
@@ -1232,6 +1289,14 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
       return { success: true, mutated: true };
     }
     if (sql.startsWith('DELETE FROM room_status_inheritances WHERE room_id = ? AND')) {
+      if (
+        sql.includes('AND EXISTS') &&
+        !state.room_members.some(
+          (m) => m.room_id === bound[3] && m.user_id === bound[4] && m.status === bound[5]
+        )
+      ) {
+        return { success: true, mutated: false };
+      }
       state.room_status_inheritances = state.room_status_inheritances.filter(
         (i) =>
           !(
@@ -1315,6 +1380,14 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
       return { success: true, mutated: true };
     }
     if (sql.startsWith('DELETE FROM room_member_preferences WHERE room_id = ? AND')) {
+      if (
+        sql.includes('AND EXISTS') &&
+        !state.room_members.some(
+          (m) => m.room_id === bound[3] && m.user_id === bound[4] && m.status === bound[5]
+        )
+      ) {
+        return { success: true, mutated: false };
+      }
       state.room_member_preferences = state.room_member_preferences.filter(
         (p) =>
           !(
@@ -1351,6 +1424,14 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
       return { success: true, mutated: true };
     }
     if (sql.startsWith('DELETE FROM room_suggestion_states WHERE room_id = ? AND')) {
+      if (
+        sql.includes('AND EXISTS') &&
+        !state.room_members.some(
+          (m) => m.room_id === bound[3] && m.user_id === bound[4] && m.status === bound[5]
+        )
+      ) {
+        return { success: true, mutated: false };
+      }
       state.room_suggestion_states = state.room_suggestion_states.filter(
         (s) =>
           !(

@@ -292,14 +292,14 @@ describe('hasUnsavedInheritanceChanges', () => {
     ).toBe(false);
   });
 
-  it('renders DeclinedRequestsCard collapsed and expanded with Accept and Allow re-request actions', () => {
+  it('renders DeclinedRequestsCard collapsed and expanded with Allow re-request and Dismiss actions', () => {
     const requests = [
       {
         user: {
           id: 'u-declined',
           username: 'dave',
           displayName: 'Dave',
-          avatarUrl: null,
+          avatarUrl: '/api/auth/avatar?userId=u-declined',
         },
         requestedAt: '2026-12-19T00:00:00.000Z',
       },
@@ -308,31 +308,36 @@ describe('hasUnsavedInheritanceChanges', () => {
     const collapsedHtml = renderToStaticMarkup(
       <DeclinedRequestsCard
         requests={requests}
+        hasMore={true}
         collapsed={true}
         busyAction={null}
         onToggle={vi.fn()}
-        onAccept={vi.fn()}
         onAllowReRequest={vi.fn()}
+        onDismiss={vi.fn()}
       />
     );
-    expect(collapsedHtml).toContain('Declined Requests (1)');
+    expect(collapsedHtml).toContain('Declined Requests (1+)');
     expect(collapsedHtml).toContain('aria-expanded="false"');
     expect(collapsedHtml).not.toContain('Allow re-request');
 
     const expandedHtml = renderToStaticMarkup(
       <DeclinedRequestsCard
         requests={requests}
+        hasMore={true}
         collapsed={false}
         busyAction={null}
         onToggle={vi.fn()}
-        onAccept={vi.fn()}
         onAllowReRequest={vi.fn()}
+        onDismiss={vi.fn()}
       />
     );
     expect(expandedHtml).toContain('aria-expanded="true"');
     expect(expandedHtml).toContain('Dave');
     expect(expandedHtml).toContain('@dave');
-    expect(expandedHtml).toContain('Accept');
     expect(expandedHtml).toContain('Allow re-request');
+    expect(expandedHtml).toContain('Dismiss');
+    expect(expandedHtml).toContain('Showing the 100 most recent declined requests.');
+    expect(expandedHtml).not.toContain('>Accept<');
+    expect(expandedHtml).not.toContain('<img');
   });
 });

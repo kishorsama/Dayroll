@@ -113,7 +113,7 @@ export interface TrustPattern {
 
 export type RoomRole = 'creator' | 'member';
 
-export type RoomMemberStatus = 'pending' | 'accepted' | 'rejected';
+export type RoomMemberStatus = 'pending' | 'accepted' | 'rejected' | 'blocked';
 
 export interface RoomUserProfile {
   id: string;
@@ -220,6 +220,7 @@ export interface RoomDetail {
   members: RoomMemberDetail[];
   joinRequests: RoomJoinRequest[];
   rejectedRequests?: RoomJoinRequest[];
+  rejectedRequestsHasMore?: boolean;
   inheritances: RoomSubjectInheritance[];
   statusInheritances?: RoomStatusInheritance[];
 }

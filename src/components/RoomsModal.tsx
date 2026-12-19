@@ -124,7 +124,7 @@ interface RoomsModalProps {
   onReviewJoinRequest: (
     roomId: string,
     targetUserId: string,
-    action: 'accept' | 'reject'
+    action: 'accept' | 'reject' | 'dismiss'
   ) => Promise<void>;
   onRegenerateCode: (roomId: string) => Promise<string>;
   onRemoveOrLeave: (roomId: string, targetUserId: string) => Promise<void>;
@@ -271,18 +271,23 @@ export function hasUnsavedInheritanceChanges(
 
 export function DeclinedRequestsCard({
   requests,
+  hasMore = false,
   collapsed,
   busyAction,
   onToggle,
-  onAccept,
   onAllowReRequest,
+  onDismiss,
 }: {
   requests: RoomJoinRequest[];
+  hasMore?: boolean;
   collapsed: boolean;
-  busyAction: { userId: string; action: 'accept' | 'reject' | 'allow' } | null;
+  busyAction: {
+    userId: string;
+    action: 'accept' | 'reject' | 'allow' | 'dismiss';
+  } | null;
   onToggle: () => void;
-  onAccept: (req: RoomJoinRequest) => void;
   onAllowReRequest: (req: RoomJoinRequest) => void;
+  onDismiss: (req: RoomJoinRequest) => void;
 }) {
   if (requests.length === 0) return null;
   return (
@@ -296,27 +301,35 @@ export function DeclinedRequestsCard({
       >
         <div className="flex items-center gap-2 text-[13px] font-medium text-gcal-text">
           <UserX className="w-4 h-4 text-gcal-textMuted shrink-0" />
-          <span>Declined Requests ({requests.length})</span>
+          <span>
+            Declined Requests ({requests.length}
+            {hasMore ? '+' : ''})
+          </span>
         </div>
       </CollapsibleCardHeader>
       {!collapsed && (
         <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 border-t border-gcal-borderLight/70">
           <p className="text-[11.5px] text-gcal-textMuted leading-relaxed">
-            Declined users cannot re-request on their own. Accept them directly or allow
-            them to request to join again.
+            Declined users cannot re-request on their own. Allow them to request
+            again, or dismiss to hide them while keeping them blocked.
           </p>
+          {hasMore && (
+            <p className="text-[11px] text-gcal-textSubtle">
+              Showing the 100 most recent declined requests.
+            </p>
+          )}
           <div className="space-y-2">
             {requests.map((req) => {
               const rowBusy = busyAction?.userId === req.user.id;
-              const accepting = rowBusy && busyAction?.action === 'accept';
               const allowing = rowBusy && busyAction?.action === 'allow';
+              const dismissing = rowBusy && busyAction?.action === 'dismiss';
               return (
                 <div
                   key={req.user.id}
                   className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 rounded-xl bg-gcal-surface border border-gcal-borderLight"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <UserAvatar user={req.user} size="sm" />
+                    <UserAvatar user={{ ...req.user, avatarUrl: null }} size="sm" />
                     <div className="min-w-0">
                       <div className="text-[13px] font-medium text-gcal-text truncate">
                         {req.user.displayName}
@@ -330,19 +343,6 @@ export function DeclinedRequestsCard({
                     <button
                       type="button"
                       disabled={rowBusy}
-                      onClick={() => onAccept(req)}
-                      className="h-8 px-3 rounded-full bg-gcal-green text-white text-[12px] font-medium hover:brightness-110 inline-flex items-center gap-1 disabled:opacity-60"
-                    >
-                      {accepting ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Check className="w-3.5 h-3.5" />
-                      )}
-                      <span>{accepting ? 'Accepting...' : 'Accept'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={rowBusy}
                       onClick={() => onAllowReRequest(req)}
                       className="h-8 px-3 rounded-full border border-gcal-border text-[12px] text-gcal-textMuted hover:bg-gcal-hover hover:text-gcal-text inline-flex items-center gap-1 disabled:opacity-60"
                     >
@@ -352,6 +352,19 @@ export function DeclinedRequestsCard({
                         <RotateCcw className="w-3.5 h-3.5" />
                       )}
                       <span>{allowing ? 'Allowing...' : 'Allow re-request'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={rowBusy}
+                      onClick={() => onDismiss(req)}
+                      className="h-8 px-3 rounded-full border border-gcal-border text-[12px] text-gcal-textMuted hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400 inline-flex items-center gap-1 disabled:opacity-60"
+                    >
+                      {dismissing ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <X className="w-3.5 h-3.5" />
+                      )}
+                      <span>{dismissing ? 'Dismissing...' : 'Dismiss'}</span>
                     </button>
                   </div>
                 </div>
@@ -460,7 +473,7 @@ export function RoomsModal({
   >({});
   const [busyJoinRequestAction, setBusyJoinRequestAction] = useState<{
     userId: string;
-    action: 'accept' | 'reject' | 'allow';
+    action: 'accept' | 'reject' | 'allow' | 'dismiss';
   } | null>(null);
   const [regeneratingCode, setRegeneratingCode] = useState(false);
 
@@ -2118,7 +2131,13 @@ export function RoomsModal({
                                         (jr) => jr.user.id === req.user.id
                                       )
                                         ? existingRejected
-                                        : [...existingRejected, req];
+                                        : [
+                                            {
+                                              ...req,
+                                              user: { ...req.user, avatarUrl: null },
+                                            },
+                                            ...existingRejected,
+                                          ];
                                       return {
                                         ...prev,
                                         room: {
@@ -2597,36 +2616,12 @@ export function RoomsModal({
                     (detail.rejectedRequests?.length ?? 0) > 0 && (
                       <DeclinedRequestsCard
                         requests={detail.rejectedRequests ?? []}
+                        hasMore={detail.rejectedRequestsHasMore}
                         collapsed={declinedRequestsCollapsed}
                         busyAction={busyJoinRequestAction}
                         onToggle={() =>
                           setDeclinedRequestsCollapsed((prev) => !prev)
                         }
-                        onAccept={async (req) => {
-                          const roomId = detail.room.id;
-                          setLocalError(null);
-                          setStatusMessage(null);
-                          setBusyJoinRequestAction({
-                            userId: req.user.id,
-                            action: 'accept',
-                          });
-                          detailMutationSeqRef.current += 1;
-                          try {
-                            await onReviewJoinRequest(roomId, req.user.id, 'accept');
-                            await loadRoomDetail(roomId, true, { force: true });
-                            setStatusMessage(
-                              `${req.user.displayName} joined ${detail.room.name}.`
-                            );
-                          } catch (err) {
-                            setLocalError(
-                              err instanceof Error ? err.message : 'Failed to accept.'
-                            );
-                          } finally {
-                            setBusyJoinRequestAction((cur) =>
-                              cur?.userId === req.user.id ? null : cur
-                            );
-                          }
-                        }}
                         onAllowReRequest={async (req) => {
                           const roomId = detail.room.id;
                           const prevDetail = detailRef.current;
@@ -2660,6 +2655,46 @@ export function RoomsModal({
                               err instanceof Error
                                 ? err.message
                                 : 'Failed to allow re-request.'
+                            );
+                          } finally {
+                            setBusyJoinRequestAction((cur) =>
+                              cur?.userId === req.user.id ? null : cur
+                            );
+                          }
+                        }}
+                        onDismiss={async (req) => {
+                          const roomId = detail.room.id;
+                          const prevDetail = detailRef.current;
+                          setLocalError(null);
+                          setStatusMessage(null);
+                          setBusyJoinRequestAction({
+                            userId: req.user.id,
+                            action: 'dismiss',
+                          });
+                          detailMutationSeqRef.current += 1;
+                          setDetail((prev) =>
+                            prev && prev.room.id === roomId
+                              ? {
+                                  ...prev,
+                                  rejectedRequests: (prev.rejectedRequests ?? []).filter(
+                                    (jr) => jr.user.id !== req.user.id
+                                  ),
+                                }
+                              : prev
+                          );
+                          try {
+                            await onReviewJoinRequest(roomId, req.user.id, 'dismiss');
+                            setStatusMessage(
+                              `${req.user.displayName} was dismissed and remains blocked.`
+                            );
+                          } catch (err) {
+                            if (selectedRoomIdRef.current === roomId && prevDetail) {
+                              setDetail(prevDetail);
+                            }
+                            setLocalError(
+                              err instanceof Error
+                                ? err.message
+                                : 'Failed to dismiss.'
                             );
                           } finally {
                             setBusyJoinRequestAction((cur) =>

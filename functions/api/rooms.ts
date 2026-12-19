@@ -77,6 +77,7 @@ const MAX_ROOM_BODY_BYTES = 64 * 1024;
 const MAX_INHERITANCES_PER_ROOM = 200;
 const MAX_RESOLVE_OPERATIONS = 200;
 const MAX_ROOMS_PER_USER = 50;
+const MAX_REJECTED_REQUESTS = 100;
 
 interface RoomRow {
   id: string;
@@ -749,7 +750,7 @@ async function handleJoinRoom(
       200
     );
   }
-  if (existing?.status === 'rejected') {
+  if (existing?.status === 'rejected' || existing?.status === 'blocked') {
     return jsonResponse(
       { error: 'Your request to join this room was declined.' },
       403
@@ -880,10 +881,14 @@ async function handleGetInvitePreview(
   let membershipStatus: 'none' | RoomMemberStatus = 'none';
   if (
     membershipRow?.status === 'accepted' ||
-    membershipRow?.status === 'pending' ||
-    membershipRow?.status === 'rejected'
+    membershipRow?.status === 'pending'
   ) {
     membershipStatus = membershipRow.status;
+  } else if (
+    membershipRow?.status === 'rejected' ||
+    membershipRow?.status === 'blocked'
+  ) {
+    membershipStatus = 'rejected';
   }
 
   const preview: RoomInvitePreview = {
@@ -964,34 +969,58 @@ async function handleGetRoomDetail(
   const { room, membership } = access;
   const isCreator = room.creator_id === user.id;
 
-  const [memberRows, prefRows, inheritanceRows, statusInheritanceRows] =
-    await Promise.all([
-      queryAll<RoomMemberJoinedUserRow>(
-        db
-          .prepare(
-            `SELECT m.user_id, m.role, m.status, m.onboarding_completed, m.joined_at, m.accepted_at,
-                    u.username, u.display_name, a.updated_at AS avatar_updated_at,
-                    CASE
-                      WHEN m.status = 'accepted' AND att.payload IS NOT NULL AND json_valid(att.payload) AND json_type(att.payload, '$.subjects') = 'array'
-                      THEN json_extract(att.payload, '$.subjects')
-                      ELSE NULL
-                    END AS subjects_json,
-                    CASE
-                      WHEN m.status = 'accepted' AND att.payload IS NOT NULL AND json_valid(att.payload) AND json_type(att.payload, '$.statuses') = 'array'
-                      THEN json_extract(att.payload, '$.statuses')
-                      ELSE NULL
-                    END AS statuses_json
-             FROM room_members m
-             JOIN users u ON u.id = m.user_id
-             LEFT JOIN user_avatars a ON a.user_id = u.id
-             LEFT JOIN user_attendance att ON att.user_id = u.id
-             WHERE m.room_id = ?
-               AND (m.status = 'accepted' OR (? = 1 AND m.status IN ('pending', 'rejected')))
-             ORDER BY CASE WHEN m.role = 'creator' THEN 0 ELSE 1 END, m.joined_at ASC`
-          )
-          .bind(roomId, isCreator ? 1 : 0)
-      ),
-      queryAll<RoomPreferenceRow>(
+  const [
+    memberRows,
+    rejectedRows,
+    prefRows,
+    inheritanceRows,
+    statusInheritanceRows,
+  ] = await Promise.all([
+    queryAll<RoomMemberJoinedUserRow>(
+      db
+        .prepare(
+          `SELECT m.user_id, m.role, m.status, m.onboarding_completed, m.joined_at, m.accepted_at,
+                  u.username, u.display_name, a.updated_at AS avatar_updated_at,
+                  CASE
+                    WHEN m.status = 'accepted' AND att.payload IS NOT NULL AND json_valid(att.payload) AND json_type(att.payload, '$.subjects') = 'array'
+                    THEN json_extract(att.payload, '$.subjects')
+                    ELSE NULL
+                  END AS subjects_json,
+                  CASE
+                    WHEN m.status = 'accepted' AND att.payload IS NOT NULL AND json_valid(att.payload) AND json_type(att.payload, '$.statuses') = 'array'
+                    THEN json_extract(att.payload, '$.statuses')
+                    ELSE NULL
+                  END AS statuses_json
+           FROM room_members m
+           JOIN users u ON u.id = m.user_id
+           LEFT JOIN user_avatars a ON a.user_id = u.id
+           LEFT JOIN user_attendance att ON att.user_id = u.id
+           WHERE m.room_id = ?
+             AND (m.status = 'accepted' OR (? = 1 AND m.status = 'pending'))
+           ORDER BY CASE WHEN m.role = 'creator' THEN 0 ELSE 1 END, m.joined_at ASC`
+        )
+        .bind(roomId, isCreator ? 1 : 0)
+    ),
+    isCreator
+      ? queryAll<{
+          user_id: string;
+          joined_at: string;
+          username: string;
+          display_name: string;
+        }>(
+          db
+            .prepare(
+              `SELECT m.user_id, m.joined_at, u.username, u.display_name
+               FROM room_members m
+               JOIN users u ON u.id = m.user_id
+               WHERE m.room_id = ? AND m.status = 'rejected'
+               ORDER BY m.joined_at DESC
+               LIMIT ?`
+            )
+            .bind(roomId, MAX_REJECTED_REQUESTS + 1)
+        )
+      : Promise.resolve([]),
+    queryAll<RoomPreferenceRow>(
         db
           .prepare(
             `SELECT room_id, viewer_user_id, target_user_id, is_muted, is_trusted, trust_pattern_json, sessions_since_ms, updated_at
@@ -1087,10 +1116,20 @@ async function handleGetRoomDetail(
         user: profile,
         requestedAt: m.joined_at,
       });
-    } else if (m.status === 'rejected' && isCreator) {
+    }
+  }
+
+  const rejectedRequestsHasMore = isCreator && rejectedRows.length > MAX_REJECTED_REQUESTS;
+  if (isCreator) {
+    for (const r of rejectedRows.slice(0, MAX_REJECTED_REQUESTS)) {
       rejectedRequests.push({
-        user: profile,
-        requestedAt: m.joined_at,
+        user: {
+          id: r.user_id,
+          username: r.username,
+          displayName: r.display_name || r.username,
+          avatarUrl: null,
+        },
+        requestedAt: r.joined_at,
       });
     }
   }
@@ -1126,6 +1165,7 @@ async function handleGetRoomDetail(
     members,
     joinRequests,
     rejectedRequests,
+    ...(rejectedRequestsHasMore ? { rejectedRequestsHasMore: true } : {}),
     inheritances,
     statusInheritances: visibleStatusInheritances,
   };
@@ -1166,38 +1206,30 @@ async function handleReviewJoinRequest(
     return jsonResponse({ error: 'Request body too large.' }, 413);
   }
   const action = bodyRes.data?.action;
-  if (action !== 'accept' && action !== 'reject') {
-    return jsonResponse({ error: 'Action must be "accept" or "reject".' }, 400);
+  if (action !== 'accept' && action !== 'reject' && action !== 'dismiss') {
+    return jsonResponse(
+      { error: 'Action must be "accept", "reject", or "dismiss".' },
+      400
+    );
   }
 
   const nowIso = new Date().toISOString();
   if (action === 'accept') {
-    if (!targetRow || (targetRow.status !== 'pending' && targetRow.status !== 'rejected')) {
-      return jsonResponse({ error: 'Join request not found.' }, 404);
-    }
-
-    const previousStatus: 'pending' | 'rejected' = targetRow.status;
-    if (
-      previousStatus === 'rejected' &&
-      (await countUserRooms(db, targetUserId)) >= MAX_ROOMS_PER_USER
-    ) {
-      return jsonResponse(
-        { error: `This user has reached the maximum of ${MAX_ROOMS_PER_USER} rooms.` },
-        409
-      );
+    if (!targetRow || targetRow.status !== 'pending') {
+      return jsonResponse({ error: 'Pending join request not found.' }, 404);
     }
 
     const updateRes = (await db
       .prepare(
         `UPDATE room_members
          SET status = 'accepted', accepted_at = ?, onboarding_completed = 0
-         WHERE room_id = ? AND user_id = ? AND status = ?`
+         WHERE room_id = ? AND user_id = ? AND status = 'pending'`
       )
-      .bind(nowIso, roomId, targetUserId, previousStatus)
+      .bind(nowIso, roomId, targetUserId)
       .run()) as D1RunResultLike | undefined;
 
     if (updateRes?.meta?.changes === 0) {
-      return jsonResponse({ error: 'Join request not found.' }, 404);
+      return jsonResponse({ error: 'Pending join request not found.' }, 404);
     }
 
     schedulePush(
@@ -1211,7 +1243,28 @@ async function handleReviewJoinRequest(
       waitUntil
     );
 
-    return jsonResponse({ ok: true, action, previousStatus });
+    return jsonResponse({ ok: true, action, previousStatus: 'pending' });
+  }
+
+  if (action === 'dismiss') {
+    if (!targetRow || targetRow.status !== 'rejected') {
+      return jsonResponse({ error: 'Declined join request not found.' }, 404);
+    }
+
+    const updateRes = (await db
+      .prepare(
+        `UPDATE room_members
+         SET status = 'blocked', accepted_at = NULL
+         WHERE room_id = ? AND user_id = ? AND status = 'rejected'`
+      )
+      .bind(roomId, targetUserId)
+      .run()) as D1RunResultLike | undefined;
+
+    if (updateRes?.meta?.changes === 0) {
+      return jsonResponse({ error: 'Declined join request not found.' }, 404);
+    }
+
+    return jsonResponse({ ok: true, action, previousStatus: 'rejected' });
   }
 
   if (!targetRow || targetRow.status !== 'pending') {
@@ -1309,32 +1362,66 @@ async function handleRemoveMember(
   if (!targetMember) {
     return jsonResponse({ error: 'Membership not found.' }, 404);
   }
-  if (!isCreator && targetMember.status === 'rejected') {
+  if (!isCreator && (targetMember.status === 'rejected' || targetMember.status === 'blocked')) {
     return jsonResponse(
       { error: 'Rejected join requests cannot be withdrawn.' },
       403
     );
   }
 
-  await runBatch(db, [
+  const expectedStatus = targetMember.status;
+  const statements: D1PreparedStatementLike[] = [
     db
-      .prepare('DELETE FROM room_suggestion_states WHERE room_id = ? AND (viewer_user_id = ? OR source_user_id = ?)')
-      .bind(roomId, targetUserId, targetUserId),
+      .prepare(
+        `DELETE FROM room_suggestion_states
+         WHERE room_id = ? AND (viewer_user_id = ? OR source_user_id = ?)
+           AND EXISTS (SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ? AND status = ?)`
+      )
+      .bind(roomId, targetUserId, targetUserId, roomId, targetUserId, expectedStatus),
     db
-      .prepare('DELETE FROM room_status_inheritances WHERE room_id = ? AND (viewer_user_id = ? OR source_user_id = ?)')
-      .bind(roomId, targetUserId, targetUserId),
+      .prepare(
+        `DELETE FROM room_status_inheritances
+         WHERE room_id = ? AND (viewer_user_id = ? OR source_user_id = ?)
+           AND EXISTS (SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ? AND status = ?)`
+      )
+      .bind(roomId, targetUserId, targetUserId, roomId, targetUserId, expectedStatus),
     db
-      .prepare('DELETE FROM room_subject_inheritances WHERE room_id = ? AND (viewer_user_id = ? OR source_user_id = ?)')
-      .bind(roomId, targetUserId, targetUserId),
+      .prepare(
+        `DELETE FROM room_subject_inheritances
+         WHERE room_id = ? AND (viewer_user_id = ? OR source_user_id = ?)
+           AND EXISTS (SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ? AND status = ?)`
+      )
+      .bind(roomId, targetUserId, targetUserId, roomId, targetUserId, expectedStatus),
     db
-      .prepare('DELETE FROM room_member_preferences WHERE room_id = ? AND (viewer_user_id = ? OR target_user_id = ?)')
-      .bind(roomId, targetUserId, targetUserId),
+      .prepare(
+        `DELETE FROM room_member_preferences
+         WHERE room_id = ? AND (viewer_user_id = ? OR target_user_id = ?)
+           AND EXISTS (SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ? AND status = ?)`
+      )
+      .bind(roomId, targetUserId, targetUserId, roomId, targetUserId, expectedStatus),
     db
-      .prepare('DELETE FROM room_members WHERE room_id = ? AND user_id = ?')
-      .bind(roomId, targetUserId),
-  ]);
+      .prepare('DELETE FROM room_members WHERE room_id = ? AND user_id = ? AND status = ?')
+      .bind(roomId, targetUserId, expectedStatus),
+  ];
 
-  return jsonResponse({ ok: true, removedStatus: targetMember.status });
+  let batchResults: D1RunResultLike[] = [];
+  if (typeof db.batch === 'function') {
+    batchResults = (await db.batch(statements)) as D1RunResultLike[];
+  } else {
+    for (const stmt of statements) {
+      batchResults.push((await stmt.run()) as D1RunResultLike);
+    }
+  }
+
+  const deleteMemberResult = batchResults[batchResults.length - 1];
+  if (deleteMemberResult?.meta?.changes === 0) {
+    return jsonResponse(
+      { error: 'Membership changed before the request completed. Please refresh.' },
+      409
+    );
+  }
+
+  return jsonResponse({ ok: true, removedStatus: expectedStatus });
 }
 
 async function handleDeleteRoom(

@@ -2576,13 +2576,14 @@ async function handleGetAvatar(
       .prepare(
         `SELECT viewer.room_id AS room_id
          FROM room_members viewer
+         JOIN rooms r ON r.id = viewer.room_id
          JOIN room_members target ON target.room_id = viewer.room_id
          WHERE viewer.user_id = ?
            AND viewer.status = 'accepted'
            AND target.user_id = ?
            AND (
              target.status = 'accepted'
-             OR (target.status IN ('pending', 'rejected') AND viewer.role = 'creator')
+             OR (target.status = 'pending' AND r.creator_id = viewer.user_id)
            )
          LIMIT 1`
       )

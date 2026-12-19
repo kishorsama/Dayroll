@@ -68,11 +68,12 @@ function createMockAuthD1(): D1DatabaseLike {
     string,
     { user_id: string; payload: string; updated_at: string }
   >();
+  const rooms = new Map<string, { id: string; creator_id: string }>();
   const roomMembers: Array<{
     room_id: string;
     user_id: string;
     role: 'creator' | 'member';
-    status: 'accepted' | 'pending' | 'rejected';
+    status: 'accepted' | 'pending' | 'rejected' | 'blocked';
   }> = [];
 
   const makeStatement = (
@@ -186,13 +187,13 @@ function createMockAuthD1(): D1DatabaseLike {
         const [viewerUserId, targetUserId] = bound as [string, string];
         for (const viewer of roomMembers) {
           if (viewer.user_id !== viewerUserId || viewer.status !== 'accepted') continue;
+          const room = rooms.get(viewer.room_id);
           const target = roomMembers.find(
             (m) =>
               m.room_id === viewer.room_id &&
               m.user_id === targetUserId &&
               (m.status === 'accepted' ||
-                ((m.status === 'pending' || m.status === 'rejected') &&
-                  viewer.role === 'creator'))
+                (m.status === 'pending' && room?.creator_id === viewer.user_id))
           );
           if (target) {
             return { room_id: viewer.room_id } as unknown as T;
@@ -542,11 +543,14 @@ function createMockAuthD1(): D1DatabaseLike {
     prepare(query: string) {
       return makeStatement(query);
     },
+    seedRoom(roomId: string, creatorId: string) {
+      rooms.set(roomId, { id: roomId, creator_id: creatorId });
+    },
     seedRoomMember(
       roomId: string,
       userId: string,
       role: 'creator' | 'member',
-      status: 'accepted' | 'pending' | 'rejected'
+      status: 'accepted' | 'pending' | 'rejected' | 'blocked'
     ) {
       roomMembers.push({ room_id: roomId, user_id: userId, role, status });
     },
@@ -1953,6 +1957,7 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     expect(forbiddenBeforeJoin.status).toBe(403);
 
     // Room has Bob (creator, accepted), Alice (accepted), and Dave (pending)
+    db.seedRoom('room-1', bobId);
     db.seedRoomMember('room-1', bobId, 'creator', 'accepted');
     db.seedRoomMember('room-1', aliceId, 'member', 'accepted');
     db.seedRoomMember('room-1', daveId, 'member', 'pending');
@@ -1996,15 +2001,36 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     );
     expect(creatorReadsPending.status).toBe(404);
 
-    // Rejected requester remains visible to creator for review, but not to non-creator peers
+    // Declined and blocked requesters are NOT visible to creator or non-creator peers
     db.seedRoomMember('room-1', 'rejected-u', 'member', 'rejected');
+    db.seedRoomMember('room-1', 'blocked-u', 'member', 'blocked');
     const creatorReadsRejected = await handleAuthRequest(
       new Request(`https://example.workers.dev/api/auth/avatar?v=1&userId=rejected-u`, {
         headers: { Cookie: bobCookie },
       }),
       env
     );
-    expect(creatorReadsRejected.status).toBe(404);
+    expect(creatorReadsRejected.status).toBe(403);
+
+    const creatorReadsBlocked = await handleAuthRequest(
+      new Request(`https://example.workers.dev/api/auth/avatar?v=1&userId=blocked-u`, {
+        headers: { Cookie: bobCookie },
+      }),
+      env
+    );
+    expect(creatorReadsBlocked.status).toBe(403);
+
+    // Stale role='creator' without matching rooms.creator_id cannot read pending avatars
+    db.seedRoom('room-2', bobId);
+    db.seedRoomMember('room-2', aliceId, 'creator', 'accepted');
+    db.seedRoomMember('room-2', 'pending-u2', 'member', 'pending');
+    const staleRoleReadsPending = await handleAuthRequest(
+      new Request(`https://example.workers.dev/api/auth/avatar?v=1&userId=pending-u2`, {
+        headers: { Cookie: aliceCookie },
+      }),
+      env
+    );
+    expect(staleRoleReadsPending.status).toBe(403);
 
     const peerReadsPending = await handleAuthRequest(
       new Request(`https://example.workers.dev/api/auth/avatar?v=1&userId=${daveId}`, {
