@@ -27,6 +27,7 @@ import {
   formatVersionDetailLine,
 } from '../utils/appVersion';
 import { handleInternalLinkClick } from '../utils/appRoute';
+import { PushNotificationsControl } from './PushNotificationsControl';
 import { computeEdgeAutoScrollDelta } from '../utils/pointerDrag';
 import { isMobilePlatform, usePwaInstall } from '../utils/pwaInstall';
 import {
@@ -1882,6 +1883,11 @@ export function ManageModal({
                   </div>
                 </div>
               )}
+
+              <PushNotificationsControl
+                isCloudAuthenticated={isCloudAuthenticated}
+                variant="card"
+              />
 
               <div className="p-4 rounded-2xl border border-gcal-borderLight bg-gcal-shell/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div className="flex items-start gap-2.5">

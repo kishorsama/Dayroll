@@ -9,6 +9,7 @@ import {
   clearStoredReferralCode,
   getStoredReferralCode,
 } from '../utils/referral';
+import { unsubscribeCurrentDevicePushBestEffort } from '../utils/pushNotifications';
 
 export type SyncStorageTarget = 'local-file' | 'cloud' | null;
 
@@ -650,6 +651,9 @@ export async function logoutCloudAccount(clearLocal = true): Promise<void> {
 
   await writeQueue.catch(() => {});
 
+  // Unsubscribe this device before revoking the session cookie so the server can delete it too
+  await unsubscribeCurrentDevicePushBestEffort({ notifyServer: true });
+
   try {
     await fetch('/api/auth/logout', {
       method: 'POST',
@@ -659,6 +663,54 @@ export async function logoutCloudAccount(clearLocal = true): Promise<void> {
   } catch {
     // Proceed with local sign-out even if offline
   }
+
+  if (clearLocal) {
+    await clearAllLocalData();
+    setDirty(false);
+    removeStorage(REMOTE_AT_KEY);
+    removeStorage(LAST_USER_ID_KEY);
+    removeStorage(DELETED_LOCAL_KEY);
+  }
+  clearStoredReferralCode();
+
+  emit({
+    status: 'locked',
+    storage: 'cloud',
+    error: null,
+    lastSavedAt: null,
+    remoteUpdatedAt: null,
+    stayOfflineOptOut: hasStayOfflineOptOut(),
+    user: null,
+    googleEnabled: state.googleEnabled,
+  });
+}
+
+export async function logoutAllDevices(clearLocal = true): Promise<void> {
+  const res = await fetch('/api/auth/logout-all', {
+    method: 'POST',
+    cache: 'no-store',
+    credentials: 'same-origin',
+  });
+  const json = await parseJsonSafe<{ ok?: boolean; error?: string }>(res);
+  if (!res.ok || !json?.ok) {
+    throw new Error(json?.error || `Failed to sign out of all devices (HTTP ${res.status}).`);
+  }
+
+  syncEpoch += 1;
+  clearDebounceTimer();
+  activeRefreshAbort?.abort();
+  activeRefreshAbort = null;
+  activeWriteAbort?.abort();
+  activeWriteAbort = null;
+
+  apiAvailable = false;
+  initPromise = null;
+  pendingRemote = null;
+
+  await writeQueue.catch(() => {});
+
+  // Server already revoked every push subscription row for this user
+  await unsubscribeCurrentDevicePushBestEffort({ notifyServer: false });
 
   if (clearLocal) {
     await clearAllLocalData();
@@ -718,6 +770,9 @@ export async function deleteCloudAccount(
   pendingRemote = null;
 
   await writeQueue.catch(() => {});
+
+  // Server already deleted push subscriptions for this user on account deletion
+  await unsubscribeCurrentDevicePushBestEffort({ notifyServer: false });
 
   if (options.clearLocal) {
     await clearAllLocalData();

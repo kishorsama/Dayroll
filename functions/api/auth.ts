@@ -1,3 +1,4 @@
+import { cleanupUserPushSubscriptionsOnAccountDelete } from './notificationsSchema';
 import { cleanupUserRoomsOnAccountDelete, ensureRoomsTables } from './roomsSchema';
 import { cleanupUserSharesOnAccountDelete } from './sharesSchema';
 import {
@@ -32,6 +33,9 @@ export interface CloudEnv {
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   DISCORD_FEEDBACK_WEBHOOK?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
 }
 
 export interface AuthUser {
@@ -1985,6 +1989,7 @@ async function handleDeleteAccount(
   await ensureFeedbackTable(db);
   await cleanupUserRoomsOnAccountDelete(db, userRow.id);
   await cleanupUserSharesOnAccountDelete(db, userRow.id);
+  await cleanupUserPushSubscriptionsOnAccountDelete(db, userRow.id);
 
   const clientIp = getClientIp(request);
   const rateKeysToClearSet = new Set<string>([
@@ -1992,6 +1997,7 @@ async function handleDeleteAccount(
     `regen:u:${userRow.id}`,
     `feedback:u:${userRow.id}`,
     `share_create:u:${userRow.id}`,
+    `push_sub:u:${userRow.id}`,
   ]);
   for (const identifier of [userRow.username, userRow.email]) {
     if (!identifier) continue;
@@ -2651,6 +2657,20 @@ async function dispatchAuthRequest(
 
   await ensureUsersTable(env.DB);
 
+  if (path === '/api/auth/logout-all' && method === 'POST') {
+    const user = await authenticateSession(request, env);
+    if (!user) {
+      return jsonResponse({ error: 'Sign in required.' }, 401);
+    }
+    await ensureUsersTable(env.DB);
+    await env.DB.prepare('DELETE FROM auth_sessions WHERE user_id = ?').bind(user.id).run();
+    await cleanupUserPushSubscriptionsOnAccountDelete(env.DB, user.id);
+    const isHttps = isHttpsRequest(request);
+    const logoutHeaders = new Headers();
+    appendClearSessionCookies(logoutHeaders, isHttps);
+    appendClearAuthEventCookies(logoutHeaders, isHttps);
+    return jsonResponse({ ok: true }, 200, logoutHeaders);
+  }
   if (path === '/api/auth/signup' && method === 'POST') {
     return handleSignup(request, env.DB, secret);
   }

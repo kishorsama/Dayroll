@@ -67,6 +67,7 @@ import {
   parseLocalDate,
   parseTimeToMinutes,
 } from '../utils/time';
+import { PushNotificationsControl } from './PushNotificationsControl';
 import { RoomIconBadge } from './RoomIconBadge';
 import { RoomIconPicker, type RoomIconValue } from './RoomIconPicker';
 import { ShareSetupSection } from './ShareSetupSection';
@@ -2684,6 +2685,13 @@ export function RoomsModal({
                   <Check className="w-4 h-4 text-gcal-green shrink-0" />
                   <span>{statusMessage}</span>
                 </div>
+              )}
+
+              {isCloudReady && (
+                <PushNotificationsControl
+                  isCloudAuthenticated={isCloudReady}
+                  variant="compact"
+                />
               )}
 
               {/* Pending Suggestions from Members' Timelines */}

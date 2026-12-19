@@ -1,5 +1,5 @@
 import { webcrypto } from 'node:crypto';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   createSessionCookieHeader,
   ensureUsersTable,
@@ -8,6 +8,7 @@ import {
 } from './auth';
 import { handleRoomsRequest } from './rooms';
 import { cleanupUserRoomsOnAccountDelete, ensureRoomsTables } from './roomsSchema';
+import * as webPush from './webPush';
 
 beforeAll(() => {
   if (!globalThis.crypto?.subtle) {
@@ -2549,6 +2550,185 @@ describe('Cloudflare D1 /api/rooms handler', () => {
     expect(feedRes.status).toBe(200);
     // Invite lookup ran cleanly past initialization (returns 404 for unknown code, never 500)
     expect(inviteRes.status).toBe(404);
+  });
+
+  it('dispatches push notifications on join request (to creator), accept (to requester), and reject (to requester only)', async () => {
+    const pushSpy = vi
+      .spyOn(webPush, 'sendPushToUser')
+      .mockResolvedValue({ sent: 1, removed: 0 });
+    const pendingTasks: Promise<unknown>[] = [];
+    const waitUntil = (p: Promise<unknown>) => {
+      pendingTasks.push(p);
+    };
+
+    try {
+      const db = createMockRoomsD1();
+      db.seedUser('u1', 'alice', 'Alice');
+      db.seedUser('u2', 'bob', 'Bob');
+      db.seedUser('u3', 'charlie', 'Charlie');
+      await ensureUsersTable(db);
+      await ensureRoomsTables(db);
+      const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+      const cookieAlice = (
+        await createSessionCookieHeader(
+          { id: 'u1', username: 'alice', email: null, displayName: 'Alice' },
+          TEST_SECRET,
+          true,
+          db
+        )
+      ).split(';')[0];
+      const cookieBob = (
+        await createSessionCookieHeader(
+          { id: 'u2', username: 'bob', email: null, displayName: 'Bob' },
+          TEST_SECRET,
+          true,
+          db
+        )
+      ).split(';')[0];
+      const cookieCharlie = (
+        await createSessionCookieHeader(
+          { id: 'u3', username: 'charlie', email: null, displayName: 'Charlie' },
+          TEST_SECRET,
+          true,
+          db
+        )
+      ).split(';')[0];
+
+      const createRes = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: ORIGIN,
+            Cookie: cookieAlice,
+          },
+          body: JSON.stringify({ name: 'CS101' }),
+        }),
+        env,
+        waitUntil
+      );
+      const createBody = (await createRes.json()) as { room: { id: string; code: string } };
+      const roomId = createBody.room.id;
+      const roomCode = createBody.room.code;
+
+      // Bob requests to join -> notifies creator Alice
+      const bobJoin = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/join`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: ORIGIN,
+            Cookie: cookieBob,
+          },
+          body: JSON.stringify({ code: roomCode }),
+        }),
+        env,
+        waitUntil
+      );
+      expect(bobJoin.status).toBe(201);
+      await Promise.all(pendingTasks);
+      expect(pushSpy).toHaveBeenCalledTimes(1);
+      expect(pushSpy).toHaveBeenLastCalledWith(
+        db,
+        env,
+        'u1',
+        expect.objectContaining({
+          type: 'room_join_request',
+          url: `/?room=${encodeURIComponent(roomId)}`,
+        })
+      );
+
+      // Duplicate pending request does NOT send another notification
+      const bobDup = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/join`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: ORIGIN,
+            Cookie: cookieBob,
+          },
+          body: JSON.stringify({ code: roomCode }),
+        }),
+        env,
+        waitUntil
+      );
+      expect(bobDup.status).toBe(200);
+      expect(pushSpy).toHaveBeenCalledTimes(1);
+
+      // Alice accepts Bob -> notifies Bob
+      const acceptRes = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/${roomId}/requests/u2`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: ORIGIN,
+            Cookie: cookieAlice,
+          },
+          body: JSON.stringify({ action: 'accept' }),
+        }),
+        env,
+        waitUntil
+      );
+      expect(acceptRes.status).toBe(200);
+      await Promise.all(pendingTasks);
+      expect(pushSpy).toHaveBeenCalledTimes(2);
+      expect(pushSpy).toHaveBeenLastCalledWith(
+        db,
+        env,
+        'u2',
+        expect.objectContaining({
+          type: 'room_join_accepted',
+          url: `/?room=${encodeURIComponent(roomId)}`,
+        })
+      );
+
+      // Charlie requests to join -> notifies creator Alice (call #3)
+      await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/join`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: ORIGIN,
+            Cookie: cookieCharlie,
+          },
+          body: JSON.stringify({ code: roomCode }),
+        }),
+        env,
+        waitUntil
+      );
+      await Promise.all(pendingTasks);
+      expect(pushSpy).toHaveBeenCalledTimes(3);
+
+      // Alice rejects Charlie -> notifies Charlie ONLY (silent for creator Alice)
+      const rejectRes = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/${roomId}/requests/u3`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: ORIGIN,
+            Cookie: cookieAlice,
+          },
+          body: JSON.stringify({ action: 'reject' }),
+        }),
+        env,
+        waitUntil
+      );
+      expect(rejectRes.status).toBe(200);
+      await Promise.all(pendingTasks);
+      expect(pushSpy).toHaveBeenCalledTimes(4);
+      expect(pushSpy).toHaveBeenLastCalledWith(
+        db,
+        env,
+        'u3',
+        expect.objectContaining({
+          type: 'room_join_rejected',
+          url: '/',
+        })
+      );
+    } finally {
+      pushSpy.mockRestore();
+    }
   });
 });
 

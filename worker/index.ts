@@ -1,6 +1,7 @@
 import { handleAuthRequest, jsonResponse, type CloudEnv } from '../functions/api/auth';
 import { onRequest as onDataRequest } from '../functions/api/data';
 import { handleFeedbackRequest } from '../functions/api/feedback';
+import { handleNotificationsRequest } from '../functions/api/notifications';
 import { handleRoomsRequest } from '../functions/api/rooms';
 import { handleSharesRequest } from '../functions/api/shares';
 import {
@@ -20,14 +21,24 @@ interface CloudSyncEnvAssets {
   ASSETS?: AssetsFetcher;
 }
 
+export interface WorkerExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
 export default {
-  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: WorkerEnv,
+    ctx?: WorkerExecutionContext
+  ): Promise<Response> {
     const httpsRedirectOrBlock = enforceHttpsRequest(request);
     if (httpsRedirectOrBlock) {
       return httpsRedirectOrBlock;
     }
 
     const isHttps = isHttpsUrl(request.url);
+    const waitUntil =
+      ctx && typeof ctx.waitUntil === 'function' ? (p: Promise<unknown>) => ctx.waitUntil(p) : undefined;
     let isApi = false;
 
     try {
@@ -36,6 +47,7 @@ export default {
         url.pathname === '/api/data' ||
         url.pathname === '/api/feedback' ||
         url.pathname.startsWith('/api/auth/') ||
+        url.pathname.startsWith('/api/notifications/') ||
         url.pathname === '/api/rooms' ||
         url.pathname.startsWith('/api/rooms/') ||
         url.pathname === '/api/shares' ||
@@ -66,8 +78,14 @@ export default {
           isHttps,
         });
       }
+      if (url.pathname.startsWith('/api/notifications/')) {
+        return withSecurityHeaders(await handleNotificationsRequest(request, env), {
+          isApi: true,
+          isHttps,
+        });
+      }
       if (url.pathname === '/api/rooms' || url.pathname.startsWith('/api/rooms/')) {
-        return withSecurityHeaders(await handleRoomsRequest(request, env), {
+        return withSecurityHeaders(await handleRoomsRequest(request, env, waitUntil), {
           isApi: true,
           isHttps,
         });
@@ -80,7 +98,9 @@ export default {
       }
       if (env.ASSETS) {
         const isSwScript =
-          url.pathname === '/sw.js' || url.pathname === '/registerSW.js';
+          url.pathname === '/sw.js' ||
+          url.pathname === '/registerSW.js' ||
+          url.pathname === '/push-sw.js';
         return withSecurityHeaders(await env.ASSETS.fetch(request), {
           isApi: false,
           noCache: isSwScript,

@@ -25,6 +25,7 @@ import {
   deleteCloudAccount,
   getRecoveryCodeCount,
   loginCloudAccount,
+  logoutAllDevices,
   logoutCloudAccount,
   refreshFromRemote,
   regenerateRecoveryCodes,
@@ -222,6 +223,7 @@ export function CloudSyncModal({
   const [regenPromptOpen, setRegenPromptOpen] = useState(false);
   const [regenPassword, setRegenPassword] = useState('');
   const [deletePanelOpen, setDeletePanelOpen] = useState(false);
+  const [logoutAllPanelOpen, setLogoutAllPanelOpen] = useState(false);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteConfirmation, setDeleteConfirmation] = useState('');
   const [deleteClearLocal, setDeleteClearLocal] = useState(false);
@@ -268,6 +270,7 @@ export function CloudSyncModal({
       setRegenPromptOpen(false);
       setRegenPassword('');
       setDeletePanelOpen(false);
+      setLogoutAllPanelOpen(false);
       setDeletePassword('');
       setDeleteConfirmation('');
       setDeleteClearLocal(false);
@@ -547,6 +550,23 @@ export function CloudSyncModal({
     }
   };
 
+  const handleLogoutAll = async () => {
+    setLocalError(null);
+    setBusy(true);
+    try {
+      await logoutAllDevices(true);
+      clearPostAuthIntent();
+      setLogoutAllPanelOpen(false);
+      onClose();
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Failed to sign out of all devices.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleDeleteAccountSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError(null);
@@ -571,6 +591,7 @@ export function CloudSyncModal({
       setDeletePassword('');
       setDeleteConfirmation('');
       setDeletePanelOpen(false);
+      setLogoutAllPanelOpen(false);
       setDeletedResult({ clearedLocal: deleteClearLocal });
     } catch (err) {
       setLocalError(
@@ -1323,6 +1344,49 @@ export function CloudSyncModal({
                   <span>Sign out &amp; clear browser data</span>
                 </button>
 
+                {!logoutAllPanelOpen ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setLocalError(null);
+                      setDeletePanelOpen(false);
+                      setLogoutAllPanelOpen(true);
+                    }}
+                    className="w-full h-9 px-4 rounded-full border border-gcal-borderLight bg-gcal-shell/60 hover:bg-gcal-hover text-gcal-textMuted hover:text-gcal-text text-[12.5px] font-medium flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Sign out of all devices</span>
+                  </button>
+                ) : (
+                  <div className="p-3.5 rounded-2xl border border-amber-200 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/30 space-y-2.5">
+                    <div className="text-[12px] text-amber-950 dark:text-amber-100 leading-relaxed">
+                      <strong>Sign out of all devices?</strong> This ends every active
+                      session on all browsers/phones, clears this browser&apos;s local
+                      data, and stops device notifications on all devices.
+                    </div>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setLogoutAllPanelOpen(false)}
+                        className="h-8 px-3.5 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-gcal-text text-[12px] font-medium transition-colors disabled:opacity-60"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleLogoutAll()}
+                        className="h-8 px-3.5 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                      >
+                        {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        <span>Sign out everywhere</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {!deletePanelOpen ? (
                   <div className="flex justify-center">
                     <button
@@ -1330,6 +1394,7 @@ export function CloudSyncModal({
                       disabled={busy}
                       onClick={() => {
                         setLocalError(null);
+                        setLogoutAllPanelOpen(false);
                         setDeletePassword('');
                         setDeleteConfirmation('');
                         setDeletePanelOpen(true);
@@ -1428,6 +1493,7 @@ export function CloudSyncModal({
                           setDeletePassword('');
                           setDeleteConfirmation('');
                           setDeletePanelOpen(false);
+      setLogoutAllPanelOpen(false);
                         }}
                         className="h-9 px-3.5 rounded-full border border-gcal-border bg-gcal-surface hover:bg-gcal-hover text-[12px] font-medium text-gcal-text transition-colors"
                       >

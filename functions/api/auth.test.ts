@@ -2241,4 +2241,120 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     expect(bobAfterDelete?.referred_by_user_id).toBeNull();
     expect(bobAfterDelete?.referred_by_code).toBe(aliceCode);
   });
+
+  it('revokes all sessions and push subscriptions for the user on /api/auth/logout-all', async () => {
+    const pushRows: Array<{ id: string; user_id: string }> = [
+      { id: 'ps1', user_id: '' },
+      { id: 'ps2', user_id: '' },
+    ];
+    const baseDb = createMockAuthD1();
+    const db: D1DatabaseLike = {
+      prepare(query: string) {
+        const stmt = baseDb.prepare(query);
+        if (query.includes('DELETE FROM push_subscriptions WHERE user_id = ?')) {
+          return {
+            bind(uid: unknown) {
+              return {
+                async first<T>() {
+                  return null as T | null;
+                },
+                async run() {
+                  for (let i = pushRows.length - 1; i >= 0; i -= 1) {
+                    if (pushRows[i].user_id === uid) pushRows.splice(i, 1);
+                  }
+                  return { success: true };
+                },
+              };
+            },
+            async first<T>() {
+              return null as T | null;
+            },
+            async run() {
+              return { success: true };
+            },
+          };
+        }
+        return stmt;
+      },
+    };
+    const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+    // Unauthenticated rejected
+    const unauth = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/logout-all', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+      }),
+      env
+    );
+    expect(unauth.status).toBe(401);
+
+    // Sign up Alice and Bob; log Alice in on a second device too
+    const alice1Res = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'alice_all', password: 'password123' }),
+      }),
+      env
+    );
+    const alice1Body = (await alice1Res.json()) as { user: { id: string } };
+    const alice1Cookie = alice1Res.headers.get('set-cookie')!.split(';')[0];
+
+    const alice2Res = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/login', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'alice_all', password: 'password123' }),
+      }),
+      env
+    );
+    const alice2Cookie = alice2Res.headers.get('set-cookie')!.split(';')[0];
+
+    const bobRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/signup', {
+        method: 'POST',
+        headers: SAME_ORIGIN_HEADERS,
+        body: JSON.stringify({ username: 'bob_all', password: 'password123' }),
+      }),
+      env
+    );
+    const bobBody = (await bobRes.json()) as { user: { id: string } };
+    const bobCookie = bobRes.headers.get('set-cookie')!.split(';')[0];
+
+    pushRows[0].user_id = alice1Body.user.id;
+    pushRows[1].user_id = bobBody.user.id;
+
+    // Alice signs out of all devices using device 1
+    const logoutAllRes = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/logout-all', {
+        method: 'POST',
+        headers: { ...SAME_ORIGIN_HEADERS, Cookie: alice1Cookie },
+      }),
+      env
+    );
+    expect(logoutAllRes.status).toBe(200);
+    expect(logoutAllRes.headers.get('set-cookie')).toContain('Max-Age=0');
+
+    // Both Alice sessions are now invalid, while Bob's session remains active
+    for (const c of [alice1Cookie, alice2Cookie]) {
+      const meRes = await handleAuthRequest(
+        new Request('https://example.workers.dev/api/auth/me', {
+          headers: { Cookie: c },
+        }),
+        env
+      );
+      const meBody = (await meRes.json()) as { authenticated: boolean };
+      expect(meBody.authenticated).toBe(false);
+    }
+
+    const bobMe = await handleAuthRequest(
+      new Request('https://example.workers.dev/api/auth/me', {
+        headers: { Cookie: bobCookie },
+      }),
+      env
+    );
+    expect(((await bobMe.json()) as { authenticated: boolean }).authenticated).toBe(true);
+    expect(pushRows).toEqual([{ id: 'ps2', user_id: bobBody.user.id }]);
+  });
 });

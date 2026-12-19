@@ -51,6 +51,7 @@ describe('CloudSyncModal UI', () => {
     expect(html).toContain('Password recovery codes');
     expect(html).toContain('Regenerate');
     expect(html).toContain('Sign out &amp; clear browser data');
+    expect(html).toContain('Sign out of all devices');
     expect(html).toContain('Delete Cloud Account &amp; Data');
   });
 

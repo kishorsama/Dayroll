@@ -56,6 +56,19 @@ import {
   isSameOriginStateChange,
   withSecurityHeaders,
 } from './security';
+import { sendPushToUser } from './webPush';
+
+function schedulePush(
+  promise: Promise<unknown>,
+  waitUntil?: (p: Promise<unknown>) => void
+): void {
+  const guarded = promise.catch((err) => {
+    console.error('[rooms] Push notification failed:', err);
+  });
+  if (typeof waitUntil === 'function') {
+    waitUntil(guarded);
+  }
+}
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_CODE_LENGTH = 8;
@@ -666,7 +679,9 @@ async function handleCreateRoom(
 async function handleJoinRoom(
   request: Request,
   db: D1DatabaseLike,
-  user: AuthUser
+  env: CloudEnv,
+  user: AuthUser,
+  waitUntil?: (promise: Promise<unknown>) => void
 ): Promise<Response> {
   const clientIp = getClientIp(request);
   const rateKeys = buildRateLimitKeys('room_join', clientIp, user.id);
@@ -754,6 +769,18 @@ async function handleJoinRoom(
     )
     .bind(room.id, user.id, nowIso)
     .run();
+
+  const requesterName = (user.displayName || user.username || 'Someone').trim().slice(0, 60);
+  schedulePush(
+    sendPushToUser(db, env, room.creator_id, {
+      type: 'room_join_request',
+      title: `Join request: ${room.name}`,
+      body: `${requesterName} requested to join ${room.name}.`,
+      url: `/?room=${encodeURIComponent(room.id)}`,
+      tag: `room:${room.id}:request:${user.id}`,
+    }),
+    waitUntil
+  );
 
   return jsonResponse(
     {
@@ -1085,9 +1112,11 @@ async function handleGetRoomDetail(
 async function handleReviewJoinRequest(
   request: Request,
   db: D1DatabaseLike,
+  env: CloudEnv,
   roomId: string,
   targetUserId: string,
-  user: AuthUser
+  user: AuthUser,
+  waitUntil?: (promise: Promise<unknown>) => void
 ): Promise<Response> {
   const access = await getAcceptedRoomOrError(db, roomId, user.id);
   if (access instanceof Response) return access;
@@ -1131,6 +1160,17 @@ async function handleReviewJoinRequest(
       )
       .bind(nowIso, roomId, targetUserId)
       .run();
+
+    schedulePush(
+      sendPushToUser(db, env, targetUserId, {
+        type: 'room_join_accepted',
+        title: 'Request accepted',
+        body: `You joined ${access.room.name}.`,
+        url: `/?room=${encodeURIComponent(roomId)}`,
+        tag: `room:${roomId}:accepted`,
+      }),
+      waitUntil
+    );
   } else {
     await db
       .prepare(
@@ -1140,6 +1180,17 @@ async function handleReviewJoinRequest(
       )
       .bind(roomId, targetUserId)
       .run();
+
+    schedulePush(
+      sendPushToUser(db, env, targetUserId, {
+        type: 'room_join_rejected',
+        title: 'Request declined',
+        body: `Your request to join ${access.room.name} was declined.`,
+        url: '/',
+        tag: `room:${roomId}:rejected`,
+      }),
+      waitUntil
+    );
   }
 
   return jsonResponse({ ok: true, action });
@@ -2196,7 +2247,8 @@ async function handleResolveSuggestions(
 
 export async function handleRoomsRequest(
   request: Request,
-  env: CloudEnv
+  env: CloudEnv,
+  waitUntil?: (promise: Promise<unknown>) => void
 ): Promise<Response> {
   const httpsRedirectOrBlock = enforceHttpsRequest(request);
   if (httpsRedirectOrBlock) {
@@ -2290,7 +2342,7 @@ export async function handleRoomsRequest(
     return finish(await handleCreateRoom(request, env.DB, user));
   }
   if (path === '/api/rooms/join' && method === 'POST') {
-    return finish(await handleJoinRoom(request, env.DB, user));
+    return finish(await handleJoinRoom(request, env.DB, env, user, waitUntil));
   }
   if (path === '/api/rooms/feed' && method === 'GET') {
     return finish(await handleGetFeed(env.DB, user));
@@ -2329,7 +2381,17 @@ export async function handleRoomsRequest(
       return finish(jsonResponse({ error: 'Invalid identifier.' }, 400));
     }
     if (subResource === 'requests' && method === 'POST') {
-      return finish(await handleReviewJoinRequest(request, env.DB, roomId, targetUserId, user));
+      return finish(
+        await handleReviewJoinRequest(
+          request,
+          env.DB,
+          env,
+          roomId,
+          targetUserId,
+          user,
+          waitUntil
+        )
+      );
     }
     if (subResource === 'members' && method === 'DELETE') {
       return finish(await handleRemoveMember(env.DB, roomId, targetUserId, user));

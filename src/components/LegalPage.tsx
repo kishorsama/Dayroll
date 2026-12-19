@@ -262,6 +262,15 @@ export function LegalPage({ page }: LegalPageProps) {
                 </li>
                 <li>
                   <strong className="text-gcal-text font-medium">
+                    Device notification subscriptions (optional):
+                  </strong>{' '}
+                  if you enable Rooms &amp; Clubs device notifications on a device (up to
+                  2 devices per account), Dayroll stores your browser push endpoint and
+                  encryption keys (<code>p256dh</code>, <code>auth</code>) so alerts can
+                  be delivered for room join requests, acceptances, and declines.
+                </li>
+                <li>
+                  <strong className="text-gcal-text font-medium">
                     Referral codes &amp; attribution:
                   </strong>{' '}
                   each Cloud Account is assigned a short random referral code for optional
@@ -308,6 +317,17 @@ export function LegalPage({ page }: LegalPageProps) {
                   status labels/categories. When another member subscribes to one of your
                   subjects, your matching session dates, times, points, and optional
                   session notes are shared with them as suggestions.
+                </li>
+                <li>
+                  <strong className="text-gcal-text font-medium">
+                    Browser push notification services:
+                  </strong>{' '}
+                  when you turn on device notifications, encrypted alert payloads (only the
+                  notification title, short message, and room link—never your email or
+                  attendance logs) are delivered via your browser vendor&apos;s push relay
+                  (such as Google FCM, Mozilla, Apple, or Microsoft). Turning off
+                  notifications, signing out, or deleting your account removes the
+                  subscription from Dayroll.
                 </li>
                 <li>
                   <strong className="text-gcal-text font-medium">

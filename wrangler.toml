@@ -20,3 +20,6 @@ database_id = "cea6fd8e-0291-46a7-90d8-2032869ea1e2"
 # - GOOGLE_CLIENT_ID (optional, for Google Sign-In)
 # - GOOGLE_CLIENT_SECRET (optional, for Google Sign-In)
 # - DISCORD_FEEDBACK_WEBHOOK (optional, Discord webhook URL for feedback notifications)
+# - VAPID_PUBLIC_KEY (optional, base64url raw uncompressed P-256 public key for Web Push)
+# - VAPID_PRIVATE_KEY (optional, base64url PKCS#8 or raw 32-byte P-256 private scalar for Web Push)
+# - VAPID_SUBJECT (optional, mailto: or https:// contact URI for Web Push VAPID)

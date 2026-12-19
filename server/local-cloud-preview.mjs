@@ -61,6 +61,7 @@ function createEmptyDbData() {
     room_status_inheritances: [],
     room_suggestion_states: [],
     setup_shares: [],
+    push_subscriptions: [],
   };
 }
 
@@ -446,6 +447,19 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
           (s) => s.viewer_user_id === bound[0]
         ),
       };
+    }
+
+    if (sql.includes('FROM push_subscriptions')) {
+      const userId = bound[0];
+      const rows = state.push_subscriptions
+        .filter((p) => p.user_id === userId)
+        .sort(
+          (a, b) =>
+            String(b.updated_at).localeCompare(String(a.updated_at)) ||
+            String(b.created_at).localeCompare(String(a.created_at)) ||
+            String(b.id).localeCompare(String(a.id))
+        );
+      return { results: rows.map((r) => ({ ...r })) };
     }
 
     return { results: [] };
@@ -840,6 +854,45 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
           payload,
           created_at,
           expires_at,
+        });
+      }
+      return { success: true, mutated: true };
+    }
+
+    if (sql.startsWith('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?')) {
+      const [userId, endpoint] = bound;
+      state.push_subscriptions = state.push_subscriptions.filter(
+        (p) => !(p.user_id === userId && p.endpoint === endpoint)
+      );
+      return { success: true, mutated: true };
+    }
+    if (sql.startsWith('DELETE FROM push_subscriptions WHERE user_id = ?')) {
+      const userId = bound[0];
+      state.push_subscriptions = state.push_subscriptions.filter((p) => p.user_id !== userId);
+      return { success: true, mutated: true };
+    }
+    if (sql.startsWith('DELETE FROM push_subscriptions WHERE id = ?')) {
+      const id = bound[0];
+      state.push_subscriptions = state.push_subscriptions.filter((p) => p.id !== id);
+      return { success: true, mutated: true };
+    }
+    if (sql.startsWith('INSERT INTO push_subscriptions')) {
+      const [id, user_id, endpoint, p256dh, auth, created_at, updated_at] = bound;
+      const existing = state.push_subscriptions.find((p) => p.endpoint === endpoint);
+      if (existing) {
+        existing.user_id = user_id;
+        existing.p256dh = p256dh;
+        existing.auth = auth;
+        existing.updated_at = updated_at;
+      } else {
+        state.push_subscriptions.push({
+          id,
+          user_id,
+          endpoint,
+          p256dh,
+          auth,
+          created_at,
+          updated_at,
         });
       }
       return { success: true, mutated: true };
@@ -1451,6 +1504,9 @@ export async function createLocalCloudPreviewServer(options = {}) {
       process.env.GOOGLE_CLIENT_SECRET ?? devVars.GOOGLE_CLIENT_SECRET,
     DISCORD_FEEDBACK_WEBHOOK:
       process.env.DISCORD_FEEDBACK_WEBHOOK ?? devVars.DISCORD_FEEDBACK_WEBHOOK,
+    VAPID_PUBLIC_KEY: process.env.VAPID_PUBLIC_KEY ?? devVars.VAPID_PUBLIC_KEY,
+    VAPID_PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY ?? devVars.VAPID_PRIVATE_KEY,
+    VAPID_SUBJECT: process.env.VAPID_SUBJECT ?? devVars.VAPID_SUBJECT,
   };
 
   const boundHost = options.host ?? HOST;
