@@ -62,8 +62,8 @@ export function PushNotificationsControl({
     setBusy(true);
     try {
       const result = pushState.subscribed
-        ? await disablePushNotifications()
-        : await enablePushNotifications();
+        ? await disablePushNotifications(pushState)
+        : await enablePushNotifications(pushState);
       setPushState(result.state);
       if (!result.ok) {
         setError(result.error);

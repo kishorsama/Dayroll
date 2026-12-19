@@ -144,8 +144,73 @@ export async function getDevicePushState(): Promise<DevicePushState> {
   return base;
 }
 
-export async function enablePushNotifications(): Promise<PushToggleResult> {
-  const current = await getDevicePushState();
+const PUSH_SUBSCRIBE_TIMEOUT_MS = 10_000;
+
+function isBraveBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const nav = navigator as Navigator & { brave?: unknown };
+  return (
+    Boolean(nav.brave && typeof nav.brave === 'object') ||
+    /brave/i.test(nav.userAgent || '')
+  );
+}
+
+function describePushSubscribeError(err: unknown): string {
+  const errObj = err && typeof err === 'object' ? (err as { name?: string; message?: string }) : {};
+  const name = typeof errObj.name === 'string' ? errObj.name : '';
+  const message = typeof errObj.message === 'string' ? errObj.message : '';
+
+  if (name === 'TimeoutError') {
+    return isBraveBrowser()
+      ? 'Push registration timed out. In Brave, turn on "Use Google services for push messaging" in brave://settings/privacy and restart Brave.'
+      : 'Registering with the browser push service timed out. Check your connection or browser push settings and try again.';
+  }
+  if (name === 'AbortError' || /push service error/i.test(message)) {
+    return isBraveBrowser()
+      ? 'Push service is disabled or unreachable. In Brave, turn on "Use Google services for push messaging" in brave://settings/privacy and restart Brave.'
+      : 'Push service could not register this device. Check your connection or browser privacy settings.';
+  }
+  if (name === 'NotAllowedError') {
+    return 'Notifications are blocked in your browser settings.';
+  }
+  if (name === 'InvalidAccessError' || name === 'InvalidStateError') {
+    return 'Could not register with the server push key. Reload the page and try again.';
+  }
+  return 'Could not register this device for push notifications.';
+}
+
+async function subscribeWithTimeout(
+  pushManager: PushManager,
+  options: PushSubscriptionOptionsInit,
+  timeoutMs = PUSH_SUBSCRIBE_TIMEOUT_MS
+): Promise<PushSubscription> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      pushManager.subscribe(options),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const timeoutErr = new Error('Push subscription timed out.');
+          timeoutErr.name = 'TimeoutError';
+          reject(timeoutErr);
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+export async function enablePushNotifications(
+  preloadedState?: DevicePushState,
+  options?: { subscribeTimeoutMs?: number }
+): Promise<PushToggleResult> {
+  const current =
+    preloadedState && preloadedState.serverEnabled && preloadedState.publicKey
+      ? preloadedState
+      : await getDevicePushState();
 
   if (current.iosInstallRequired) {
     return {
@@ -196,14 +261,18 @@ export async function enablePushNotifications(): Promise<PushToggleResult> {
   let subscription = await reg.pushManager.getSubscription();
   if (!subscription) {
     try {
-      subscription = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: base64UrlToUint8Array(current.publicKey) as BufferSource,
-      });
-    } catch {
+      subscription = await subscribeWithTimeout(
+        reg.pushManager,
+        {
+          userVisibleOnly: true,
+          applicationServerKey: base64UrlToUint8Array(current.publicKey) as BufferSource,
+        },
+        options?.subscribeTimeoutMs ?? PUSH_SUBSCRIBE_TIMEOUT_MS
+      );
+    } catch (err) {
       return {
         ok: false,
-        error: 'Could not register this device for push notifications.',
+        error: describePushSubscribeError(err),
         state: { ...current, permission },
       };
     }
@@ -255,11 +324,16 @@ export async function enablePushNotifications(): Promise<PushToggleResult> {
   };
 }
 
-export async function disablePushNotifications(): Promise<PushToggleResult> {
-  const current = await getDevicePushState();
+export async function disablePushNotifications(
+  preloadedState?: DevicePushState
+): Promise<PushToggleResult> {
+  const current = preloadedState ?? (await getDevicePushState());
   if (!current.supported) {
     return { ok: true, state: { ...current, subscribed: false } };
   }
+
+  let nextCount = Math.max(0, current.subscriptionCount - 1);
+  let nextMaxDevices = current.maxDevices;
 
   try {
     const reg = await navigator.serviceWorker.getRegistration('/');
@@ -273,13 +347,23 @@ export async function disablePushNotifications(): Promise<PushToggleResult> {
           cache: 'no-store',
           credentials: 'same-origin',
         });
+        const json = await parseJsonSafe<{
+          error?: string;
+          subscriptionCount?: number;
+          maxDevices?: number;
+        }>(res);
         if (!res.ok) {
-          const json = await parseJsonSafe<{ error?: string }>(res);
           return {
             ok: false,
             error: json?.error || `Could not disable notifications (HTTP ${res.status}).`,
             state: current,
           };
+        }
+        if (typeof json?.subscriptionCount === 'number') {
+          nextCount = json.subscriptionCount;
+        }
+        if (typeof json?.maxDevices === 'number' && json.maxDevices > 0) {
+          nextMaxDevices = json.maxDevices;
         }
       } catch {
         return {
@@ -289,6 +373,8 @@ export async function disablePushNotifications(): Promise<PushToggleResult> {
         };
       }
       await sub.unsubscribe().catch(() => {});
+    } else {
+      nextCount = current.subscriptionCount;
     }
   } catch {
     return {
@@ -298,8 +384,15 @@ export async function disablePushNotifications(): Promise<PushToggleResult> {
     };
   }
 
-  const next = await getDevicePushState();
-  return { ok: true, state: { ...next, subscribed: false } };
+  return {
+    ok: true,
+    state: {
+      ...current,
+      subscribed: false,
+      subscriptionCount: nextCount,
+      maxDevices: nextMaxDevices,
+    },
+  };
 }
 
 /**

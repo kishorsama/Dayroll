@@ -116,5 +116,128 @@ describe('pushNotifications client helper', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(activeSub).toBeNull();
   });
+
+  it('reuses preloaded state without extra status fetches and reports Brave/timeout errors clearly', async () => {
+    const preloaded = {
+      supported: true,
+      iosInstallRequired: false,
+      permission: 'granted' as NotificationPermission,
+      serverEnabled: true,
+      subscribed: false,
+      subscriptionCount: 0,
+      maxDevices: 2,
+      publicKey: 'BA' + 'A'.repeat(85),
+    };
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/notifications/subscribe' && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({ ok: true, subscriptionCount: 1, maxDevices: 2 }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url === '/api/notifications/subscribe' && init?.method === 'DELETE') {
+        return new Response(
+          JSON.stringify({ ok: true, subscriptionCount: 0, maxDevices: 2 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('Notification', {
+      permission: 'granted',
+      requestPermission: vi.fn(async () => 'granted'),
+    });
+
+    const regAbort = {
+      active: {},
+      pushManager: {
+        getSubscription: vi.fn(async () => null),
+        subscribe: vi.fn(async () => {
+          const err = new Error('Registration failed - push service error');
+          err.name = 'AbortError';
+          throw err;
+        }),
+      },
+    };
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 Chrome/120',
+      brave: {},
+      serviceWorker: {
+        getRegistration: vi.fn(async () => regAbort),
+        ready: Promise.resolve(regAbort),
+      },
+    });
+    vi.stubGlobal('window', {
+      PushManager: function PushManager() {},
+      Notification: globalThis.Notification,
+    });
+
+    const braveErr = await enablePushNotifications(preloaded);
+    expect(braveErr.ok).toBe(false);
+    if (!braveErr.ok) {
+      expect(braveErr.error).toContain('Use Google services for push messaging');
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const regHang = {
+      active: {},
+      pushManager: {
+        getSubscription: vi.fn(async () => null),
+        subscribe: vi.fn(() => new Promise(() => {})),
+      },
+    };
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 Chrome/120',
+      serviceWorker: {
+        getRegistration: vi.fn(async () => regHang),
+        ready: Promise.resolve(regHang),
+      },
+    });
+
+    const timeoutErr = await enablePushNotifications(preloaded, {
+      subscribeTimeoutMs: 25,
+    });
+    expect(timeoutErr.ok).toBe(false);
+    if (!timeoutErr.ok) {
+      expect(timeoutErr.error).toContain('timed out');
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Verify disablePushNotifications uses preloaded state + DELETE response count
+    let activeSub: { endpoint: string; unsubscribe: () => Promise<boolean> } | null = {
+      endpoint: 'https://fcm.googleapis.com/fcm/send/dev1',
+      unsubscribe: vi.fn(async () => {
+        activeSub = null;
+        return true;
+      }),
+    };
+    const regOk = {
+      active: {},
+      pushManager: {
+        getSubscription: vi.fn(async () => activeSub),
+      },
+    };
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 Chrome/120',
+      serviceWorker: {
+        getRegistration: vi.fn(async () => regOk),
+        ready: Promise.resolve(regOk),
+      },
+    });
+    const disabled = await disablePushNotifications({
+      ...preloaded,
+      subscribed: true,
+      subscriptionCount: 1,
+    });
+    expect(disabled.ok).toBe(true);
+    expect(disabled.state.subscriptionCount).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/notifications/subscribe',
+      expect.objectContaining({ method: 'DELETE' })
+    );
+  });
 });
 
