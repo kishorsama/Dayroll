@@ -838,7 +838,8 @@ export function CloudSyncModal({
                   <>
                     <a
                       href={appendReferralToGoogleAuthUrl('/api/auth/google')}
-                      onClick={() => {
+                      onClick={(e) => {
+                        e.currentTarget.href = appendReferralToGoogleAuthUrl('/api/auth/google');
                         const nextIntent =
                           initialIntent === 'delete'
                             ? 'delete'

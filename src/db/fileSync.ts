@@ -50,6 +50,8 @@ interface RemoteApiGetResponse {
   authRequired?: boolean;
   googleEnabled?: boolean;
   user?: CloudAuthUser | null;
+  newSignup?: { method: 'google'; referralCode: string | null } | null;
+  clearReferral?: boolean;
   error?: string;
 }
 
@@ -556,6 +558,9 @@ export async function loginCloudAccount(
   password: string
 ): Promise<boolean> {
   const result = await submitAuthEndpoint('/api/auth/login', { username, password });
+  if (result.ok) {
+    clearStoredReferralCode();
+  }
   return result.ok;
 }
 
@@ -651,6 +656,7 @@ export async function logoutCloudAccount(clearLocal = true): Promise<void> {
     removeStorage(LAST_USER_ID_KEY);
     removeStorage(DELETED_LOCAL_KEY);
   }
+  clearStoredReferralCode();
 
   emit({
     status: 'locked',
@@ -711,6 +717,7 @@ export async function deleteCloudAccount(
   }
   removeStorage(REMOTE_AT_KEY);
   removeStorage(LAST_USER_ID_KEY);
+  clearStoredReferralCode();
   writeStorage(STAY_OFFLINE_KEY, '1');
 
   emit({
@@ -914,6 +921,13 @@ export function initFileSync(): Promise<void> {
       const currentUser = json.user ?? null;
       const googleEnabled = Boolean(json.googleEnabled);
       apiAvailable = true;
+
+      if (json.newSignup?.method === 'google') {
+        trackSignUp('google', json.newSignup.referralCode ?? null);
+        clearStoredReferralCode();
+      } else if (json.clearReferral) {
+        clearStoredReferralCode();
+      }
 
       // Prevent leaking a previous user's IndexedDB cache into a newly signed-in account
       if (remoteTarget === 'cloud' && currentUser) {

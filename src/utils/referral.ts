@@ -1,3 +1,5 @@
+import { resolveAppRoute, type AppRoute } from './appRoute';
+
 export const REFERRAL_STORAGE_KEY = 'dayroll_ref_code';
 export const REFERRAL_TRACKED_SESSION_KEY = 'dayroll_ref_tracked';
 
@@ -9,6 +11,14 @@ const REFERRAL_URL_PARAMS = [
   'utm_campaign',
 ] as const;
 
+const CANONICAL_ROUTE_PATHS: Record<AppRoute, string> = {
+  app: '/',
+  privacy: '/privacy',
+  terms: '/terms',
+  invite: '/invite',
+  share: '/share',
+};
+
 export type ShareAppResult = 'shared' | 'copied' | 'cancelled' | 'error';
 
 export interface ReferralArrivalInfo {
@@ -18,6 +28,7 @@ export interface ReferralArrivalInfo {
   utmCampaign: string | null;
   acquisitionType: 'referral' | 'organic';
   pageLocation: string;
+  setUserProperties: boolean;
 }
 
 function readLocalStorage(key: string): string | null {
@@ -78,6 +89,62 @@ function sanitizeParamValue(raw: string | null): string | null {
   if (!raw) return null;
   const cleaned = raw.trim().slice(0, 64).replace(/[^a-zA-Z0-9_.-]/g, '');
   return cleaned || null;
+}
+
+function getCanonicalAnalyticsPath(pathname: string): string {
+  const normalized = pathname.replace(/\/+$/, '') || '/';
+  if (normalized === '/invite' || normalized === '/share') {
+    return normalized;
+  }
+  return CANONICAL_ROUTE_PATHS[resolveAppRoute(normalized)];
+}
+
+/**
+ * Strips invite/share capability codes, arbitrary query parameters, and hash fragments
+ * before any URL is forwarded to third-party analytics.
+ */
+export function sanitizeAnalyticsPageLocation(
+  rawUrl: string | URL,
+  allowedParams?: {
+    ref?: string | null;
+    utmSource?: string | null;
+    utmMedium?: string | null;
+    utmCampaign?: string | null;
+  }
+): string | null {
+  try {
+    const parsed = rawUrl instanceof URL ? rawUrl : new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    const safePath = getCanonicalAnalyticsPath(parsed.pathname);
+    const safe = new URL(safePath, parsed.origin);
+
+    const ref =
+      allowedParams !== undefined
+        ? normalizeReferralCode(allowedParams.ref)
+        : normalizeReferralCode(parsed.searchParams.get('ref'));
+    const utmSource =
+      allowedParams !== undefined
+        ? sanitizeParamValue(allowedParams.utmSource ?? null)
+        : sanitizeParamValue(parsed.searchParams.get('utm_source'));
+    const utmMedium =
+      allowedParams !== undefined
+        ? sanitizeParamValue(allowedParams.utmMedium ?? null)
+        : sanitizeParamValue(parsed.searchParams.get('utm_medium'));
+    const utmCampaign =
+      allowedParams !== undefined
+        ? sanitizeParamValue(allowedParams.utmCampaign ?? null)
+        : sanitizeParamValue(parsed.searchParams.get('utm_campaign'));
+
+    if (ref) safe.searchParams.set('ref', ref);
+    if (utmSource) safe.searchParams.set('utm_source', utmSource);
+    if (utmMedium) safe.searchParams.set('utm_medium', utmMedium);
+    if (utmCampaign) safe.searchParams.set('utm_campaign', utmCampaign);
+    return safe.toString();
+  } catch {
+    return null;
+  }
 }
 
 export function getStoredReferralCode(): string | null {
@@ -146,9 +213,7 @@ export function captureReferralArrival(options?: {
   const utmMedium = sanitizeParamValue(url.searchParams.get('utm_medium'));
   const utmCampaign = sanitizeParamValue(url.searchParams.get('utm_campaign'));
 
-  if (urlRef) {
-    saveReferralCode(urlRef);
-  }
+  const savedRef = urlRef ? saveReferralCode(urlRef) : null;
 
   const hasTrackingParams = REFERRAL_URL_PARAMS.some((key) =>
     url.searchParams.has(key)
@@ -166,7 +231,7 @@ export function captureReferralArrival(options?: {
         }
         if (changed) {
           window.history.replaceState(
-            {},
+            window.history.state ?? {},
             '',
             current.pathname + current.search + current.hash
           );
@@ -190,36 +255,29 @@ export function captureReferralArrival(options?: {
   writeSessionStorage(REFERRAL_TRACKED_SESSION_KEY, '1');
 
   const storedRef = getStoredReferralCode();
+  const effectiveRef = savedRef ?? storedRef;
   const isReferral = Boolean(
     urlRef || utmMedium === 'referral' || utmSource === 'app_share'
   );
+  const reportedRef = isReferral ? effectiveRef : null;
+  const fallbackPath = getCanonicalAnalyticsPath(url.pathname);
+  const pageLocation =
+    sanitizeAnalyticsPageLocation(url, {
+      ref: reportedRef,
+      utmSource,
+      utmMedium,
+      utmCampaign,
+    }) ?? `${url.origin}${fallbackPath}`;
 
   return {
-    referralCode: urlRef ?? storedRef,
+    referralCode: reportedRef,
     utmSource,
     utmMedium,
     utmCampaign,
     acquisitionType: isReferral ? 'referral' : 'organic',
-    pageLocation: url.toString(),
+    pageLocation,
+    setUserProperties: isReferral || !storedRef,
   };
-}
-
-/**
- * Consumes `?auth_new=google` after a brand-new Google OAuth signup and removes it from the URL.
- */
-export function consumeGoogleNewSignupFlag(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    const url = new URL(window.location.href);
-    if (url.searchParams.get('auth_new') !== 'google') {
-      return false;
-    }
-    url.searchParams.delete('auth_new');
-    window.history.replaceState({}, '', url.pathname + url.search + url.hash);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export async function shareApp(

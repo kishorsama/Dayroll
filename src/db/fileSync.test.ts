@@ -283,6 +283,84 @@ describe('multi-user cloud & local file sync client', () => {
     expect(resetResult.remainingRecoveryCodes).toBe(9);
   });
 
+  it('clears stored referral code on login, logout, and server google_signup/clearReferral signals', async () => {
+    let authed = false;
+    let nextDataExtra: Record<string, unknown> = {};
+    const fetchMock = vi.fn((url: string) => {
+      if (url === '/api/auth/login') {
+        authed = true;
+        return Promise.resolve(
+          new Response(JSON.stringify({ user: USER_ALICE }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (url === '/api/auth/logout') {
+        authed = false;
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (!authed) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ authRequired: true, googleEnabled: true }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      const extra = nextDataExtra;
+      nextDataExtra = {};
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            exists: false,
+            storage: 'cloud',
+            user: USER_ALICE,
+            googleEnabled: true,
+            ...extra,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // Password login clears stale referral code on shared devices
+    localStorage.setItem('dayroll_ref_code', 'ALICE123');
+    const mod1 = await import('./fileSync');
+    await mod1.initFileSync();
+    expect(await mod1.loginCloudAccount('alice', 'pass123')).toBe(true);
+    expect(localStorage.getItem('dayroll_ref_code')).toBeNull();
+
+    // Logout also clears stored referral code
+    localStorage.setItem('dayroll_ref_code', 'BOB99999');
+    await mod1.logoutCloudAccount(true);
+    expect(localStorage.getItem('dayroll_ref_code')).toBeNull();
+
+    // Server google_signup event clears stored referral code
+    vi.resetModules();
+    authed = true;
+    nextDataExtra = { newSignup: { method: 'google', referralCode: 'ALICE123' } };
+    localStorage.setItem('dayroll_ref_code', 'ALICE123');
+    const mod2 = await import('./fileSync');
+    await mod2.initFileSync();
+    expect(localStorage.getItem('dayroll_ref_code')).toBeNull();
+
+    // Server clearReferral (existing Google login) clears stored referral code
+    vi.resetModules();
+    authed = true;
+    nextDataExtra = { clearReferral: true };
+    localStorage.setItem('dayroll_ref_code', 'CHARLIE1');
+    const mod3 = await import('./fileSync');
+    await mod3.initFileSync();
+    expect(localStorage.getItem('dayroll_ref_code')).toBeNull();
+  });
+
   it('prevents an in-flight refreshFromRemote from leaking data after logoutCloudAccount', async () => {
     let resolvePendingGet!: (res: Response) => void;
     let getCallCount = 0;

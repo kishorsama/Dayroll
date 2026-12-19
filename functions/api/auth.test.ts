@@ -1,6 +1,7 @@
 import { webcrypto } from 'node:crypto';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  consumeAuthEventCookie,
   handleAuthRequest,
   type D1DatabaseLike,
   type D1PreparedStatementLike,
@@ -2061,9 +2062,11 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
     expect(charlieRow?.referred_by_user_id).toBeNull();
     expect(charlieRow?.referred_by_code).toBeNull();
 
-    // Dave signs up via Google OAuth carrying Alice's ref code
+    // Dave signs up via same-origin Google OAuth carrying Alice's ref code
     const gStart = await handleAuthRequest(
-      new Request(`https://example.workers.dev/api/auth/google?ref=${aliceCode}`),
+      new Request(`https://example.workers.dev/api/auth/google?ref=${aliceCode}`, {
+        headers: { 'Sec-Fetch-Site': 'same-origin' },
+      }),
       env
     );
     expect(gStart.status).toBe(302);
@@ -2100,15 +2103,97 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
       env
     );
     expect(gCb.status).toBe(302);
-    expect(gCb.headers.get('location')).toBe(
-      'https://example.workers.dev/?auth_new=google'
-    );
+    expect(gCb.headers.get('location')).toBe('https://example.workers.dev/');
+    const gCbSetCookies =
+      typeof (gCb.headers as { getSetCookie?: () => string[] }).getSetCookie === 'function'
+        ? (gCb.headers as { getSetCookie: () => string[] }).getSetCookie()
+        : (gCb.headers.get('set-cookie') ?? '').split(/,\s*(?=[A-Za-z0-9_-]+=)/);
+    const authEventHeader = gCbSetCookies.find((c) => c.startsWith('__Host-att_auth_event='));
+    expect(authEventHeader).toBeTruthy();
+    expect(authEventHeader).toContain('HttpOnly');
+    expect(authEventHeader).toContain('SameSite=Lax');
+    expect(authEventHeader).toContain('Secure');
+    const authEventCookie = authEventHeader!.split(';')[0];
+
     const daveRow = await db
       .prepare('SELECT id FROM users WHERE google_sub = ?')
       .bind('google-dave-ref')
       .first<MockUserRow>();
     expect(daveRow?.referred_by_user_id).toBe(aliceBody.user.id);
     expect(daveRow?.referred_by_code).toBe(aliceCode);
+
+    // Wrong user cannot consume Dave's signed auth_event cookie, and it still emits clear headers
+    const wrongUserConsume = await consumeAuthEventCookie(
+      new Request('https://example.workers.dev/api/data', {
+        headers: { Cookie: authEventCookie },
+      }),
+      env,
+      aliceBody.user.id
+    );
+    expect(wrongUserConsume.event).toBeNull();
+    expect(wrongUserConsume.clearCookies.length).toBeGreaterThan(0);
+
+    // Dave consumes his own signed auth_event cookie cleanly
+    const daveConsume = await consumeAuthEventCookie(
+      new Request('https://example.workers.dev/api/data', {
+        headers: { Cookie: authEventCookie },
+      }),
+      env,
+      daveRow!.id
+    );
+    expect(daveConsume.event).toEqual({
+      kind: 'google_signup',
+      referralCode: aliceCode,
+    });
+    expect(daveConsume.clearCookies.length).toBeGreaterThan(0);
+
+    // Cross-site direct navigation to /api/auth/google?ref=... ignores ref in signed oauth_state
+    const crossStart = await handleAuthRequest(
+      new Request(`https://example.workers.dev/api/auth/google?ref=${aliceCode}`, {
+        headers: { 'Sec-Fetch-Site': 'cross-site' },
+      }),
+      env
+    );
+    expect(crossStart.status).toBe(302);
+    const crossState = new URL(crossStart.headers.get('location')!).searchParams.get('state')!;
+    const crossStateCookie = crossStart.headers.get('set-cookie')!.split(';')[0];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.includes('oauth2.googleapis.com/token')) {
+          return new Response(JSON.stringify({ access_token: 'tok-eve' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            sub: 'google-eve-cross',
+            email: 'eve.cross@example.com',
+            email_verified: true,
+            name: 'Eve',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      })
+    );
+
+    const crossCb = await handleAuthRequest(
+      new Request(
+        `https://example.workers.dev/api/auth/callback?code=ok&state=${encodeURIComponent(crossState)}`,
+        { headers: { Cookie: crossStateCookie } }
+      ),
+      env
+    );
+    expect(crossCb.status).toBe(302);
+    const eveRow = await db
+      .prepare('SELECT id FROM users WHERE google_sub = ?')
+      .bind('google-eve-cross')
+      .first<MockUserRow>();
+    expect(eveRow?.referred_by_user_id).toBeNull();
+    expect(eveRow?.referred_by_code).toBeNull();
 
     // Deleting Alice nulls referred_by_user_id on Bob while preserving Bob's account and referred_by_code
     const delRes = await handleAuthRequest(

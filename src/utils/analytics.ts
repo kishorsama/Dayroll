@@ -1,3 +1,5 @@
+import { sanitizeAnalyticsPageLocation } from './referral';
+
 const GA_ID_PATTERN = /^(G|GTM)-[A-Z0-9]+$/i;
 
 declare global {
@@ -55,7 +57,15 @@ export function initAnalytics(overrideId?: string | null): boolean {
 
   window.gtag('js', new Date());
   if (kind === 'ga4') {
-    window.gtag('config', tagId, { send_page_view: false });
+    const configParams: Record<string, unknown> = { send_page_view: false };
+    const safeLocation =
+      typeof window.location?.href === 'string'
+        ? sanitizeAnalyticsPageLocation(window.location.href)
+        : null;
+    if (safeLocation) {
+      configParams.page_location = safeLocation;
+    }
+    window.gtag('config', tagId, configParams);
   }
 
   const scriptPath = kind === 'gtm' ? 'gtm.js' : 'gtag/js';
@@ -77,10 +87,20 @@ export function trackPageView(pagePath: string, pageTitle?: string): void {
     return;
   }
   if (typeof window.gtag !== 'function') return;
-  window.gtag('event', 'page_view', {
+  const eventParams: Record<string, string> = {
     page_path: pagePath,
     page_title: pageTitle ?? (typeof document !== 'undefined' ? document.title : ''),
-  });
+  };
+  if (typeof window.location?.origin === 'string' && window.location.origin) {
+    const safeLocation = sanitizeAnalyticsPageLocation(
+      `${window.location.origin}${pagePath}`,
+      {}
+    );
+    if (safeLocation) {
+      eventParams.page_location = safeLocation;
+    }
+  }
+  window.gtag('event', 'page_view', eventParams);
 }
 
 export interface AcquisitionEventPayload {
@@ -90,6 +110,7 @@ export interface AcquisitionEventPayload {
   utmMedium?: string | null;
   utmCampaign?: string | null;
   pageLocation?: string;
+  setUserProperties?: boolean;
 }
 
 /**
@@ -108,13 +129,20 @@ export function trackAcquisition(payload: AcquisitionEventPayload): void {
   if (payload.utmSource) params.campaign_source = payload.utmSource;
   if (payload.utmMedium) params.campaign_medium = payload.utmMedium;
   if (payload.utmCampaign) params.campaign_name = payload.utmCampaign;
-  if (payload.pageLocation) params.page_location = payload.pageLocation;
+  if (payload.pageLocation) {
+    const safeLocation = sanitizeAnalyticsPageLocation(payload.pageLocation);
+    if (safeLocation) {
+      params.page_location = safeLocation;
+    }
+  }
 
   if (initializedTagKind === 'ga4' && typeof window.gtag === 'function') {
-    window.gtag('set', 'user_properties', {
-      acquisition_type: payload.acquisitionType,
-      referral_code: refCode,
-    });
+    if (payload.setUserProperties !== false) {
+      window.gtag('set', 'user_properties', {
+        acquisition_type: payload.acquisitionType,
+        referral_code: refCode,
+      });
+    }
     window.gtag('event', 'app_acquisition', params);
   } else if (initializedTagKind === 'gtm' && Array.isArray(window.dataLayer)) {
     window.dataLayer.push({

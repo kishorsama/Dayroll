@@ -140,6 +140,7 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
         email: user.email,
         display_name: user.display_name,
         password_hash: user.password_hash,
+        referral_code: user.referral_code ?? null,
         avatar_updated_at: avatar?.updated_at ?? null,
         expires_at: sess.expires_at,
       };
@@ -168,6 +169,11 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
       if (sql.includes('WHERE username = ? OR email = ?')) {
         const match = findUserByIdentifier(bound[0], bound[1]);
         return match ? { ...match } : null;
+      }
+      if (sql.includes('WHERE referral_code = ?')) {
+        const code = String(bound[0] ?? '');
+        const match = state.users.find((u) => u.referral_code === code);
+        return match ? { id: match.id, referral_code: match.referral_code } : null;
       }
       if (sql.includes('WHERE google_sub = ?')) {
         return state.users.find((u) => u.google_sub === bound[0]) ?? null;
@@ -448,7 +454,11 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
   const applyMutation = (rawSql, bound) => {
     const sql = normalizeSql(rawSql);
 
-    if (sql.startsWith('CREATE TABLE') || sql.startsWith('CREATE INDEX')) {
+    if (
+      sql.startsWith('CREATE TABLE') ||
+      sql.startsWith('CREATE INDEX') ||
+      sql.startsWith('CREATE UNIQUE INDEX')
+    ) {
       return { success: true, mutated: false };
     }
 
@@ -516,7 +526,48 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
     }
 
     if (sql.startsWith('INSERT INTO users')) {
-      if (sql.includes('NULL, ?, ?, ?')) {
+      if (sql.includes('NULL, ?, ?, ?, ?, ?, ?, ?')) {
+        const [
+          id,
+          username,
+          email,
+          display_name,
+          password_hash,
+          created_at,
+          referral_code,
+          referred_by_user_id,
+          referred_by_code,
+          referred_at,
+        ] = bound;
+        if (
+          state.users.some(
+            (u) =>
+              u.username === username ||
+              (email !== null && u.email === email) ||
+              (referral_code !== null && u.referral_code === referral_code)
+          )
+        ) {
+          const errCode = state.users.some(
+            (u) => referral_code !== null && u.referral_code === referral_code
+          )
+            ? 'users.referral_code'
+            : 'users';
+          throw new Error(`UNIQUE constraint failed: ${errCode}`);
+        }
+        state.users.push({
+          id,
+          username,
+          email,
+          google_sub: null,
+          display_name,
+          password_hash,
+          created_at,
+          referral_code: referral_code ?? null,
+          referred_by_user_id: referred_by_user_id ?? null,
+          referred_by_code: referred_by_code ?? null,
+          referred_at: referred_at ?? null,
+        });
+      } else if (sql.includes('NULL, ?, ?, ?')) {
         const [id, username, email, display_name, password_hash, created_at] = bound;
         if (
           state.users.some(
@@ -533,18 +584,39 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
           display_name,
           password_hash,
           created_at,
+          referral_code: null,
+          referred_by_user_id: null,
+          referred_by_code: null,
+          referred_at: null,
         });
       } else {
-        const [id, username, email, google_sub, display_name, created_at] = bound;
+        const [
+          id,
+          username,
+          email,
+          google_sub,
+          display_name,
+          created_at,
+          referral_code,
+          referred_by_user_id,
+          referred_by_code,
+          referred_at,
+        ] = bound;
         if (
           state.users.some(
             (u) =>
               u.username === username ||
               (email !== null && u.email === email) ||
-              (google_sub !== null && u.google_sub === google_sub)
+              (google_sub !== null && u.google_sub === google_sub) ||
+              (referral_code !== null && u.referral_code === referral_code)
           )
         ) {
-          throw new Error('UNIQUE constraint failed: users');
+          const errCode = state.users.some(
+            (u) => referral_code !== null && u.referral_code === referral_code
+          )
+            ? 'users.referral_code'
+            : 'users';
+          throw new Error(`UNIQUE constraint failed: ${errCode}`);
         }
         state.users.push({
           id,
@@ -554,9 +626,42 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
           display_name,
           password_hash: null,
           created_at,
+          referral_code: referral_code ?? null,
+          referred_by_user_id: referred_by_user_id ?? null,
+          referred_by_code: referred_by_code ?? null,
+          referred_at: referred_at ?? null,
         });
       }
       return { success: true, mutated: true };
+    }
+    if (
+      sql.startsWith('UPDATE users SET referral_code = ? WHERE id = ? AND referral_code IS NULL')
+    ) {
+      const [code, targetId] = bound;
+      if (state.users.some((row) => row.id !== targetId && row.referral_code === code)) {
+        throw new Error('UNIQUE constraint failed: users.referral_code');
+      }
+      const u = state.users.find((row) => row.id === targetId);
+      if (!u || (u.referral_code !== null && u.referral_code !== undefined)) {
+        return { success: true, meta: { changes: 0 }, mutated: false };
+      }
+      u.referral_code = code;
+      return { success: true, meta: { changes: 1 }, mutated: true };
+    }
+    if (
+      sql.startsWith(
+        'UPDATE users SET referred_by_user_id = NULL WHERE referred_by_user_id = ?'
+      )
+    ) {
+      const targetId = bound[0];
+      let changes = 0;
+      for (const row of state.users) {
+        if (row.referred_by_user_id === targetId) {
+          row.referred_by_user_id = null;
+          changes += 1;
+        }
+      }
+      return { success: true, meta: { changes }, mutated: changes > 0 };
     }
     if (sql.startsWith('UPDATE users SET password_hash = ? WHERE id = ?')) {
       const u = state.users.find((row) => row.id === bound[1]);

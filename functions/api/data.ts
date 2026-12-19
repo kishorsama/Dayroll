@@ -1,6 +1,7 @@
 import { sanitizeBackupPayload } from '../../shared/backupPayload.mjs';
 import {
   authenticateSession,
+  consumeAuthEventCookie,
   ensureAttendanceTable,
   getSigningSecret,
   isGoogleConfigured,
@@ -34,10 +35,28 @@ interface AttendanceStoreRow {
 const MAX_CLOUD_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2 MB per user snapshot
 
 async function handleGet(
+  request: Request,
+  env: CloudEnv,
   db: D1DatabaseLike,
   user: AuthUser,
   googleEnabled: boolean
 ): Promise<Response> {
+  const { event: authEvent, clearCookies } = await consumeAuthEventCookie(
+    request,
+    env,
+    user.id
+  );
+  const extraHeaders = new Headers();
+  for (const cookie of clearCookies) {
+    extraHeaders.append('Set-Cookie', cookie);
+  }
+  const authEventFields =
+    authEvent?.kind === 'google_signup'
+      ? { newSignup: { method: 'google' as const, referralCode: authEvent.referralCode } }
+      : authEvent?.kind === 'google_login'
+        ? { clearReferral: true }
+        : {};
+
   try {
     const row = await db
       .prepare('SELECT payload, updated_at FROM user_attendance WHERE user_id = ?')
@@ -45,17 +64,23 @@ async function handleGet(
       .first<AttendanceStoreRow>();
 
     if (!row) {
-      return jsonResponse({ exists: false, storage: 'cloud', user, googleEnabled }, 200);
+      return jsonResponse(
+        { exists: false, storage: 'cloud', user, googleEnabled, ...authEventFields },
+        200,
+        extraHeaders
+      );
     }
 
     const sanitized = sanitizeBackupPayload(JSON.parse(row.payload));
     if (!sanitized) {
       return jsonResponse(
         { error: 'Stored cloud attendance data has invalid schema.' },
-        500
+        500,
+        extraHeaders
       );
     }
 
+    extraHeaders.set('ETag', `"${row.updated_at}"`);
     return jsonResponse(
       {
         exists: true,
@@ -64,14 +89,16 @@ async function handleGet(
         data: sanitized,
         user,
         googleEnabled,
+        ...authEventFields,
       },
       200,
-      { ETag: `"${row.updated_at}"` }
+      extraHeaders
     );
   } catch {
     return jsonResponse(
       { error: 'Failed to read cloud attendance data.' },
-      500
+      500,
+      extraHeaders
     );
   }
 }
@@ -247,8 +274,11 @@ export async function onRequest(context: PagesFunctionContext): Promise<Response
     );
   }
 
+  const method = request.method.toUpperCase();
   const googleEnabled = isGoogleConfigured(env);
-  const user = await authenticateSession(request, env);
+  const user = await authenticateSession(request, env, {
+    ensureReferralCode: method === 'GET',
+  });
   if (!user) {
     return finish(
       jsonResponse(
@@ -271,9 +301,8 @@ export async function onRequest(context: PagesFunctionContext): Promise<Response
     );
   }
 
-  const method = request.method.toUpperCase();
   if (method === 'GET') {
-    return finish(await handleGet(env.DB, user, googleEnabled));
+    return finish(await handleGet(request, env, env.DB, user, googleEnabled));
   }
   if (method === 'PUT') {
     return finish(await handlePut(request, env.DB, user));

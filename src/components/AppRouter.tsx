@@ -1,12 +1,7 @@
 import { useEffect, useState } from 'react';
 import App from '../App';
-import { initAnalytics, trackAcquisition, trackPageView, trackSignUp } from '../utils/analytics';
-import {
-  captureReferralArrival,
-  clearStoredReferralCode,
-  consumeGoogleNewSignupFlag,
-  getStoredReferralCode,
-} from '../utils/referral';
+import { initAnalytics, trackAcquisition, trackPageView } from '../utils/analytics';
+import { captureReferralArrival } from '../utils/referral';
 import {
   APP_NAVIGATE_EVENT,
   buildRoomInvitePath,
@@ -52,13 +47,6 @@ export function AppRouter() {
 
   useEffect(() => {
     initAnalytics();
-    const isNewGoogleSignup = consumeGoogleNewSignupFlag();
-    if (isNewGoogleSignup) {
-      const refCode = getStoredReferralCode();
-      trackSignUp('google', refCode);
-      clearStoredReferralCode();
-      return;
-    }
     const arrival = captureReferralArrival();
     if (arrival) {
       trackAcquisition(arrival);

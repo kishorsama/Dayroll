@@ -20,7 +20,7 @@ interface LegalPageProps {
   page: Exclude<AppRoute, 'app'>;
 }
 
-const LAST_UPDATED = 'December 18, 2026';
+const LAST_UPDATED = 'December 19, 2026';
 
 export function LegalPage({ page }: LegalPageProps) {
   const { preference, isDark, setThemePreference, toggleTheme } = useTheme();
@@ -200,6 +200,16 @@ export function LegalPage({ page }: LegalPageProps) {
                   whether you chose to stay offline) are saved in your browser&apos;s
                   local storage.
                 </li>
+                <li>
+                  <strong className="text-gcal-text font-medium">
+                    Referral attribution:
+                  </strong>{' '}
+                  if you open Dayroll via a referral or app-share link, the short referral
+                  code may be temporarily saved in local storage (
+                  <code>dayroll_ref_code</code>) until you sign up, sign in, sign out, or
+                  delete your account, and a per-session flag (
+                  <code>dayroll_ref_tracked</code>) prevents duplicate visit events.
+                </li>
               </ul>
             </section>
 
@@ -250,6 +260,15 @@ export function LegalPage({ page }: LegalPageProps) {
                   you logged in, along with temporary rate-limit checks to protect
                   against repeated failed sign-in, password-reset, or deletion attempts.
                 </li>
+                <li>
+                  <strong className="text-gcal-text font-medium">
+                    Referral codes &amp; attribution:
+                  </strong>{' '}
+                  each Cloud Account is assigned a short random referral code for optional
+                  app-share links. If you create an account after arriving via a referral
+                  link, Dayroll records the referrer&apos;s account ID, referral code, and
+                  signup timestamp for aggregate attribution tracking.
+                </li>
               </ul>
             </section>
 
@@ -270,10 +289,14 @@ export function LegalPage({ page }: LegalPageProps) {
                 </li>
                 <li>
                   <strong className="text-gcal-text font-medium">Google Analytics:</strong>{' '}
-                  Dayroll uses Google Analytics (GA4) to count visitors, active users, and
-                  basic page views and device/region summaries. Google Analytics uses
-                  cookies and receives standard technical visit information — never your
-                  subjects, attendance logs, notes, or account passwords.
+                  Dayroll uses Google Analytics (GA4) to count visitors, active users,
+                  basic page views, device/region summaries, and aggregate acquisition
+                  events (including organic vs. referral source, UTM tags, and any
+                  referrer&apos;s short referral code as an event parameter and user
+                  property). Google Analytics uses cookies and receives sanitized visit
+                  URLs (with room invite codes, share codes, and unrelated query/hash
+                  values stripped) — never your subjects, attendance logs, notes, or
+                  account passwords.
                 </li>
                 <li>
                   <strong className="text-gcal-text font-medium">
@@ -335,6 +358,18 @@ export function LegalPage({ page }: LegalPageProps) {
                 profile photo, recovery codes, and active sessions. You can also choose
                 whether to erase or keep your offline copy on this browser, and export a
                 JSON or CSV backup beforehand via <em>Backup &amp; Restore</em>.
+              </p>
+
+              <p className="text-[13px] text-gcal-textMuted leading-relaxed">
+                <strong className="text-gcal-text font-medium">
+                  Referral attribution retention:
+                </strong>{' '}
+                when a referrer deletes their account, the link to their account ID on
+                referred accounts is permanently cleared (
+                <code>referred_by_user_id</code> is set to null). The historical short
+                referral code (<code>referred_by_code</code>) is retained on referred
+                accounts solely for aggregate referral attribution and cannot be traced
+                back to the deleted account record in Dayroll.
               </p>
 
               <div className="flex flex-wrap items-center gap-2.5 pt-1">

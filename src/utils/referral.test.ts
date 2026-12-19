@@ -4,11 +4,11 @@ import {
   buildAppShareUrl,
   captureReferralArrival,
   clearStoredReferralCode,
-  consumeGoogleNewSignupFlag,
   getStoredReferralCode,
   normalizeReferralCode,
   REFERRAL_STORAGE_KEY,
   REFERRAL_TRACKED_SESSION_KEY,
+  sanitizeAnalyticsPageLocation,
   saveReferralCode,
   shareApp,
 } from './referral';
@@ -100,7 +100,8 @@ describe('referral helpers', () => {
       utmCampaign: null,
       acquisitionType: 'referral',
       pageLocation:
-        'https://dayroll.app/?ref=k7m9p2qx&utm_source=app_share&utm_medium=referral',
+        'https://dayroll.app/?ref=K7M9P2QX&utm_source=app_share&utm_medium=referral',
+      setUserProperties: true,
     });
     expect(localStorage.getItem(REFERRAL_STORAGE_KEY)).toBe('K7M9P2QX');
     expect(sessionStorage.getItem(REFERRAL_TRACKED_SESSION_KEY)).toBe('1');
@@ -108,6 +109,73 @@ describe('referral helpers', () => {
 
     // Second call in same session is skipped
     expect(captureReferralArrival({ deferUrlCleanupMs: 0 })).toBeNull();
+  });
+
+  it('sanitizes invite/share capability codes, arbitrary query params, and hashes from pageLocation', () => {
+    expect(
+      sanitizeAnalyticsPageLocation(
+        'https://dayroll.app/share/ABCD-1234?room=secret&token=xyz#frag'
+      )
+    ).toBe('https://dayroll.app/share');
+    expect(
+      sanitizeAnalyticsPageLocation(
+        'https://dayroll.app/invite/WXYZ-9876?ref=k7m9p2qx&auth_error=bad#top'
+      )
+    ).toBe('https://dayroll.app/invite?ref=K7M9P2QX');
+    expect(
+      sanitizeAnalyticsPageLocation(
+        'https://dayroll.app/arbitrary/secret/path?foo=bar'
+      )
+    ).toBe('https://dayroll.app/');
+
+    vi.stubGlobal('window', {
+      location: {
+        href: 'https://dayroll.app/share/ABCD-1234?room=room123&auth_error=denied#frag',
+      },
+      history: { replaceState: vi.fn(), state: { kept: true } },
+      setTimeout: vi.fn(),
+    });
+    const arrival = captureReferralArrival();
+    expect(arrival?.pageLocation).toBe('https://dayroll.app/share');
+  });
+
+  it('keeps first-touch referral code consistent across storage and arrival payload', () => {
+    saveReferralCode('ALICE123');
+    const replaceState = vi.fn();
+    vi.stubGlobal('window', {
+      location: {
+        href: 'https://dayroll.app/?ref=BOB99999&utm_source=app_share&utm_medium=referral',
+      },
+      history: { replaceState, state: { view: 'home' } },
+      setTimeout: (fn: () => void) => {
+        fn();
+        return 1;
+      },
+    });
+
+    const arrival = captureReferralArrival({ deferUrlCleanupMs: 0 });
+    expect(arrival?.referralCode).toBe('ALICE123');
+    expect(arrival?.acquisitionType).toBe('referral');
+    expect(arrival?.setUserProperties).toBe(true);
+    expect(arrival?.pageLocation).toBe(
+      'https://dayroll.app/?ref=ALICE123&utm_source=app_share&utm_medium=referral'
+    );
+    expect(replaceState).toHaveBeenCalledWith({ view: 'home' }, '', '/');
+  });
+
+  it('classifies visits without ref/utm as organic without overwriting stored referrer user property', () => {
+    saveReferralCode('ALICE123');
+    vi.stubGlobal('window', {
+      location: { href: 'https://dayroll.app/' },
+      history: { replaceState: vi.fn() },
+      setTimeout: vi.fn(),
+    });
+
+    const arrival = captureReferralArrival();
+    expect(arrival?.acquisitionType).toBe('organic');
+    expect(arrival?.referralCode).toBeNull();
+    expect(arrival?.setUserProperties).toBe(false);
+    expect(getStoredReferralCode()).toBe('ALICE123');
   });
 
   it('classifies visits without ref/utm as organic', () => {
@@ -120,17 +188,7 @@ describe('referral helpers', () => {
     const arrival = captureReferralArrival();
     expect(arrival?.acquisitionType).toBe('organic');
     expect(arrival?.referralCode).toBeNull();
-  });
-
-  it('consumes auth_new=google flag and strips it from URL', () => {
-    const replaceState = vi.fn();
-    vi.stubGlobal('window', {
-      location: { href: 'https://dayroll.app/?auth_new=google' },
-      history: { replaceState },
-    });
-
-    expect(consumeGoogleNewSignupFlag()).toBe(true);
-    expect(replaceState).toHaveBeenCalledWith({}, '', '/');
+    expect(arrival?.setUserProperties).toBe(true);
   });
 
   it('shares via Web Share API when available and falls back to clipboard', async () => {

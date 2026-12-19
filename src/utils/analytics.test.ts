@@ -195,4 +195,62 @@ describe('Google Tag / GA4 analytics helper', () => {
       },
     ]);
   });
+
+  it('sanitizes page_location in config, page_view, and acquisition events and respects setUserProperties=false', () => {
+    const fakeWindow: {
+      location: { href: string; origin: string };
+      dataLayer?: unknown[];
+      gtag?: (...args: unknown[]) => void;
+    } = {
+      location: {
+        href: 'https://dayroll.app/share/ABCD-1234?room=secret#hash',
+        origin: 'https://dayroll.app',
+      },
+    };
+
+    vi.stubGlobal('window', fakeWindow);
+    vi.stubGlobal('document', {
+      title: 'Shared Setup',
+      querySelector: () => null,
+      createElement: () => ({ async: false, src: '', dataset: {} }),
+      head: { appendChild: vi.fn() },
+    });
+
+    initAnalytics('G-TEST9988');
+    trackPageView('/share', 'Shared Setup');
+    trackAcquisition({
+      acquisitionType: 'organic',
+      referralCode: null,
+      pageLocation: 'https://dayroll.app/invite/ZXCV-1234?token=abc#frag',
+      setUserProperties: false,
+    });
+
+    const calls = fakeWindow.dataLayer!.map((entry) =>
+      Array.from(entry as ArrayLike<unknown>)
+    );
+    expect(calls).toContainEqual([
+      'config',
+      'G-TEST9988',
+      { send_page_view: false, page_location: 'https://dayroll.app/share' },
+    ]);
+    expect(calls).toContainEqual([
+      'event',
+      'page_view',
+      {
+        page_path: '/share',
+        page_title: 'Shared Setup',
+        page_location: 'https://dayroll.app/share',
+      },
+    ]);
+    expect(calls.some((c) => c[0] === 'set' && c[1] === 'user_properties')).toBe(false);
+    expect(calls).toContainEqual([
+      'event',
+      'app_acquisition',
+      {
+        acquisition_type: 'organic',
+        referral_code: 'none',
+        page_location: 'https://dayroll.app/invite',
+      },
+    ]);
+  });
 });

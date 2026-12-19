@@ -44,7 +44,7 @@ export interface AuthUser {
   referralCode?: string | null;
 }
 
-type TokenPurpose = 'session' | 'oauth_state';
+type TokenPurpose = 'session' | 'oauth_state' | 'auth_event';
 
 interface SessionPayload {
   typ?: TokenPurpose;
@@ -59,6 +59,14 @@ interface OAuthStatePayload {
   state: string;
   exp: number;
   ref?: string;
+}
+
+interface AuthEventPayload {
+  typ?: TokenPurpose;
+  sub: string;
+  kind: 'google_signup' | 'google_login';
+  ref?: string;
+  exp: number;
 }
 
 interface UserRow {
@@ -107,8 +115,11 @@ const SESSION_COOKIE_NAME = 'att_session';
 const SECURE_SESSION_COOKIE_NAME = '__Host-att_session';
 const OAUTH_STATE_COOKIE_NAME = 'att_oauth_state';
 const SECURE_OAUTH_STATE_COOKIE_NAME = '__Host-att_oauth_state';
+const AUTH_EVENT_COOKIE_NAME = 'att_auth_event';
+const SECURE_AUTH_EVENT_COOKIE_NAME = '__Host-att_auth_event';
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const OAUTH_STATE_TTL_SECONDS = 10 * 60; // 10 minutes
+const AUTH_EVENT_TTL_SECONDS = 5 * 60; // 5 minutes
 const PBKDF2_ITERATIONS = 100_000;
 const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_LENGTH = 128;
@@ -478,6 +489,10 @@ function getOAuthStateCookieName(isHttps: boolean): string {
   return isHttps ? SECURE_OAUTH_STATE_COOKIE_NAME : OAUTH_STATE_COOKIE_NAME;
 }
 
+function getAuthEventCookieName(isHttps: boolean): string {
+  return isHttps ? SECURE_AUTH_EVENT_COOKIE_NAME : AUTH_EVENT_COOKIE_NAME;
+}
+
 function formatCookieHeader(
   name: string,
   value: string,
@@ -515,6 +530,94 @@ function appendClearOAuthStateCookies(headers: Headers, isHttps: boolean): void 
       formatCookieHeader(SECURE_OAUTH_STATE_COOKIE_NAME, '', 0, true)
     );
   }
+}
+
+export function appendClearAuthEventCookies(headers: Headers, isHttps: boolean): void {
+  headers.append('Set-Cookie', formatCookieHeader(AUTH_EVENT_COOKIE_NAME, '', 0, isHttps));
+  if (isHttps) {
+    headers.append(
+      'Set-Cookie',
+      formatCookieHeader(SECURE_AUTH_EVENT_COOKIE_NAME, '', 0, true)
+    );
+  }
+}
+
+async function createAuthEventCookieHeader(
+  userId: string,
+  kind: 'google_signup' | 'google_login',
+  secret: string,
+  isHttps: boolean,
+  referralCode?: string | null
+): Promise<string> {
+  const normalizedRef = normalizeReferralCode(referralCode);
+  const token = await signPayload(
+    {
+      typ: 'auth_event',
+      sub: userId,
+      kind,
+      ...(normalizedRef ? { ref: normalizedRef } : {}),
+      exp: Math.floor(Date.now() / 1000) + AUTH_EVENT_TTL_SECONDS,
+    } satisfies AuthEventPayload,
+    'auth_event',
+    secret
+  );
+  return formatCookieHeader(
+    getAuthEventCookieName(isHttps),
+    token,
+    AUTH_EVENT_TTL_SECONDS,
+    isHttps
+  );
+}
+
+/**
+ * Consumes a one-time, HMAC-signed post-OAuth auth event cookie bound to the active user.
+ * Always clears the cookie once observed so it cannot be replayed or linger for another user.
+ */
+export async function consumeAuthEventCookie(
+  request: Request,
+  env: CloudEnv,
+  expectedUserId: string
+): Promise<{
+  event: { kind: 'google_signup' | 'google_login'; referralCode: string | null } | null;
+  clearCookies: string[];
+}> {
+  const secret = getSigningSecret(env);
+  if (!secret) return { event: null, clearCookies: [] };
+  const isHttps = isHttpsRequest(request);
+  const cookies = parseCookies(request.headers.get('Cookie'));
+  const rawToken = cookies.get(getAuthEventCookieName(isHttps));
+  if (!rawToken) return { event: null, clearCookies: [] };
+
+  const clearHeaders = new Headers();
+  appendClearAuthEventCookies(clearHeaders, isHttps);
+  const clearCookies: string[] = [];
+  clearHeaders.forEach((value, key) => {
+    if (key.toLowerCase() === 'set-cookie') clearCookies.push(value);
+  });
+
+  const payload = await verifySignedPayload<AuthEventPayload>(
+    rawToken,
+    'auth_event',
+    secret
+  );
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    !payload ||
+    payload.sub !== expectedUserId ||
+    typeof payload.exp !== 'number' ||
+    payload.exp <= nowSec ||
+    (payload.kind !== 'google_signup' && payload.kind !== 'google_login')
+  ) {
+    return { event: null, clearCookies };
+  }
+
+  return {
+    event: {
+      kind: payload.kind,
+      referralCode: normalizeReferralCode(payload.ref),
+    },
+    clearCookies,
+  };
 }
 
 function isHttpsRequest(request: Request): boolean {
@@ -645,7 +748,8 @@ export async function createSessionCookieHeader(
 
 export async function authenticateSession(
   request: Request,
-  env?: CloudEnv
+  env?: CloudEnv,
+  options?: { ensureReferralCode?: boolean }
 ): Promise<AuthUser | null> {
   const secret = getSigningSecret(env);
   if (!secret || !env?.DB) return null;
@@ -687,7 +791,7 @@ export async function authenticateSession(
   }
 
   const referralCode =
-    row.referral_code === null
+    row.referral_code === null && options?.ensureReferralCode
       ? await ensureUserReferralCode(env.DB, row.id)
       : row.referral_code ?? null;
 
@@ -846,10 +950,50 @@ export function generateReferralCode(): string {
   return code;
 }
 
+function isSameOriginReferralNavigation(request: Request): boolean {
+  let requestOrigin: string;
+  try {
+    requestOrigin = new URL(request.url).origin;
+  } catch {
+    return false;
+  }
+
+  const fetchSite = request.headers.get('Sec-Fetch-Site')?.trim().toLowerCase();
+  if (fetchSite) {
+    return fetchSite === 'same-origin';
+  }
+
+  const originHeader = request.headers.get('Origin')?.trim();
+  if (originHeader) {
+    try {
+      return new URL(originHeader).origin === requestOrigin;
+    } catch {
+      return false;
+    }
+  }
+
+  const refererHeader = request.headers.get('Referer')?.trim();
+  if (refererHeader) {
+    try {
+      return new URL(refererHeader).origin === requestOrigin;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
+function isReferralCodeUniqueError(err: unknown): boolean {
+  return (
+    isUniqueConstraintError(err) &&
+    /referral_code/i.test(err instanceof Error ? err.message : '')
+  );
+}
+
 async function resolveReferrer(
   db: D1DatabaseLike,
-  rawCode: unknown,
-  excludeUserId?: string
+  rawCode: unknown
 ): Promise<{ userId: string; code: string } | null> {
   const normalized = normalizeReferralCode(rawCode);
   if (!normalized) return null;
@@ -858,7 +1002,6 @@ async function resolveReferrer(
     .bind(normalized)
     .first<{ id: string; referral_code: string | null }>();
   if (!row || !row.id || !row.referral_code) return null;
-  if (excludeUserId && row.id === excludeUserId) return null;
   return { userId: row.id, code: row.referral_code };
 }
 
@@ -897,6 +1040,7 @@ async function ensureUserReferralCode(
       return candidate;
     } catch (err) {
       if (!isUniqueConstraintError(err)) {
+        console.error('[auth] Failed to backfill referral code:', err);
         return null;
       }
     }
@@ -1374,8 +1518,73 @@ async function handleSignup(
   }
 
   const userId = getCrypto().randomUUID();
-  const referralCode = await generateAvailableReferralCode(db);
-  const referrer = await resolveReferrer(db, body.referralCode, userId);
+  const referrer = await resolveReferrer(db, body.referralCode);
+  const passwordHash = await hashPassword(password);
+  const createdAt = new Date().toISOString();
+  const recovery = await generateRecoveryCodesBundle();
+
+  let referralCode = '';
+  let inserted = false;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    referralCode = await generateAvailableReferralCode(db);
+
+    const insertUserStmt = db
+      .prepare(
+        `INSERT INTO users (id, username, email, google_sub, display_name, password_hash, created_at, referral_code, referred_by_user_id, referred_by_code, referred_at)
+         VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        userId,
+        normalized.identifier,
+        null, // Unverified password signups never claim a verified email
+        displayName,
+        passwordHash,
+        createdAt,
+        referralCode,
+        referrer?.userId ?? null,
+        referrer?.code ?? null,
+        referrer ? createdAt : null
+      );
+
+    const insertRecoveryStmt = db
+      .prepare(
+        `INSERT INTO recovery_codes (user_id, salt, hashes_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           salt = excluded.salt,
+           hashes_json = excluded.hashes_json,
+           updated_at = excluded.updated_at`
+      )
+      .bind(userId, recovery.salt, JSON.stringify(recovery.hashes), createdAt);
+
+    try {
+      if (typeof db.batch === 'function') {
+        await db.batch([insertUserStmt, insertRecoveryStmt]);
+      } else {
+        await insertUserStmt.run();
+        try {
+          await insertRecoveryStmt.run();
+        } catch (err) {
+          await db.prepare('DELETE FROM users WHERE id = ?').bind(userId).run();
+          throw err;
+        }
+      }
+      inserted = true;
+      break;
+    } catch (err) {
+      if (isReferralCodeUniqueError(err) && attempt < 4) {
+        continue;
+      }
+      if (isUniqueConstraintError(err)) {
+        return jsonResponse({ error: 'That username or email is already registered.' }, 409);
+      }
+      throw err;
+    }
+  }
+
+  if (!inserted) {
+    return jsonResponse({ error: 'Failed to allocate a unique referral code. Please try again.' }, 503);
+  }
 
   const user: AuthUser = {
     id: userId,
@@ -1385,57 +1594,6 @@ async function handleSignup(
     hasPassword: true,
     referralCode,
   };
-  const passwordHash = await hashPassword(password);
-  const createdAt = new Date().toISOString();
-  const recovery = await generateRecoveryCodesBundle();
-
-  const insertUserStmt = db
-    .prepare(
-      `INSERT INTO users (id, username, email, google_sub, display_name, password_hash, created_at, referral_code, referred_by_user_id, referred_by_code, referred_at)
-       VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bind(
-      user.id,
-      user.username,
-      user.email,
-      user.displayName,
-      passwordHash,
-      createdAt,
-      referralCode,
-      referrer?.userId ?? null,
-      referrer?.code ?? null,
-      referrer ? createdAt : null
-    );
-
-  const insertRecoveryStmt = db
-    .prepare(
-      `INSERT INTO recovery_codes (user_id, salt, hashes_json, updated_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(user_id) DO UPDATE SET
-         salt = excluded.salt,
-         hashes_json = excluded.hashes_json,
-         updated_at = excluded.updated_at`
-    )
-    .bind(user.id, recovery.salt, JSON.stringify(recovery.hashes), createdAt);
-
-  try {
-    if (typeof db.batch === 'function') {
-      await db.batch([insertUserStmt, insertRecoveryStmt]);
-    } else {
-      await insertUserStmt.run();
-      try {
-        await insertRecoveryStmt.run();
-      } catch (err) {
-        await db.prepare('DELETE FROM users WHERE id = ?').bind(user.id).run();
-        throw err;
-      }
-    }
-  } catch (err) {
-    if (isUniqueConstraintError(err)) {
-      return jsonResponse({ error: 'That username or email is already registered.' }, 409);
-    }
-    throw err;
-  }
 
   const cookie = await createSessionCookieHeader(
     user,
@@ -1850,6 +2008,7 @@ async function handleDeleteAccount(
   const headers = new Headers();
   appendClearSessionCookies(headers, isHttps);
   appendClearOAuthStateCookies(headers, isHttps);
+  appendClearAuthEventCookies(headers, isHttps);
 
   return jsonResponse({ ok: true }, 200, headers);
 }
@@ -1978,7 +2137,9 @@ async function handleGoogleStart(
   const url = new URL(request.url);
   const isHttps = isHttpsRequest(request);
   const state = randomBase64Url(16);
-  const refCode = normalizeReferralCode(url.searchParams.get('ref'));
+  const refCode = isSameOriginReferralNavigation(request)
+    ? normalizeReferralCode(url.searchParams.get('ref'))
+    : null;
   const stateToken = await signPayload(
     {
       typ: 'oauth_state',
@@ -2194,6 +2355,7 @@ async function handleGoogleCallback(
     .first<UserRow>();
 
   let isNewGoogleUser = false;
+  let attributedReferralCode: string | null = null;
 
   if (row) {
     if (row.email !== normalizedEmail) {
@@ -2237,36 +2399,55 @@ async function handleGoogleCallback(
 
     const id = getCrypto().randomUUID();
     const createdAt = new Date().toISOString();
-    const referralCode = await generateAvailableReferralCode(db);
-    const referrer = await resolveReferrer(db, verifiedState.ref, id);
-    try {
-      await db
-        .prepare(
-          `INSERT INTO users (id, username, email, google_sub, display_name, password_hash, created_at, referral_code, referred_by_user_id, referred_by_code, referred_at)
-           VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`
-        )
-        .bind(
-          id,
-          candidateUsername,
-          normalizedEmail,
-          profile.sub,
-          displayName,
-          createdAt,
-          referralCode,
-          referrer?.userId ?? null,
-          referrer?.code ?? null,
-          referrer ? createdAt : null
-        )
-        .run();
-    } catch (err) {
-      if (isUniqueConstraintError(err)) {
-        return jsonResponse(
-          { error: 'Account creation conflicted. Please try signing in again.' },
-          409,
-          clearHeaders
-        );
+    const referrer = await resolveReferrer(db, verifiedState.ref);
+    attributedReferralCode = referrer?.code ?? null;
+    let referralCode = '';
+    let inserted = false;
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      referralCode = await generateAvailableReferralCode(db);
+      try {
+        await db
+          .prepare(
+            `INSERT INTO users (id, username, email, google_sub, display_name, password_hash, created_at, referral_code, referred_by_user_id, referred_by_code, referred_at)
+             VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            id,
+            candidateUsername,
+            normalizedEmail,
+            profile.sub,
+            displayName,
+            createdAt,
+            referralCode,
+            referrer?.userId ?? null,
+            referrer?.code ?? null,
+            referrer ? createdAt : null
+          )
+          .run();
+        inserted = true;
+        break;
+      } catch (err) {
+        if (isReferralCodeUniqueError(err) && attempt < 4) {
+          continue;
+        }
+        if (isUniqueConstraintError(err)) {
+          return jsonResponse(
+            { error: 'Account creation conflicted. Please try signing in again.' },
+            409,
+            clearHeaders
+          );
+        }
+        throw err;
       }
-      throw err;
+    }
+
+    if (!inserted) {
+      return jsonResponse(
+        { error: 'Account creation conflicted. Please try signing in again.' },
+        503,
+        clearHeaders
+      );
     }
 
     isNewGoogleUser = true;
@@ -2285,9 +2466,13 @@ async function handleGoogleCallback(
   const avatarUpdatedAt = await syncGoogleUserAvatar(db, row.id, profile.picture);
 
   const redirectUrl = new URL('/', url.origin);
-  if (isNewGoogleUser) {
-    redirectUrl.searchParams.set('auth_new', 'google');
-  }
+  const authEventCookie = await createAuthEventCookieHeader(
+    row.id,
+    isNewGoogleUser ? 'google_signup' : 'google_login',
+    secret,
+    isHttps,
+    isNewGoogleUser ? attributedReferralCode : null
+  );
 
   const headers = new Headers();
   headers.set('Location', redirectUrl.toString());
@@ -2296,6 +2481,7 @@ async function handleGoogleCallback(
     'Set-Cookie',
     await createSessionCookieHeader(toAuthUser(row, avatarUpdatedAt), secret, isHttps, db)
   );
+  headers.append('Set-Cookie', authEventCookie);
   appendClearOAuthStateCookies(headers, isHttps);
 
   return new Response(null, { status: 302, headers });
@@ -2395,13 +2581,15 @@ async function dispatchAuthRequest(
 
   if (path === '/api/auth/logout' && method === 'POST') {
     await revokeSessionFromRequest(request, env);
+    const isHttps = isHttpsRequest(request);
     const logoutHeaders = new Headers();
-    appendClearSessionCookies(logoutHeaders, isHttpsRequest(request));
+    appendClearSessionCookies(logoutHeaders, isHttps);
+    appendClearAuthEventCookies(logoutHeaders, isHttps);
     return jsonResponse({ ok: true }, 200, logoutHeaders);
   }
 
   if (path === '/api/auth/me' && method === 'GET') {
-    const user = await authenticateSession(request, env);
+    const user = await authenticateSession(request, env, { ensureReferralCode: true });
     return jsonResponse(
       {
         authenticated: Boolean(user),
