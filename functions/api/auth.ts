@@ -2582,7 +2582,7 @@ async function handleGetAvatar(
            AND target.user_id = ?
            AND (
              target.status = 'accepted'
-             OR (target.status = 'pending' AND viewer.role = 'creator')
+             OR (target.status IN ('pending', 'rejected') AND viewer.role = 'creator')
            )
          LIMIT 1`
       )

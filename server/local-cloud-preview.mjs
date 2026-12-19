@@ -221,7 +221,8 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
             m.room_id === viewer.room_id &&
             m.user_id === targetUserId &&
             (m.status === 'accepted' ||
-              (m.status === 'pending' && viewer.role === 'creator'))
+              ((m.status === 'pending' || m.status === 'rejected') &&
+                viewer.role === 'creator'))
         );
         if (target) {
           return { room_id: viewer.room_id };
@@ -367,11 +368,15 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
 
     if (sql.includes('FROM room_members m') && sql.includes('JOIN users u')) {
       const roomId = bound[0];
+      const includeNonAccepted =
+        !sql.includes('? = 1') || Number(bound[1]) === 1;
       const results = state.room_members
         .filter(
           (m) =>
             m.room_id === roomId &&
-            (m.status === 'accepted' || m.status === 'pending')
+            (m.status === 'accepted' ||
+              (includeNonAccepted &&
+                (m.status === 'pending' || m.status === 'rejected')))
         )
         .sort((a, b) => {
           const roleDiff = (a.role === 'creator' ? 0 : 1) - (b.role === 'creator' ? 0 : 1);
@@ -1089,13 +1094,15 @@ export function createLocalFileD1(dbFilePath = DEFAULT_DB_FILE) {
     }
     if (sql.startsWith('UPDATE room_members SET status = ')) {
       const requirePending = sql.includes("AND status = 'pending'");
+      const requireStatusParam = sql.includes('AND status = ?');
       if (sql.includes("SET status = 'accepted'")) {
-        const [accepted_at, room_id, user_id] = bound;
+        const [accepted_at, room_id, user_id, expectedStatus] = bound;
         const m = state.room_members.find(
           (row) =>
             row.room_id === room_id &&
             row.user_id === user_id &&
-            (!requirePending || row.status === 'pending')
+            (!requirePending || row.status === 'pending') &&
+            (!requireStatusParam || row.status === expectedStatus)
         );
         if (!m) {
           return { success: true, meta: { changes: 0 }, mutated: false };

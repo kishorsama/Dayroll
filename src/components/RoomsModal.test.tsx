@@ -5,6 +5,7 @@ import { DEFAULT_SETTINGS } from '../db/database';
 import type { RoomMemberDetail } from '../types';
 import {
   CollapsibleCardHeader,
+  DeclinedRequestsCard,
   RoomsModal,
   hasUnsavedInheritanceChanges,
 } from './RoomsModal';
@@ -289,5 +290,49 @@ describe('hasUnsavedInheritanceChanges', () => {
         {}
       )
     ).toBe(false);
+  });
+
+  it('renders DeclinedRequestsCard collapsed and expanded with Accept and Allow re-request actions', () => {
+    const requests = [
+      {
+        user: {
+          id: 'u-declined',
+          username: 'dave',
+          displayName: 'Dave',
+          avatarUrl: null,
+        },
+        requestedAt: '2026-12-19T00:00:00.000Z',
+      },
+    ];
+
+    const collapsedHtml = renderToStaticMarkup(
+      <DeclinedRequestsCard
+        requests={requests}
+        collapsed={true}
+        busyAction={null}
+        onToggle={vi.fn()}
+        onAccept={vi.fn()}
+        onAllowReRequest={vi.fn()}
+      />
+    );
+    expect(collapsedHtml).toContain('Declined Requests (1)');
+    expect(collapsedHtml).toContain('aria-expanded="false"');
+    expect(collapsedHtml).not.toContain('Allow re-request');
+
+    const expandedHtml = renderToStaticMarkup(
+      <DeclinedRequestsCard
+        requests={requests}
+        collapsed={false}
+        busyAction={null}
+        onToggle={vi.fn()}
+        onAccept={vi.fn()}
+        onAllowReRequest={vi.fn()}
+      />
+    );
+    expect(expandedHtml).toContain('aria-expanded="true"');
+    expect(expandedHtml).toContain('Dave');
+    expect(expandedHtml).toContain('@dave');
+    expect(expandedHtml).toContain('Accept');
+    expect(expandedHtml).toContain('Allow re-request');
   });
 });

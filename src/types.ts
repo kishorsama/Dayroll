@@ -219,6 +219,7 @@ export interface RoomDetail {
   room: RoomSummary;
   members: RoomMemberDetail[];
   joinRequests: RoomJoinRequest[];
+  rejectedRequests?: RoomJoinRequest[];
   inheritances: RoomSubjectInheritance[];
   statusInheritances?: RoomStatusInheritance[];
 }

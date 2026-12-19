@@ -254,11 +254,15 @@ function createMockRoomsD1(): D1DatabaseLike & {
       }
       if (query.includes('FROM room_members m') && query.includes('JOIN users u')) {
         const roomId = String(bound[0] ?? '');
+        const includeNonAccepted =
+          !query.includes('? = 1') || Number(bound[1]) === 1;
         const res = members
           .filter(
             (m) =>
               m.room_id === roomId &&
-              (m.status === 'accepted' || m.status === 'pending')
+              (m.status === 'accepted' ||
+                (includeNonAccepted &&
+                  (m.status === 'pending' || m.status === 'rejected')))
           )
           .map((m) => {
             const u = users.get(m.user_id)!;
@@ -535,13 +539,20 @@ function createMockRoomsD1(): D1DatabaseLike & {
         return { success: true };
       }
       if (query.includes("UPDATE room_members") && query.includes("SET status = 'accepted'")) {
-        const [acceptedAt, roomId, userId] = bound as [string, string, string];
+        const [acceptedAt, roomId, userId, expectedStatus] = bound as [
+          string,
+          string,
+          string,
+          string?
+        ];
         const requirePending = query.includes("AND status = 'pending'");
+        const requireStatusParam = query.includes('AND status = ?');
         const found = members.find(
           (m) =>
             m.room_id === roomId &&
             m.user_id === userId &&
-            (!requirePending || m.status === 'pending')
+            (!requirePending || m.status === 'pending') &&
+            (!requireStatusParam || m.status === expectedStatus)
         );
         if (!found) return { success: true, meta: { changes: 0 } };
         found.status = 'accepted';
@@ -2865,6 +2876,181 @@ describe('Cloudflare D1 /api/rooms handler', () => {
       const statuses = [review1.status, review2.status].sort();
       expect(statuses).toEqual([200, 404]);
       expect(pushSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      pushSpy.mockRestore();
+    }
+  });
+
+  it('lets room creators view declined requests, accept them directly, or allow them to re-request', async () => {
+    const pushSpy = vi
+      .spyOn(webPush, 'sendPushToUser')
+      .mockResolvedValue({ sent: 1, removed: 0 });
+    const pendingTasks: Promise<unknown>[] = [];
+    const waitUntil = (p: Promise<unknown>) => {
+      pendingTasks.push(p);
+    };
+
+    try {
+      const db = createMockRoomsD1();
+      await ensureUsersTable(db);
+      db.seedUser('u1', 'alice', 'Alice');
+      db.seedUser('u2', 'bob', 'Bob');
+      db.seedUser('u3', 'claire', 'Claire');
+      db.seedUser('u4', 'dave', 'Dave');
+      const cookieAlice = await makeCookie(db, 'u1', 'alice', 'Alice');
+      const cookieBob = await makeCookie(db, 'u2', 'bob', 'Bob');
+      const cookieClaire = await makeCookie(db, 'u3', 'claire', 'Claire');
+      const cookieDave = await makeCookie(db, 'u4', 'dave', 'Dave');
+      const env = { DB: db, AUTH_SECRET: TEST_SECRET };
+
+      const createRes = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms`, {
+          method: 'POST',
+          headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Recovery Room' }),
+        }),
+        env
+      );
+      const { room } = (await createRes.json()) as { room: { id: string; code: string } };
+
+      // Bob joins and is accepted (non-creator peer); Claire and Dave join and are rejected
+      for (const c of [cookieBob, cookieClaire, cookieDave]) {
+        const jr = await handleRoomsRequest(
+          new Request(`${ORIGIN}/api/rooms/join`, {
+            method: 'POST',
+            headers: { Cookie: c, Origin: ORIGIN, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code: room.code }),
+          }),
+          env,
+          waitUntil
+        );
+        expect(jr.status).toBe(201);
+      }
+
+      const acceptBob = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/${room.id}/requests/u2`, {
+          method: 'POST',
+          headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'accept' }),
+        }),
+        env,
+        waitUntil
+      );
+      expect(acceptBob.status).toBe(200);
+      expect((await acceptBob.json()) as { previousStatus: string }).toMatchObject({
+        previousStatus: 'pending',
+      });
+
+      for (const targetId of ['u3', 'u4']) {
+        const rej = await handleRoomsRequest(
+          new Request(`${ORIGIN}/api/rooms/${room.id}/requests/${targetId}`, {
+            method: 'POST',
+            headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'reject' }),
+          }),
+          env,
+          waitUntil
+        );
+        expect(rej.status).toBe(200);
+      }
+
+      // Double-rejecting an already declined request fails with 404
+      const doubleReject = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/${room.id}/requests/u3`, {
+          method: 'POST',
+          headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'reject' }),
+        }),
+        env,
+        waitUntil
+      );
+      expect(doubleReject.status).toBe(404);
+
+      // Creator sees both declined requests; accepted peer Bob does NOT
+      const creatorDetailRes = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/${room.id}`, { headers: { Cookie: cookieAlice } }),
+        env
+      );
+      expect(creatorDetailRes.status).toBe(200);
+      const creatorDetail = (await creatorDetailRes.json()) as {
+        rejectedRequests: Array<{ user: { id: string } }>;
+      };
+      expect(creatorDetail.rejectedRequests.map((r) => r.user.id).sort()).toEqual(['u3', 'u4']);
+
+      const peerDetailRes = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/${room.id}`, { headers: { Cookie: cookieBob } }),
+        env
+      );
+      expect(peerDetailRes.status).toBe(200);
+      const peerDetail = (await peerDetailRes.json()) as {
+        rejectedRequests: Array<{ user: { id: string } }>;
+      };
+      expect(peerDetail.rejectedRequests).toEqual([]);
+
+      // Creator can accept declined Claire directly
+      const acceptClaire = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/${room.id}/requests/u3`, {
+          method: 'POST',
+          headers: { Cookie: cookieAlice, Origin: ORIGIN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'accept' }),
+        }),
+        env,
+        waitUntil
+      );
+      expect(acceptClaire.status).toBe(200);
+      expect(await acceptClaire.json()).toMatchObject({
+        ok: true,
+        action: 'accept',
+        previousStatus: 'rejected',
+      });
+      await Promise.all(pendingTasks);
+      expect(pushSpy).toHaveBeenLastCalledWith(
+        db,
+        env,
+        'u3',
+        expect.objectContaining({
+          type: 'room_join_accepted',
+        })
+      );
+
+      // Creator clears declined Dave so Dave can submit a fresh join request
+      const allowDave = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/${room.id}/members/u4`, {
+          method: 'DELETE',
+          headers: { Cookie: cookieAlice, Origin: ORIGIN },
+        }),
+        env
+      );
+      expect(allowDave.status).toBe(200);
+      expect(await allowDave.json()).toMatchObject({
+        ok: true,
+        removedStatus: 'rejected',
+      });
+
+      const daveRejoin = await handleRoomsRequest(
+        new Request(`${ORIGIN}/api/rooms/join`, {
+          method: 'POST',
+          headers: { Cookie: cookieDave, Origin: ORIGIN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: room.code }),
+        }),
+        env,
+        waitUntil
+      );
+      expect(daveRejoin.status).toBe(201);
+
+      const detailAfter = (await (
+        await handleRoomsRequest(
+          new Request(`${ORIGIN}/api/rooms/${room.id}`, { headers: { Cookie: cookieAlice } }),
+          env
+        )
+      ).json()) as {
+        members: Array<{ user: { id: string } }>;
+        joinRequests: Array<{ user: { id: string } }>;
+        rejectedRequests: Array<{ user: { id: string } }>;
+      };
+      expect(detailAfter.members.map((m) => m.user.id).sort()).toEqual(['u1', 'u2', 'u3']);
+      expect(detailAfter.joinRequests.map((r) => r.user.id)).toEqual(['u4']);
+      expect(detailAfter.rejectedRequests).toEqual([]);
     } finally {
       pushSpy.mockRestore();
     }

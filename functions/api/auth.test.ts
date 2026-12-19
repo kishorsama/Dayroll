@@ -191,7 +191,8 @@ function createMockAuthD1(): D1DatabaseLike {
               m.room_id === viewer.room_id &&
               m.user_id === targetUserId &&
               (m.status === 'accepted' ||
-                (m.status === 'pending' && viewer.role === 'creator'))
+                ((m.status === 'pending' || m.status === 'rejected') &&
+                  viewer.role === 'creator'))
           );
           if (target) {
             return { room_id: viewer.room_id } as unknown as T;
@@ -1894,13 +1895,14 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
       })
     );
 
-    await handleAuthRequest(
+    const aliceCb = await handleAuthRequest(
       new Request(
         `https://example.workers.dev/api/auth/callback?code=ok&state=${encodeURIComponent(state)}`,
         { headers: { Cookie: stateCookie } }
       ),
       env
     );
+    const aliceCookie = extractCookiePair(aliceCb.headers.get('set-cookie'));
     const aliceRow = await db
       .prepare('SELECT id FROM users WHERE username = ? OR email = ?')
       .bind('alicepeer@example.com', 'alicepeer@example.com')
@@ -1993,6 +1995,32 @@ describe('Cloudflare D1 multi-user auth endpoints', () => {
       env
     );
     expect(creatorReadsPending.status).toBe(404);
+
+    // Rejected requester remains visible to creator for review, but not to non-creator peers
+    db.seedRoomMember('room-1', 'rejected-u', 'member', 'rejected');
+    const creatorReadsRejected = await handleAuthRequest(
+      new Request(`https://example.workers.dev/api/auth/avatar?v=1&userId=rejected-u`, {
+        headers: { Cookie: bobCookie },
+      }),
+      env
+    );
+    expect(creatorReadsRejected.status).toBe(404);
+
+    const peerReadsPending = await handleAuthRequest(
+      new Request(`https://example.workers.dev/api/auth/avatar?v=1&userId=${daveId}`, {
+        headers: { Cookie: aliceCookie },
+      }),
+      env
+    );
+    expect(peerReadsPending.status).toBe(403);
+
+    const peerReadsRejected = await handleAuthRequest(
+      new Request(`https://example.workers.dev/api/auth/avatar?v=1&userId=rejected-u`, {
+        headers: { Cookie: aliceCookie },
+      }),
+      env
+    );
+    expect(peerReadsRejected.status).toBe(403);
   });
 
   it('assigns short referral codes and tracks password, Google, and deleted-referrer attribution', async () => {

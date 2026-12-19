@@ -4,6 +4,7 @@ import type { FileSyncState } from '../db/fileSync';
 import type {
   RoomDetail,
   RoomMemberPreference,
+  RoomMemberStatus,
   RoomSuggestion,
   RoomSummary,
   Session,
@@ -600,36 +601,65 @@ export function useRooms({
 
   const reviewJoinRequest = useCallback(
     async (roomId: string, targetUserId: string, action: 'accept' | 'reject') => {
-      await apiJson(
+      const res = await apiJson<{
+        ok: boolean;
+        action: 'accept' | 'reject';
+        previousStatus?: RoomMemberStatus;
+      }>(
         `/api/rooms/${encodeURIComponent(roomId)}/requests/${encodeURIComponent(targetUserId)}`,
         {
           method: 'POST',
           body: JSON.stringify({ action }),
         }
       );
+      const wasPending = res.previousStatus !== 'rejected';
       setRooms((prev) =>
         prev.map((r) =>
           r.id === roomId
             ? {
                 ...r,
-                pendingRequestCount: Math.max(0, r.pendingRequestCount - 1),
+                pendingRequestCount: wasPending
+                  ? Math.max(0, r.pendingRequestCount - 1)
+                  : r.pendingRequestCount,
                 memberCount:
                   action === 'accept' ? r.memberCount + 1 : r.memberCount,
               }
             : r
         )
       );
-      setPendingApprovalCount((c) => Math.max(0, c - 1));
-      patchCachedRoomDetail(roomId, (prev) => ({
-        ...prev,
-        room: {
-          ...prev.room,
-          pendingRequestCount: Math.max(0, prev.room.pendingRequestCount - 1),
-          memberCount:
-            action === 'accept' ? prev.room.memberCount + 1 : prev.room.memberCount,
-        },
-        joinRequests: prev.joinRequests.filter((req) => req.user.id !== targetUserId),
-      }));
+      if (wasPending) {
+        setPendingApprovalCount((c) => Math.max(0, c - 1));
+      }
+      patchCachedRoomDetail(roomId, (prev) => {
+        const matchedPending = prev.joinRequests.find(
+          (req) => req.user.id === targetUserId
+        );
+        const existingRejected = prev.rejectedRequests ?? [];
+        const nextRejected =
+          action === 'reject'
+            ? matchedPending &&
+              !existingRejected.some((req) => req.user.id === targetUserId)
+              ? [...existingRejected, matchedPending]
+              : existingRejected
+            : existingRejected.filter((req) => req.user.id !== targetUserId);
+        return {
+          ...prev,
+          room: {
+            ...prev.room,
+            pendingRequestCount: wasPending
+              ? Math.max(0, prev.room.pendingRequestCount - 1)
+              : prev.room.pendingRequestCount,
+            memberCount:
+              action === 'accept'
+                ? prev.room.memberCount + 1
+                : prev.room.memberCount,
+          },
+          joinRequests: wasPending
+            ? prev.joinRequests.filter((req) => req.user.id !== targetUserId)
+            : prev.joinRequests,
+          rejectedRequests: nextRejected,
+        };
+      });
       scheduleBackgroundRefresh(50);
     },
     [patchCachedRoomDetail, scheduleBackgroundRefresh]
@@ -656,7 +686,7 @@ export function useRooms({
 
   const removeOrLeaveRoom = useCallback(
     async (roomId: string, targetUserId: string) => {
-      await apiJson(
+      const res = await apiJson<{ ok: boolean; removedStatus?: RoomMemberStatus }>(
         `/api/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(targetUserId)}`,
         { method: 'DELETE' }
       );
@@ -665,6 +695,30 @@ export function useRooms({
         setRooms((prev) => prev.filter((r) => r.id !== roomId));
         setUnconfiguredRooms((prev) => prev.filter((r) => r.id !== roomId));
         setSuggestions((prev) => prev.filter((s) => s.roomId !== roomId));
+      } else if (res.removedStatus === 'rejected') {
+        patchCachedRoomDetail(roomId, (prev) => ({
+          ...prev,
+          rejectedRequests: (prev.rejectedRequests ?? []).filter(
+            (req) => req.user.id !== targetUserId
+          ),
+        }));
+      } else if (res.removedStatus === 'pending') {
+        setRooms((prev) =>
+          prev.map((r) =>
+            r.id === roomId
+              ? { ...r, pendingRequestCount: Math.max(0, r.pendingRequestCount - 1) }
+              : r
+          )
+        );
+        setPendingApprovalCount((c) => Math.max(0, c - 1));
+        patchCachedRoomDetail(roomId, (prev) => ({
+          ...prev,
+          room: {
+            ...prev.room,
+            pendingRequestCount: Math.max(0, prev.room.pendingRequestCount - 1),
+          },
+          joinRequests: prev.joinRequests.filter((req) => req.user.id !== targetUserId),
+        }));
       } else {
         setRooms((prev) =>
           prev.map((r) =>

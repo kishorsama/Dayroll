@@ -961,6 +961,9 @@ async function handleGetRoomDetail(
   const access = await getAcceptedRoomOrError(db, roomId, user.id);
   if (access instanceof Response) return access;
 
+  const { room, membership } = access;
+  const isCreator = room.creator_id === user.id;
+
   const [memberRows, prefRows, inheritanceRows, statusInheritanceRows] =
     await Promise.all([
       queryAll<RoomMemberJoinedUserRow>(
@@ -969,12 +972,12 @@ async function handleGetRoomDetail(
             `SELECT m.user_id, m.role, m.status, m.onboarding_completed, m.joined_at, m.accepted_at,
                     u.username, u.display_name, a.updated_at AS avatar_updated_at,
                     CASE
-                      WHEN att.payload IS NOT NULL AND json_valid(att.payload) AND json_type(att.payload, '$.subjects') = 'array'
+                      WHEN m.status = 'accepted' AND att.payload IS NOT NULL AND json_valid(att.payload) AND json_type(att.payload, '$.subjects') = 'array'
                       THEN json_extract(att.payload, '$.subjects')
                       ELSE NULL
                     END AS subjects_json,
                     CASE
-                      WHEN att.payload IS NOT NULL AND json_valid(att.payload) AND json_type(att.payload, '$.statuses') = 'array'
+                      WHEN m.status = 'accepted' AND att.payload IS NOT NULL AND json_valid(att.payload) AND json_type(att.payload, '$.statuses') = 'array'
                       THEN json_extract(att.payload, '$.statuses')
                       ELSE NULL
                     END AS statuses_json
@@ -982,10 +985,11 @@ async function handleGetRoomDetail(
              JOIN users u ON u.id = m.user_id
              LEFT JOIN user_avatars a ON a.user_id = u.id
              LEFT JOIN user_attendance att ON att.user_id = u.id
-             WHERE m.room_id = ? AND m.status IN ('accepted', 'pending')
+             WHERE m.room_id = ?
+               AND (m.status = 'accepted' OR (? = 1 AND m.status IN ('pending', 'rejected')))
              ORDER BY CASE WHEN m.role = 'creator' THEN 0 ELSE 1 END, m.joined_at ASC`
           )
-          .bind(roomId)
+          .bind(roomId, isCreator ? 1 : 0)
       ),
       queryAll<RoomPreferenceRow>(
         db
@@ -1015,10 +1019,6 @@ async function handleGetRoomDetail(
           .bind(roomId, user.id)
       ),
     ]);
-
-  const { room, membership } = access;
-
-  const isCreator = room.creator_id === user.id;
 
   const prefMap = new Map<string, RoomMemberPreference>();
   for (const p of prefRows) {
@@ -1053,6 +1053,7 @@ async function handleGetRoomDetail(
 
   const members: RoomMemberDetail[] = [];
   const joinRequests: RoomJoinRequest[] = [];
+  const rejectedRequests: RoomJoinRequest[] = [];
 
   for (const m of memberRows) {
     const profile: RoomUserProfile = {
@@ -1083,6 +1084,11 @@ async function handleGetRoomDetail(
       });
     } else if (m.status === 'pending' && isCreator) {
       joinRequests.push({
+        user: profile,
+        requestedAt: m.joined_at,
+      });
+    } else if (m.status === 'rejected' && isCreator) {
+      rejectedRequests.push({
         user: profile,
         requestedAt: m.joined_at,
       });
@@ -1119,6 +1125,7 @@ async function handleGetRoomDetail(
     },
     members,
     joinRequests,
+    rejectedRequests,
     inheritances,
     statusInheritances: visibleStatusInheritances,
   };
@@ -1163,23 +1170,34 @@ async function handleReviewJoinRequest(
     return jsonResponse({ error: 'Action must be "accept" or "reject".' }, 400);
   }
 
-  if (!targetRow || targetRow.status !== 'pending') {
-    return jsonResponse({ error: 'Pending join request not found.' }, 404);
-  }
-
   const nowIso = new Date().toISOString();
   if (action === 'accept') {
+    if (!targetRow || (targetRow.status !== 'pending' && targetRow.status !== 'rejected')) {
+      return jsonResponse({ error: 'Join request not found.' }, 404);
+    }
+
+    const previousStatus: 'pending' | 'rejected' = targetRow.status;
+    if (
+      previousStatus === 'rejected' &&
+      (await countUserRooms(db, targetUserId)) >= MAX_ROOMS_PER_USER
+    ) {
+      return jsonResponse(
+        { error: `This user has reached the maximum of ${MAX_ROOMS_PER_USER} rooms.` },
+        409
+      );
+    }
+
     const updateRes = (await db
       .prepare(
         `UPDATE room_members
          SET status = 'accepted', accepted_at = ?, onboarding_completed = 0
-         WHERE room_id = ? AND user_id = ? AND status = 'pending'`
+         WHERE room_id = ? AND user_id = ? AND status = ?`
       )
-      .bind(nowIso, roomId, targetUserId)
+      .bind(nowIso, roomId, targetUserId, previousStatus)
       .run()) as D1RunResultLike | undefined;
 
     if (updateRes?.meta?.changes === 0) {
-      return jsonResponse({ error: 'Pending join request not found.' }, 404);
+      return jsonResponse({ error: 'Join request not found.' }, 404);
     }
 
     schedulePush(
@@ -1192,33 +1210,39 @@ async function handleReviewJoinRequest(
       }),
       waitUntil
     );
-  } else {
-    const updateRes = (await db
-      .prepare(
-        `UPDATE room_members
-         SET status = 'rejected', accepted_at = NULL
-         WHERE room_id = ? AND user_id = ? AND status = 'pending'`
-      )
-      .bind(roomId, targetUserId)
-      .run()) as D1RunResultLike | undefined;
 
-    if (updateRes?.meta?.changes === 0) {
-      return jsonResponse({ error: 'Pending join request not found.' }, 404);
-    }
-
-    schedulePush(
-      sendPushToUser(db, env, targetUserId, {
-        type: 'room_join_rejected',
-        title: 'Request declined',
-        body: `Your request to join ${access.room.name} was declined.`,
-        url: '/',
-        tag: `room:${roomId}:rejected`,
-      }),
-      waitUntil
-    );
+    return jsonResponse({ ok: true, action, previousStatus });
   }
 
-  return jsonResponse({ ok: true, action });
+  if (!targetRow || targetRow.status !== 'pending') {
+    return jsonResponse({ error: 'Pending join request not found.' }, 404);
+  }
+
+  const updateRes = (await db
+    .prepare(
+      `UPDATE room_members
+       SET status = 'rejected', accepted_at = NULL
+       WHERE room_id = ? AND user_id = ? AND status = 'pending'`
+    )
+    .bind(roomId, targetUserId)
+    .run()) as D1RunResultLike | undefined;
+
+  if (updateRes?.meta?.changes === 0) {
+    return jsonResponse({ error: 'Pending join request not found.' }, 404);
+  }
+
+  schedulePush(
+    sendPushToUser(db, env, targetUserId, {
+      type: 'room_join_rejected',
+      title: 'Request declined',
+      body: `Your request to join ${access.room.name} was declined.`,
+      url: '/',
+      tag: `room:${roomId}:rejected`,
+    }),
+    waitUntil
+  );
+
+  return jsonResponse({ ok: true, action, previousStatus: 'pending' });
 }
 
 async function handleRegenerateRoomCode(
@@ -1310,7 +1334,7 @@ async function handleRemoveMember(
       .bind(roomId, targetUserId),
   ]);
 
-  return jsonResponse({ ok: true });
+  return jsonResponse({ ok: true, removedStatus: targetMember.status });
 }
 
 async function handleDeleteRoom(
