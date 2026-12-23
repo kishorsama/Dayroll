@@ -39,8 +39,8 @@ const CONTRIBUTORS: readonly Contributor[] = [
   },
   {
     name: 'Jitu',
-    handle: '@jitu-121',
-    githubUrl: 'https://github.com/jitu-121',
+    handle: '@Jitendra-Baravkar',
+    githubUrl: 'https://github.com/Jitendra-Baravkar',
     role: 'Feedback, Testing & Feature Ideas',
     description:
       'Shared comprehensive feedback throughout development, proposed the idea for Rooms & Clubs, and helped test the app across different stages.',
